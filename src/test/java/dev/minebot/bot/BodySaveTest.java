@@ -1,0 +1,106 @@
+package dev.minebot.bot;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.UUID;
+import net.minecraft.SharedConstants;
+import net.minecraft.core.UUIDUtil;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.NbtIo;
+import net.minecraft.world.level.storage.LevelResource;
+import net.minecraft.world.phys.Vec3;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import static org.junit.jupiter.api.Assertions.*;
+
+class BodySaveTest {
+    @TempDir Path world;
+    private final BotRegistry.Binding binding = new BotRegistry.Binding(new BotId(UUID.randomUUID()),
+            UUID.randomUUID(), UUID.randomUUID(), "MB-Scout", new BotRegistry.Camp("minecraft:overworld", 0, 64, 0));
+    private Path data;
+
+    @BeforeEach void setup() throws IOException {
+        SharedConstants.tryDetectVersion();
+        Files.createDirectory(world.resolve("minebot"));
+        data = Files.createDirectories(world.resolve(LevelResource.PLAYER_DATA_DIR.id()))
+                .resolve(binding.body() + ".dat");
+    }
+
+    private CompoundTag player() {
+        var tag = new CompoundTag();
+        tag.store("UUID", UUIDUtil.CODEC, binding.body());
+        tag.putInt("DataVersion", SharedConstants.getCurrentVersion().dataVersion().version());
+        tag.putString("Dimension", "minecraft:overworld");
+        tag.putInt("playerGameType", 0);
+        tag.store("Pos", Vec3.CODEC, new Vec3(3.5, 64, 4.5));
+        tag.putFloat("Health", 7);
+        tag.putInt("foodLevel", 9);
+        tag.put("Inventory", new ListTag());
+        return tag;
+    }
+
+    private CompoundTag logout() throws IOException {
+        var session = new BodySave(world, binding);
+        assertNull(session.claim().tag());
+        var tag = player();
+        session.stamp(tag, false);
+        NbtIo.writeCompressed(tag, data);
+        session.confirm(tag, false);
+        return tag;
+    }
+
+    @Test void interruptedSessionCannotReopenEvenIfDataIsUnchanged() throws IOException {
+        var tag = logout();
+        var next = new BodySave(world, binding);
+        assertEquals(tag, next.claim().tag());
+        assertFalse(new BodySave(world, binding).available());
+        // A swallowed save error left yesterday's file and yesterday's receipt.
+        assertThrows(IOException.class, () -> next.confirm(tag, false));
+        assertFalse(new BodySave(world, binding).available());
+    }
+
+    @Test void onlyCurrentUnusedClaimCanReleaseTheBody() throws IOException {
+        logout();
+        var first = new BodySave(world, binding);
+        var canceled = first.claim();
+        first.cancel(canceled);
+        var next = new BodySave(world, binding);
+        var current = next.claim();
+        assertThrows(IOException.class, () -> first.cancel(canceled));
+        assertFalse(new BodySave(world, binding).available());
+        next.cancel(current);
+        assertTrue(new BodySave(world, binding).available());
+    }
+
+    @Test void alteredFileOrBindingCannotAuthorizeHydration() throws IOException {
+        var tag = logout();
+        var other = new BotRegistry.Binding(binding.id(), UUID.randomUUID(), binding.body(), binding.name(), binding.camp());
+        assertFalse(new BodySave(world, other).available());
+        tag.putInt("foodLevel", 10);
+        NbtIo.writeCompressed(tag, data);
+        assertFalse(new BodySave(world, binding).available());
+        Files.delete(data);
+        assertFalse(new BodySave(world, binding).available());
+    }
+
+    @Test void saveAllAndPartialOrForeignLogoutAreNotClean() throws IOException {
+        var session = new BodySave(world, binding);
+        session.claim();
+        var expected = player();
+        NbtIo.writeCompressed(expected, data);
+        session.stamp(expected, false);
+        assertThrows(IOException.class, () -> session.confirm(expected, false));
+        expected.remove("Inventory");
+        NbtIo.writeCompressed(expected, data);
+        assertThrows(IOException.class, () -> session.confirm(expected, false));
+        var wrong = player();
+        wrong.store("UUID", UUIDUtil.CODEC, UUID.randomUUID());
+        session.stamp(wrong, true);
+        NbtIo.writeCompressed(wrong, data);
+        assertThrows(IOException.class, () -> session.confirm(wrong, true));
+        assertFalse(new BodySave(world, binding).available());
+    }
+}

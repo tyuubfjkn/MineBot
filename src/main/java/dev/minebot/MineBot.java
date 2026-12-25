@@ -1,6 +1,7 @@
 package dev.minebot;
 
 import dev.minebot.bot.SessionManager;
+import dev.minebot.bot.SurvivalRestore;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -11,10 +12,12 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.storage.LevelResource;
 import org.slf4j.LoggerFactory;
 
@@ -49,8 +52,13 @@ public final class MineBot implements ModInitializer {
             }
             sessions(server).ifPresent(SessionManager::tick);
         });
-        ServerPlayerEvents.LEAVE.register(player ->
-                sessions(player.level().getServer()).ifPresent(manager -> manager.onLeave(player)));
+        ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> {
+            if (entity instanceof ServerPlayer player) SurvivalRestore.onDeath(player);
+        });
+        ServerPlayerEvents.LEAVE.register(player -> {
+            SurvivalRestore.onRemoving(player);
+            sessions(player.level().getServer()).ifPresent(manager -> manager.onLeave(player));
+        });
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
             var loading = LOADING.remove(server);
             if (loading != null) loading.thenAcceptAsync(data -> {

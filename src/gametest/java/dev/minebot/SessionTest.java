@@ -5,6 +5,7 @@ import carpet.patches.EntityPlayerMPFake;
 import carpet.patches.FakeClientConnection;
 import com.mojang.authlib.GameProfile;
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
@@ -39,6 +40,26 @@ public final class SessionTest {
     private static final UUID LATE_BODY = UUID.fromString("00000000-0000-8000-8000-000000000012");
     private static final BotId REVOKED = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000015"));
     private static final UUID REVOKED_BODY = UUID.fromString("00000000-0000-8000-8000-000000000015");
+
+    @GameTest
+    public void unrelatedCachedVersionEight(GameTestHelper test) throws ReflectiveOperationException {
+        var server = test.getLevel().getServer();
+        var id = UUID.fromString("00000000-0000-8000-8000-000000000123");
+        var unrelated = connect(server, id, "OtherSynthetic", test.absolutePos(new BlockPos(1, 1, 1)));
+        disconnect(unrelated);
+        var dispatcher = new CommandDispatcher<CommandSourceStack>();
+        PlayerCommand.register(dispatcher, Commands.createValidationContext());
+        // Stop at Carpet's real preflight. Executing spawn would start a network profile lookup.
+        var preflight = PlayerCommand.class.getDeclaredMethod("cantSpawn", CommandContext.class);
+        preflight.setAccessible(true);
+        for (String selector : new String[]{id.toString(), "OtherSynthetic"}) {
+            String command = "player " + selector + " spawn";
+            var parsed = dispatcher.parse(command, server.createCommandSourceStack());
+            test.assertTrue(!(boolean) preflight.invoke(null, parsed.getContext().build(command)),
+                    "Unrelated cached actor blocked by MineBot " + selector);
+        }
+        test.succeed();
+    }
 
     @GameTest
     public void keepUnrelatedCarpetControls(GameTestHelper test) {

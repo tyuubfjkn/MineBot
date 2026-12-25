@@ -51,7 +51,7 @@ final class BodyIdentity implements BotRegistry.IdentityGuard {
 
     @Override public Verdict check(Binding b, String alias) {
         if (!synthetic(b)) return Verdict.CONFLICT;
-        if (server == null) return unused(world, b) ? Verdict.VERIFIED : Verdict.UNKNOWN;
+        if (server == null) return new BodySave(world, b).available() ? Verdict.VERIFIED : Verdict.UNKNOWN;
         if (!server.isSameThread() || !server.usesAuthentication() || !server.isUsingWhitelist()) return Verdict.UNKNOWN;
         if (departed.contains(BotRegistry.key(b.name())) || departed.contains(BotRegistry.key(alias))) return Verdict.CONFLICT;
         var players = server.getPlayerList();

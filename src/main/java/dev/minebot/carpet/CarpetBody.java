@@ -5,6 +5,7 @@ import carpet.patches.FakeClientConnection;
 import com.mojang.authlib.GameProfile;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.BotRegistry.Binding;
+import dev.minebot.bot.SurvivalRestore;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
@@ -12,26 +13,31 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.network.DisconnectionDetails;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ClientInformation;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.server.players.NameAndId;
 import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.portal.TeleportTransition;
 
 /** One admission attempt. Only this instance may remove the exact body it placed. */
 public final class CarpetBody {
     private static final Pattern NAMESPACE = Pattern.compile("MB-[A-Za-z0-9_]{1,13}", Pattern.CASE_INSENSITIVE);
+    private static final ScopedValue<ServerPlayer> RESPAWNING = ScopedValue.newInstance();
     private final MinecraftServer server;
     private final Binding binding;
-    private final CompletionStage<Boolean> admission;
+    private final SurvivalRestore restore;
     private final BooleanSupplier current;
     private EntityPlayerMPFake placed;
 
-    public CarpetBody(MinecraftServer server, Binding binding, CompletionStage<Boolean> admission, BooleanSupplier current) {
+    public CarpetBody(MinecraftServer server, Binding binding, SurvivalRestore restore, BooleanSupplier current) {
         this.server = server;
         this.binding = binding;
-        this.admission = admission;
+        this.restore = restore;
         this.current = current;
     }
 
@@ -45,29 +51,44 @@ public final class CarpetBody {
     }
 
     public CompletionStage<ServerPlayer> spawn(BotId id) {
-        return admission.thenApplyAsync(clear -> {
-            if (!clear || !binding.id().equals(id) || placed != null || !current.getAsBoolean())
+        return restore.admission().thenApplyAsync(returning -> {
+            if (!binding.id().equals(id) || placed != null || !current.getAsBoolean())
                 throw new IllegalStateException("Companion admission failed");
             var level = server.overworld();
-            var camp = binding.camp();
-            BlockPos pos = new BlockPos(camp.x(), camp.y(), camp.z());
-            if (!camp.dimension().equals("minecraft:overworld") || !level.isInWorldBounds(pos)
-                    || !level.isInWorldBounds(pos.above()) || !level.getWorldBorder().isWithinBounds(pos)
-                    || !level.getChunkSource().hasChunk(camp.x() >> 4, camp.z() >> 4)
-                    || !level.isEmptyBlock(pos) || !level.isEmptyBlock(pos.above())
-                    || !level.getBlockState(pos.below()).isSolidRender())
-                throw new IllegalStateException("Camp unavailable");
             var players = server.getPlayerList();
             var profile = new GameProfile(binding.body(), binding.name());
             if (players.getPlayer(binding.body()) != null || players.getPlayerByName(binding.name()) != null
                     || level.getEntityInAnyDimension(binding.body()) != null || players.isOp(new NameAndId(profile))
-                    || server.services().nameToIdCache().get(binding.body()).isPresent())
+                    || !returning && server.services().nameToIdCache().get(binding.body()).isPresent())
                 throw new IllegalStateException("Identity unavailable");
 
             // createFake does profile lookup and overwrites position and health. Construct an exact non-shadow instead.
             var body = EntityPlayerMPFake.respawnFake(server, level, profile, ClientInformation.createDefault());
-            body.snapTo(camp.x() + 0.5, camp.y(), camp.z() + 0.5, 0, 0);
-            if (!matches(body, binding) || !level.noCollision(body) || !current.getAsBoolean())
+            boolean respawn = returning && restore.load(body);
+            if (!returning) {
+                var camp = binding.camp();
+                BlockPos pos = new BlockPos(camp.x(), camp.y(), camp.z());
+                if (!camp.dimension().equals("minecraft:overworld") || !clearSpawn(level, pos))
+                    throw new IllegalStateException("Camp unavailable");
+                body.snapTo(camp.x() + 0.5, camp.y(), camp.z() + 0.5, 0, 0);
+            } else if (respawn) {
+                // Vanilla PlayerList.respawn before placement. Never place a corpse at its death coordinates.
+                var config = body.getRespawnConfig();
+                var point = config == null ? server.getRespawnData() : config.respawnData();
+                if (point.dimension() != Level.OVERWORLD || !available(level, point.pos()))
+                    throw new IllegalStateException("Respawn point unavailable");
+                var dead = body;
+                var transition = ScopedValue.where(RESPAWNING, dead).call(() ->
+                        dead.findRespawnPositionAndUseSpawnBlock(true, TeleportTransition.DO_NOTHING));
+                if (transition.newLevel() != level) throw new IllegalStateException("Wrong dimension");
+                var next = EntityPlayerMPFake.respawnFake(server, level, profile, ClientInformation.createDefault());
+                next.restoreFrom(body, false);
+                if (!transition.missingRespawnBlock()) next.copyRespawnPosition(body);
+                next.snapTo(transition.position(), transition.yRot(), transition.xRot());
+                body = next;
+            }
+            if (!matches(body, binding) || !available(level, body.blockPosition())
+                    || !level.noCollision(body) || !current.getAsBoolean())
                 throw new IllegalStateException("Placement unavailable");
             // Vanilla noCollision ignores ordinary players. Check the actual hitboxes at placement time.
             for (ServerPlayer player : level.players()) {
@@ -75,12 +96,32 @@ public final class CarpetBody {
                     throw new IllegalStateException("Camp occupied");
             }
             placed = body;
+            restore.onJoin(body, respawn);
             players.placeNewPlayer(new FakeClientConnection(PacketFlow.SERVERBOUND), body,
                     CommonListenerCookie.createInitial(profile, false));
-            body.setOnGround(true);
-            if (body.gameMode() != GameType.SURVIVAL) body.setGameMode(GameType.SURVIVAL);
+            body.connection.handleAcceptPlayerLoad(new ServerboundPlayerLoadedPacket());
+            if (!returning) {
+                body.setOnGround(true);
+                if (body.gameMode() != GameType.SURVIVAL) body.setGameMode(GameType.SURVIVAL);
+            }
             return body;
         }, server);
+    }
+
+    public static boolean resolvingWorldSpawn(ServerPlayer player) {
+        return RESPAWNING.isBound() && RESPAWNING.get() == player;
+    }
+
+    public static boolean clearSpawn(ServerLevel level, BlockPos pos) {
+        return level.dimension() == Level.OVERWORLD && available(level, pos)
+                && level.isEmptyBlock(pos) && level.isEmptyBlock(pos.above())
+                && level.getBlockState(pos.below()).isSolidRender();
+    }
+
+    private static boolean available(ServerLevel level, BlockPos pos) {
+        return level.isInWorldBounds(pos) && level.isInWorldBounds(pos.above())
+                && level.getWorldBorder().isWithinBounds(pos)
+                && level.getChunkSource().hasChunk(pos.getX() >> 4, pos.getZ() >> 4);
     }
 
     public boolean present() {

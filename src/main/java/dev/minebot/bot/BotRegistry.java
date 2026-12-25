@@ -28,6 +28,7 @@ public final class BotRegistry {
     private final Map<UUID, List<Binding>> owners = new HashMap<>();
     private final Map<BotId, Binding> bindings = new HashMap<>();
     private final Map<String, Integer> reservedNames = new HashMap<>();
+    private final Set<UUID> reservedBodies = new HashSet<>();
 
     private BotRegistry(ProfileStore profiles, IdentityGuard guard) {
         this.profiles = Objects.requireNonNull(profiles);
@@ -52,7 +53,10 @@ public final class BotRegistry {
             String name = string(row, "name");
             // Even a partially malformed row keeps its identifiable claims reserved.
             if (id != null) claims.merge(id, 1, Integer::sum);
-            if (body != null) claims.merge(body, 1, Integer::sum);
+            if (body != null) {
+                claims.merge(body, 1, Integer::sum);
+                table.reservedBodies.add(body);
+            }
             if (owner != null) knownOwners.add(owner);
             if (name != null) table.reservedNames.merge(key(name), 1, Integer::sum);
             if (id == null || body == null || owner == null || name == null
@@ -157,6 +161,10 @@ public final class BotRegistry {
     /** Keep registered names reserved even if a damaged profile prevents command routing. */
     public boolean reserves(String name) {
         return reservedNames.containsKey(key(name));
+    }
+
+    public boolean reserves(UUID body) {
+        return reservedBodies.contains(body);
     }
 
     public synchronized void save(UUID owner, BotId id, String alias, String skin) {

@@ -8,6 +8,7 @@ import java.util.Locale;
 import java.util.UUID;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.arguments.StringArgument;
+import net.minecraft.server.MinecraftServer;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -30,7 +31,7 @@ abstract class PlayerCommandGuard {
         // OldUsersConverter treats inputs longer than a login name as UUIDs.
         if (name.length() > 16) {
             try {
-                if (UUID.fromString(name).version() == 8) result.setReturnValue(true);
+                if (protectedBody(server, UUID.fromString(name))) result.setReturnValue(true);
             } catch (IllegalArgumentException ignored) {
                 // Not a UUID. Let Carpet apply its own validation.
             }
@@ -43,10 +44,17 @@ abstract class PlayerCommandGuard {
         // Cached profiles survive removal, failed registration, and configuration changes.
         if (server.services().nameToIdCache() instanceof CachedProfiles cache) {
             var entry = cache.minebot$names().get(name.toLowerCase(Locale.ROOT));
-            if (entry instanceof CachedIdentity profile && profile.minebot$identity().id().version() == 8)
+            if (entry instanceof CachedIdentity profile && protectedBody(server, profile.minebot$identity().id()))
                 result.setReturnValue(true);
         } else if (CarpetBody.reserved(name)) {
             result.setReturnValue(true);
         }
+    }
+
+    private static boolean protectedBody(MinecraftServer server, UUID id) {
+        if (id.version() != 8) return false;
+        if (MineBot.sessions(server).map(m -> m.registry().reserves(id)).orElse(false)) return true;
+        // Only release a v8 selector if its cached identity is known to be outside our namespace.
+        return server.services().nameToIdCache().get(id).map(p -> CarpetBody.reserved(p.name())).orElse(true);
     }
 }

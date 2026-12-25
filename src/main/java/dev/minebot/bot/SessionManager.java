@@ -57,6 +57,7 @@ public final class SessionManager {
         final Binding binding;
         final ServerPlayer owner;
         State state = State.JOINING;
+        SurvivalRestore restore;
         CarpetBody attempt;
         ServerPlayer player;
 
@@ -70,6 +71,7 @@ public final class SessionManager {
     private final Prepared data;
     private final Executor io;
     private final Map<BotId, Session> sessions = new HashMap<>();
+    private final Map<BotId, CompletableFuture<Void>> pending = new HashMap<>();
     private boolean stopped;
 
     private SessionManager(MinecraftServer server, Prepared data, Executor io) {
@@ -120,9 +122,9 @@ public final class SessionManager {
         if (player == null || CarpetBody.fake(player) || !ownerPresent(session))
             throw new IllegalArgumentException("Owner unavailable");
         if (sessions.putIfAbsent(id, session) != null) return;
-        Path world = data.world;
-        var admission = CompletableFuture.supplyAsync(() -> BodyIdentity.unused(world, binding), io);
-        session.attempt = new CarpetBody(server, binding, admission,
+        session.restore = new SurvivalRestore(data.world, binding,
+                pending.getOrDefault(id, CompletableFuture.completedFuture(null)), io);
+        session.attempt = new CarpetBody(server, binding, session.restore,
                 () -> session.state == State.JOINING && authorized(session));
         session.attempt.spawn(id).whenCompleteAsync((body, error) -> {
             if (error == null && session.state == State.JOINING && session.attempt.owns(body) && authorized(session)) {
@@ -133,7 +135,7 @@ public final class SessionManager {
             boolean notify = session.state == State.JOINING && ownerPresent(session);
             session.state = State.LEAVING;
             session.attempt.disconnect();
-            sessions.remove(id, session);
+            finish(session);
             if (notify) session.owner.sendSystemMessage(Component.literal(
                     "Companion could not join. Check the camp, identity and saved data."));
         }, server);
@@ -154,7 +156,12 @@ public final class SessionManager {
         // An outstanding admission owns its own cleanup, including reentrant cancellation during placement.
         if (session.player == null) return;
         session.attempt.disconnect();
-        sessions.remove(id, session);
+        finish(session);
+    }
+
+    private void finish(Session session) {
+        var id = session.binding.id();
+        if (sessions.remove(id, session)) pending.put(id, session.restore.finish());
     }
 
     public void onLeave(ServerPlayer player) {
@@ -171,7 +178,7 @@ public final class SessionManager {
         for (Session session : List.copyOf(sessions.values())) {
             BotId id = session.binding.id();
             if (session.state == State.LEAVING && session.player != null && !session.attempt.present())
-                sessions.remove(id, session);
+                finish(session);
             else if (!authorized(session) || session.state == State.ONLINE && !session.attempt.owns(session.player))
                 leave(id);
         }
@@ -181,11 +188,20 @@ public final class SessionManager {
         requireThread();
         if (stopped) return;
         stopped = true;
-        for (BotId id : List.copyOf(sessions.keySet())) leave(id);
-        sessions.clear();
+        for (Session session : List.copyOf(sessions.values())) {
+            // A crash also calls stopServer, but without halt() clearing the running flag.
+            if (server.isStopped() && server.isRunning()) finish(session);
+            leave(session.binding.id());
+            finish(session);
+        }
+        var drained = CompletableFuture.allOf(pending.values().toArray(CompletableFuture[]::new));
         Thread.ofPlatform().daemon(false).name("minebot-profile-close").start(() -> {
             try {
-                data.close();
+                try {
+                    drained.join();
+                } finally {
+                    data.close();
+                }
             } catch (RuntimeException failure) {
                 LoggerFactory.getLogger(SessionManager.class).error("Could not close MineBot profiles");
             }

@@ -5,7 +5,7 @@
   "name": "MineBot GameTests",
   "environment": "server",
   "entrypoints": {
-    "fabric-gametest": ["dev.minebot.BootTest", "dev.minebot.SessionTest"]
+    "fabric-gametest": ["dev.minebot.BootTest", "dev.minebot.SessionTest", "dev.minebot.RestoreTest"]
   },
   "depends": {
     "minebot": "*"
