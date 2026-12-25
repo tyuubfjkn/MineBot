@@ -110,6 +110,7 @@ public final class GuardTest {
         } catch (IllegalArgumentException expected) { }
         messages.clear();
         var follow = start(test, task, FOLLOW);
+        test.assertTrue(!guard.allow(follow, camp, "move"), "Renewed movement on a reached waypoint");
         var pending = task.begin(UUID.randomUUID());
         var mob = test.spawnWithNoFreeWill(EntityTypes.ZOMBIE, 12, 1, 1);
         mob.hurtServer(bot.level(), mob.damageSources().generic(), 1);
@@ -117,7 +118,7 @@ public final class GuardTest {
         owner.snapTo(Vec3.atBottomCenterOf(camp.west().south()), 90, 0);
         test.assertTrue(guard.allow(follow, next, "move"), "Safe step refused");
         pack.look(0, 0).setForward(0.05F);
-        test.runAfterDelay(2, checked(owner, () -> {
+        test.runAfterDelay(1, checked(owner, () -> {
             test.assertTrue(bot.zza > 0, "No running input");
             test.assertTrue(task.isCurrent(follow), "Unrelated event changed running task");
             test.assertValueEqual(task.pending().orElseThrow(), pending, "Unrelated event changed request");
@@ -176,8 +177,13 @@ public final class GuardTest {
         test.setBlock(2, 1, 3, Blocks.IRON_ORE);
         var mining = start(test, slot, MINE);
         var pack = ((ServerPlayerInterface) bot).getActionPack();
+        test.assertTrue(guard.allow(mining, camp.south(), "move"), "Approach refused");
+        pack.setForward(0.3F).onUpdate();
+        test.assertTrue(bot.zza > 0, "No approach input");
         pack.lookAt(Vec3.atCenterOf(target));
         test.assertTrue(guard.allow(mining, target, "aim"), "Clear aim refused");
+        pack.onUpdate();
+        boolean movedDuringAim = bot.zza != 0;
         owner.snapTo(Vec3.atBottomCenterOf(camp.south()), 0, 0);
         messages.clear();
         if (guard.allow(mining, target, "aim")) test.fail("Allowed attack through player");
@@ -206,8 +212,43 @@ public final class GuardTest {
         manager.onTransition(owner, "changed dimension");
         test.assertTrue(!guard.allow(old, camp, "move"), "Previous session still active");
         test.assertValueEqual(manager.watch().capture(owner, ID).bodyHits(), 0L, "Leaked damage history");
-        finish(owner);
-        test.succeed();
+        test.setBlock(2, 0, 2, Blocks.STONE);
+        test.setBlock(2, 1, 3, Blocks.LAVA);
+        var route = start(test, manager.task(ID).orElseThrow(), FOLLOW);
+        double before = bot.getZ();
+        test.assertTrue(guard.allow(route, camp.south(), "move"), "Single step refused");
+        pack.look(0, 0).setForward(0.45F);
+        test.runAfterDelay(1, checked(owner, () -> {
+            double after = bot.getZ();
+            test.assertTrue(after > before && bot.zza > 0, "First permitted input did not move");
+            test.runAfterDelay(1, checked(owner, () -> {
+                test.assertTrue(bot.zza == 0 && bot.getZ() > after, "Expected inertia only on second tick");
+                approach(test, manager, owner, camp.south(), route, movedDuringAim, 0);
+            }));
+        }));
+    }
+
+    private static void approach(GameTestHelper test, SessionManager manager, ServerPlayer owner,
+                                 BlockPos waypoint, Ticket route, boolean movedDuringAim, int ticks) {
+        var bot = manager.body(ID).orElseThrow();
+        test.assertTrue(ticks < 25, "Could not approach waypoint");
+        test.assertTrue(manager.guard().allow(route, waypoint, "move"), "Safe approach refused");
+        ((ServerPlayerInterface) bot).getActionPack().look(0, 0).setForward(0.45F);
+        test.runAfterDelay(1, checked(owner, () -> {
+            if (!bot.blockPosition().equals(waypoint)) {
+                approach(test, manager, owner, waypoint, route, movedDuringAim, ticks + 1);
+                return;
+            }
+            test.assertTrue(bot.zza > 0 && ticks > 0, "Did not sustain movement through renewals");
+            test.runAfterDelay(4, checked(owner, () -> {
+                test.assertTrue(!movedDuringAim && bot.zza == 0,
+                        "Movement leaked during aim=" + movedDuringAim + ", after waypoint=" + (bot.zza != 0));
+                test.assertTrue(bot.blockPosition().equals(waypoint) && !bot.isInLava(), "Overshot into lava");
+                test.assertTrue(manager.task(ID).orElseThrow().isCurrent(route), "Pause cancelled route");
+                finish(owner);
+                test.succeed();
+            }));
+        }));
     }
 
     private static Runnable checked(ServerPlayer owner, Runnable check) {

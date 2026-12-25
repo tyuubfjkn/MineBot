@@ -19,10 +19,16 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
-/** Recheck held inputs every tick. Call allow again at effect time. No permission to mutate blocks. */
+/**
+ * Server thread only. After the session tick, call allow before setting the corresponding Carpet input.
+ * "move" permits one body tick toward the named cell center. Renew and set direction/input each tick
+ * until arrival. "aim" watches the current block ray until release, a change of input, or task retirement.
+ * Switching modes releases the previous input. Neither mode cancels vanilla inertia or authorizes world
+ * changes. Recheck at the actual effect alongside any skill-specific permission and target checks.
+ */
 public final class ActionGuard {
     private static final String BLOCKED = "the path is blocked";
-    private record Intent(Ticket ticket, BlockPos pos, String action) {}
+    private record Intent(Ticket ticket, BlockPos pos, String action, int bodyTick) {}
     private final Map<BotId, Intent> held = new HashMap<>();
     private final SessionManager sessions;
 
@@ -33,6 +39,12 @@ public final class ActionGuard {
         var id = ticket.bot();
         var task = sessions.task(id).orElse(null);
         if (task == null || !task.isCurrent(ticket)) return false;
+        var prior = held.get(id);
+        if (prior != null && !prior.action().equals(action)) {
+            release(ticket);
+            // Releasing use or digging can invoke game callbacks that retire the task.
+            if (!task.isCurrent(ticket)) return false;
+        }
         var bot = sessions.body(id).orElseThrow();
         var owner = sessions.owner(id).orElseThrow();
         if (!WorldWatch.together(bot, owner)) {
@@ -49,14 +61,29 @@ public final class ActionGuard {
             return false;
         }
         if (!task.isCurrent(ticket)) return false;
-        held.put(id, new Intent(ticket, pos.immutable(), action));
+        held.put(id, new Intent(ticket, pos.immutable(), action, bot.tickCount));
         return true;
+    }
+
+    /** End the input without cancelling the route. A stale caller cannot release a replacement. */
+    public void release(Ticket ticket) {
+        var id = ticket.bot();
+        var task = sessions.task(id).orElse(null);
+        if (task == null || !task.isCurrent(ticket)) return;
+        clear(id);
+        sessions.body(id).ifPresent(ActionDriver::release);
     }
 
     public void tick(BotId id) {
         if (sessions.state(id) != SessionManager.State.ONLINE) return;
         var intent = held.get(id);
         if (intent == null) return;
+        // Input may have been armed before or after the previous entity tick. Consume it at most once.
+        if (intent.action().equals("move") && sessions.body(id).orElseThrow().tickCount != intent.bodyTick()) {
+            held.remove(id, intent);
+            release(intent.ticket());
+            return;
+        }
         if (!allow(intent.ticket(), intent.pos(), intent.action())) held.remove(id, intent);
     }
 
@@ -86,6 +113,11 @@ public final class ActionGuard {
             return "the step is too far";
         if (!support(bot, pos) || bot.onGround() && !support(bot, feet)) return "the footing is unsafe";
         var delta = Vec3.atBottomCenterOf(pos).subtract(bot.position());
+        var velocity = bot.getDeltaMovement();
+        double remaining = delta.x * delta.x + delta.z * delta.z;
+        // Do not add thrust when already centered or coasting past the waypoint on the next tick.
+        if (remaining <= 0.05 * 0.05 || velocity.x * delta.x + velocity.z * delta.z >= remaining)
+            return BLOCKED;
         var start = bot.getBoundingBox();
         var swept = start.expandTowards(delta);
         if (!WorldWatch.loaded(level, swept)) return "I cannot verify the ground";
