@@ -76,6 +76,10 @@ public final class SurvivalRestore {
         LIVE.put(bot, this);
     }
 
+    public static boolean managed(ServerPlayer bot) {
+        return LIVE.containsKey(bot);
+    }
+
     public static void onDeath(ServerPlayer bot) {
         var state = LIVE.get(bot);
         if (state != null) {

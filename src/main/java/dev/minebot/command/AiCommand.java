@@ -19,7 +19,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 
 public final class AiCommand {
-    enum SessionAction { JOIN, LEAVE, STATUS }
+    enum SessionAction { JOIN, LEAVE, STATUS, STOP, WAIT }
 
     private AiCommand() {}
 
@@ -66,11 +66,14 @@ public final class AiCommand {
         switch (action) {
             case JOIN -> manager.join(owner, id);
             case LEAVE -> manager.leave(owner, id);
+            case STOP -> manager.stop(owner, id);
+            case WAIT -> manager.waitHere(owner, id);
             case STATUS -> { }
         }
         var state = manager.state(id);
-        return action == SessionAction.STATUS && state == SessionManager.State.ONLINE
-                ? "online and idle" : state.name().toLowerCase(Locale.ROOT);
+        if (state == SessionManager.State.ONLINE)
+            return manager.task(id).map(slot -> "online and " + slot.status()).orElse("unavailable");
+        return state.name().toLowerCase(Locale.ROOT);
     }
 
     static String route(BotRegistry registry, UUID owner, String tail,
@@ -78,13 +81,17 @@ public final class AiCommand {
         Envelope envelope = Envelope.parse(tail);
         var targets = registry.resolve(owner, envelope.selector());
         String selector = Normalizer.normalize(envelope.selector(), Normalizer.Form.NFKC);
+        if (selector.equalsIgnoreCase("all") && envelope.message().equals("stop")) {
+            for (var target : targets) session.apply(target, SessionAction.STOP);
+            return "Stop requested for all your companions.";
+        }
         if (targets.size() != 1 || selector.contains(",") || selector.equalsIgnoreCase("all"))
             throw new IllegalArgumentException("Name one companion for this command.");
         BotId id = targets.getFirst();
         String message = envelope.message();
         String[] words = message.split(" +");
         switch (words[0]) {
-            case "join", "leave", "status" -> {
+            case "join", "leave", "status", "stop", "wait" -> {
                 if (words.length != 1) throw usage(words[0]);
                 var action = SessionAction.valueOf(words[0].toUpperCase(Locale.ROOT));
                 return registry.displayName(owner, id) + " is " + session.apply(id, action) + ".";
@@ -109,7 +116,7 @@ public final class AiCommand {
                 if (!query && !(words.length == 3 && words[1].equals("set")))
                     throw new IllegalArgumentException("Use {skin list}, {skin status}, {skin reset} or {skin set Name}.");
             }
-            case "follow", "wait", "resume", "return", "retreat", "stop", "deliver", "confirm" -> {
+            case "follow", "resume", "return", "retreat", "deliver", "confirm" -> {
                 if (words.length != 1) throw usage(words[0]);
             }
             default -> throw new IllegalArgumentException("Natural language commands are unavailable.");

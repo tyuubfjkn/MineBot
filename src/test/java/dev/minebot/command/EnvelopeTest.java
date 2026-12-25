@@ -3,6 +3,8 @@ package dev.minebot.command;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.BotRegistry;
 import dev.minebot.bot.ProfileStore;
+import dev.minebot.task.Step;
+import dev.minebot.task.TaskSlot;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -97,7 +99,12 @@ class EnvelopeTest {
     @Test void unavailableSkillsAndFreeTextRemainDistinct() throws Exception {
         try (var profiles = ProfileStore.open(world)) {
             var registry = registry(profiles);
-            for (var message : List.of("stop", "follow", "resume", "mine iron 8", "bridge 5", "skin set Frostfox")) {
+            for (var message : List.of("bridge 0", "mine iron 9")) {
+                var invalid = assertThrows(IllegalArgumentException.class, () -> AiCommand.route(
+                        registry, owner, "MB-Scout {" + message + "}", (id, action) -> fail("Unexpected action")));
+                assertTrue(invalid.getMessage().contains(message.startsWith("bridge") ? "1 to 5" : "1 to 8"));
+            }
+            for (var message : List.of("follow", "resume", "mine iron 8", "bridge 5", "skin set Frostfox")) {
                 var unsupported = assertThrows(IllegalArgumentException.class, () -> AiCommand.route(
                         registry, owner, "MB-Scout {" + message + "}", (id, action) -> fail("Unexpected action")));
                 assertTrue(unsupported.getMessage().contains("skill"), message);
@@ -109,6 +116,61 @@ class EnvelopeTest {
                         registry, owner, "MB-Scout {" + message + "}", (id, action) -> fail("Unexpected action")));
                 assertTrue(unavailable.getMessage().contains("language"), message);
             }
+        }
+    }
+
+    @Test void emergencyStopReachesOnlyOwnedCompanions() throws Exception {
+        try (var profiles = ProfileStore.open(world)) {
+            var second = new BotId(UUID.randomUUID());
+            var config = Files.writeString(world.resolve("bots.json"), """
+                {"bots":[%s,%s,%s]}
+                """.formatted(row(scout, owner, 21, "MB-Scout"), row(nova, friend, 22, "MB-Nova"),
+                    row(second, owner, 23, "MB-Other")));
+            var registry = BotRegistry.load(config, "fixture", profiles, (b, name) -> BotRegistry.Verdict.VERIFIED);
+            var stopped = new ArrayList<BotId>();
+            AiCommand.route(registry, owner, "all {stop}", (id, action) -> {
+                assertEquals(AiCommand.SessionAction.STOP, action);
+                stopped.add(id);
+                return "stopped";
+            });
+            assertEquals(List.of(scout, second), stopped);
+            for (String tail : List.of("all {wait}", "all {join}", "MB-Scout,MB-Other {stop}",
+                    "MB-Scout,MB-Nova {stop}", "all {stop now}")) {
+                assertThrows(IllegalArgumentException.class, () -> AiCommand.route(
+                        registry, owner, tail, (id, action) -> fail("Unexpected action for " + tail)));
+            }
+        }
+    }
+
+    @Test void onlyExplicitStopAndWaitRevokeThePendingTicket() throws Exception {
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(profiles);
+            var slot = new TaskSlot(scout, () -> {});
+            java.util.function.BiFunction<BotId, AiCommand.SessionAction, String> session = (id, action) -> {
+                switch (action) {
+                    case STOP -> slot.stop();
+                    case WAIT -> slot.waitHere();
+                    case STATUS -> { }
+                    default -> fail("Unexpected session change");
+                }
+                return slot.status();
+            };
+            var pending = slot.begin(UUID.randomUUID());
+            AiCommand.route(registry, owner, "MB-Scout {rename Scout}", session);
+            assertTrue(AiCommand.route(registry, owner, "Scout {status}", session).contains("pending"));
+            for (String tail : List.of("Scout {bridge 0}", "Scout {mine iron 9}", "Scout {stop after mining}",
+                    "Scout {Don't stop}", "MB-Scout {stop}", "Scout {wait now}", "Scout {stop")) {
+                assertThrows(IllegalArgumentException.class, () -> AiCommand.route(registry, owner, tail, session));
+            }
+            assertThrows(IllegalArgumentException.class, () -> AiCommand.route(registry, friend, "Scout {stop}", session));
+            assertEquals(pending, slot.pending().orElseThrow());
+            var plan = List.of(new Step("follow", "owner", 0));
+            assertTrue(slot.accept(pending, plan));
+            assertTrue(AiCommand.route(registry, owner, "Scout {wait}", session).contains("waiting"));
+            assertTrue(slot.plan().isEmpty());
+            var late = slot.begin(UUID.randomUUID());
+            assertTrue(AiCommand.route(registry, owner, "Scout {stop}", session).contains("stopped"));
+            assertFalse(slot.accept(late, plan));
         }
     }
 

@@ -1,7 +1,9 @@
 package dev.minebot.bot;
 
 import dev.minebot.bot.BotRegistry.Binding;
+import dev.minebot.carpet.ActionDriver;
 import dev.minebot.carpet.CarpetBody;
+import dev.minebot.task.TaskSlot;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.*;
@@ -60,10 +62,16 @@ public final class SessionManager {
         SurvivalRestore restore;
         CarpetBody attempt;
         ServerPlayer player;
+        TaskSlot task;
 
         Session(Binding binding, ServerPlayer owner) {
             this.binding = binding;
             this.owner = owner;
+            task = new TaskSlot(binding.id(), this::release);
+        }
+
+        void release() {
+            if (player != null) ActionDriver.release(player);
         }
     }
 
@@ -99,6 +107,33 @@ public final class SessionManager {
                 && authorized(session) ? Optional.of(session.player) : Optional.empty();
     }
 
+    /** Resolve afresh on the server thread before applying a worker result. */
+    public Optional<TaskSlot> task(BotId id) {
+        return body(id).map(player -> sessions.get(id).task);
+    }
+
+    public void stop(UUID owner, BotId id) {
+        registry().binding(owner, id);
+        var session = sessions.get(id);
+        if (session != null) session.task.stop();
+    }
+
+    public void waitHere(UUID owner, BotId id) {
+        registry().binding(owner, id);
+        var session = sessions.get(id);
+        if (session != null) session.task.waitHere();
+    }
+
+    public void onTransition(ServerPlayer player, String reason) {
+        requireThread();
+        for (var session : List.copyOf(sessions.values())) {
+            if (session.state == State.LEAVING || session.owner != player && session.player != player) continue;
+            session.task.close();
+            session.task = new TaskSlot(session.binding.id(), session::release);
+            session.task.interrupt(reason);
+        }
+    }
+
     private boolean ownerPresent(Session session) {
         return !stopped && server.getPlayerList().getPlayer(session.binding.owner()) == session.owner
                 && !session.owner.hasDisconnected() && !session.owner.isRemoved();
@@ -129,6 +164,7 @@ public final class SessionManager {
         session.attempt.spawn(id).whenCompleteAsync((body, error) -> {
             if (error == null && session.state == State.JOINING && session.attempt.owns(body) && authorized(session)) {
                 session.player = body;
+                session.release();
                 session.state = State.ONLINE;
                 return;
             }
@@ -153,6 +189,7 @@ public final class SessionManager {
         Session session = sessions.get(id);
         if (session == null || session.state == State.LEAVING) return;
         session.state = State.LEAVING;
+        session.task.close();
         // An outstanding admission owns its own cleanup, including reentrant cancellation during placement.
         if (session.player == null) return;
         session.attempt.disconnect();
@@ -160,6 +197,7 @@ public final class SessionManager {
     }
 
     private void finish(Session session) {
+        session.task.close();
         var id = session.binding.id();
         if (sessions.remove(id, session)) pending.put(id, session.restore.finish());
     }
@@ -169,7 +207,10 @@ public final class SessionManager {
         if (!CarpetBody.fake(player)) data.identity.remember(player.nameAndId());
         for (Session session : List.copyOf(sessions.values())) {
             if (session.owner == player) leave(session.binding.id());
-            if (session.player == player) session.state = State.LEAVING;
+            if (session.player == player) {
+                session.state = State.LEAVING;
+                session.task.close();
+            }
         }
     }
 

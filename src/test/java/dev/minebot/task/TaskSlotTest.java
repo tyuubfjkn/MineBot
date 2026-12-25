@@ -1,0 +1,98 @@
+package dev.minebot.task;
+
+import dev.minebot.bot.BotId;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+class TaskSlotTest {
+    private final BotId id = new BotId(UUID.randomUUID());
+    private final List<Step> follow = List.of(new Step("follow", "owner", 0));
+    private final List<Step> bridge = List.of(new Step("bridge", "pointed", 3));
+    private final TaskSlot slot = new TaskSlot(id, () -> {});
+
+    @Test void stopInvalidatesEveryQueue() {
+        var active = slot.begin(UUID.randomUUID());
+        assertTrue(slot.accept(active, follow));
+        var oldTicket = slot.begin(UUID.randomUUID());
+        int[] actions = {0};
+        Runnable oldPath = () -> slot.runIfCurrent(active, () -> actions[0]++);
+        oldPath.run();
+        assertEquals(1, actions[0]);
+        assertTrue(slot.status().contains("follow") && slot.status().contains("pending"));
+        slot.stop();
+        slot.stop();
+        assertFalse(slot.accept(oldTicket, bridge));
+        actions[0] = 0;
+        oldPath.run();
+        assertEquals(0, actions[0]);
+        assertEquals(Outcome.State.CANCELLED, slot.outcome().state());
+        assertTrue(slot.pending().isEmpty());
+        assertTrue(slot.plan().isEmpty());
+        assertTrue(slot.begin(UUID.randomUUID()).revision() > oldTicket.revision() + 1);
+    }
+
+    @Test void previewCannotExecuteOrSurviveStopOrWait() {
+        for (Runnable stop : List.<Runnable>of(slot::stop, slot::waitHere)) {
+            var active = slot.begin(UUID.randomUUID());
+            assertTrue(slot.accept(active, bridge));
+            assertTrue(slot.awaitConfirmation(active));
+            assertEquals(Outcome.State.AWAIT_CONFIRM, slot.outcome().state());
+            slot.runIfCurrent(active, () -> fail("Ran before confirmation"));
+            stop.run();
+            assertTrue(slot.plan().isEmpty());
+            assertFalse(slot.awaitConfirmation(active));
+            slot.runIfCurrent(active, () -> fail("Resumed after stop"));
+        }
+        assertEquals(Outcome.State.IDLE, slot.outcome().state());
+        assertTrue(slot.status().contains("waiting"));
+    }
+
+    @Test void replacementRejectsStaleAndDuplicateRequestsAndInterruptsConstruction() {
+        var old = slot.begin(UUID.randomUUID());
+        var newer = slot.begin(UUID.randomUUID());
+        assertFalse(slot.accept(old, follow));
+        assertFalse(slot.accept(newer, List.of()));
+        assertFalse(slot.accept(newer, java.util.Collections.nCopies(4, bridge.getFirst())));
+        var mutable = new ArrayList<>(bridge);
+        assertTrue(slot.accept(newer, mutable));
+        mutable.clear();
+        assertEquals(bridge, slot.plan());
+        assertFalse(slot.accept(newer, follow));
+        slot.begin(UUID.randomUUID());
+        slot.runIfCurrent(newer, () -> fail("Construction must pause immediately"));
+        assertTrue(slot.plan().isEmpty());
+    }
+
+    @Test void sessionAndBotIsolationEvenForSameRequest() {
+        var request = UUID.randomUUID();
+        var first = slot.begin(request);
+        var second = new TaskSlot(new BotId(UUID.randomUUID()), () -> {});
+        var other = second.begin(request);
+        var rejoined = new TaskSlot(id, () -> {});
+        var fresh = rejoined.begin(request);
+        assertFalse(rejoined.accept(first, follow));
+        assertFalse(second.accept(first, follow));
+        slot.stop();
+        assertTrue(second.accept(other, follow));
+        assertTrue(rejoined.accept(fresh, follow));
+    }
+
+    @Test void stopDuringReleaseWinsOverTheIncomingPlan() {
+        // Releasing held items can call back into the server before accept returns.
+        var callback = new AtomicReference<Runnable>();
+        var current = new TaskSlot(id, () -> {
+            var action = callback.getAndSet(null);
+            if (action != null) action.run();
+        });
+        assertTrue(current.accept(current.begin(UUID.randomUUID()), follow));
+        var replacement = current.begin(UUID.randomUUID());
+        callback.set(current::stop);
+        assertFalse(current.accept(replacement, bridge));
+        assertTrue(current.plan().isEmpty());
+        assertEquals(Outcome.State.CANCELLED, current.outcome().state());
+    }
+}

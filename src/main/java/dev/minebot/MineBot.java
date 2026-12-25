@@ -13,6 +13,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.entity.event.v1.ServerEntityLevelChangeEvents;
 import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
@@ -56,8 +57,13 @@ public final class MineBot implements ModInitializer {
             sessions(server).ifPresent(SessionManager::tick);
         });
         ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> {
-            if (entity instanceof ServerPlayer player) SurvivalRestore.onDeath(player);
+            if (entity instanceof ServerPlayer player) {
+                SurvivalRestore.onDeath(player);
+                sessions(player.level().getServer()).ifPresent(manager -> manager.onTransition(player, "death"));
+            }
         });
+        ServerEntityLevelChangeEvents.AFTER_PLAYER_CHANGE_LEVEL.register((player, from, to) ->
+                sessions(to.getServer()).ifPresent(manager -> manager.onTransition(player, "changed dimension")));
         ServerPlayerEvents.LEAVE.register(player -> {
             SurvivalRestore.onRemoving(player);
             sessions(player.level().getServer()).ifPresent(manager -> manager.onLeave(player));
