@@ -68,7 +68,38 @@ public final class TargetLockTest {
                 """.formatted(world, low.getX(), low.getY(), low.getZ(), high.getX(), high.getY(), high.getZ());
     }
 
+    private static void obliqueView(GameTestHelper test, SessionManager sessions, ServerPlayer owner, BlockPos feet) {
+        var level = test.getLevel();
+        var slot = sessions.task(ID).orElseThrow();
+        var root = feet.above().south(2);
+        var east = root.east();
+        var covered = root.south();
+        for (var pos : List.of(root.west(), root, east, covered))
+            level.setBlockAndUpdate(pos, Blocks.IRON_ORE.defaultBlockState());
+        // Offset just west of the exact edge tie so the root clips the centre ray at any world origin.
+        owner.snapTo(Vec3.atBottomCenterOf(feet.west(2).north()).add(-0.125, 0, 0), -35.31F, 0);
+        var lock = sessions.watch().lockIron(owner, slot.begin(UUID.randomUUID()), 8).orElseThrow();
+        test.assertValueEqual(lock.positions().getFirst(), root, "Changed the pointed root");
+        test.assertTrue(lock.valid(root.west()) && lock.valid(east), "Missed an exposed ore face");
+        test.assertTrue(!lock.valid(covered), "Saw through the front row");
+        for (var blocker : List.of(Blocks.STONE, Blocks.WATER)) {
+            level.setBlockAndUpdate(east.north(), blocker.defaultBlockState());
+            var screened = sessions.watch().lockIron(owner, slot.begin(UUID.randomUUID()), 8).orElseThrow();
+            test.assertTrue(screened.valid(root) && !screened.valid(east), "Saw through " + blocker);
+        }
+        level.setBlockAndUpdate(east.north(), Blocks.AIR.defaultBlockState());
+        var body = sessions.body(ID).orElseThrow();
+        var camp = body.position();
+        body.snapTo(Vec3.atBottomCenterOf(east.north().below()).add(-0.15, 0, 0.1), 0, 0);
+        var blocked = sessions.watch().lockIron(owner, slot.begin(UUID.randomUUID()), 8).orElseThrow();
+        test.assertTrue(blocked.valid(root) && !blocked.valid(east), "Saw through another player");
+        body.snapTo(camp, 0, 0);
+        slot.stop();
+        level.removeBlock(root.west(), false);
+    }
+
     private static void exercise(GameTestHelper test, SessionManager sessions, ServerPlayer owner, BlockPos feet) {
+        obliqueView(test, sessions, owner, feet);
         var level = test.getLevel();
         var slot = sessions.task(ID).orElseThrow();
         var watch = sessions.watch();

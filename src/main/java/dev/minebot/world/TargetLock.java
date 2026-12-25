@@ -43,10 +43,7 @@ public final class TargetLock implements AutoCloseable {
         while (!queue.isEmpty() && generations.size() < limit) {
             var pos = queue.removeFirst();
             if (!seen.add(pos)) continue;
-            if (!pos.equals(pointed)) {
-                var center = Vec3.atCenterOf(pos);
-                if (eye.distanceToSqr(center) > reach * reach || !pos.equals(trace(owner, eye, center))) continue;
-            }
+            if (!pos.equals(pointed) && !visible(owner, eye, pos, reach * reach)) continue;
             if (!sessions.workZone().permits(issued.bot(), pos)) continue;
             var state = level.getBlockState(pos);
             if (!state.is(Blocks.IRON_ORE) && !state.is(Blocks.DEEPSLATE_IRON_ORE)) continue;
@@ -54,6 +51,19 @@ public final class TargetLock implements AutoCloseable {
             for (var face : Direction.values()) queue.add(pos.relative(face));
         }
         positions = List.copyOf(generations.keySet());
+    }
+
+    private boolean visible(ServerPlayer owner, Vec3 eye, BlockPos pos, double reachSquared) {
+        var center = Vec3.atCenterOf(pos);
+        var toEye = eye.subtract(center);
+        if (toEye.lengthSqr() <= reachSquared && pos.equals(trace(owner, eye, center))) return true;
+        // A nearer ore may clip the centre ray. Sample just inside each eye-facing face (at most three).
+        for (var face : Direction.values()) {
+            if (toEye.dot(face.getUnitVec3()) <= 0.5) continue;
+            var sample = center.relative(face, 0.499);
+            if (eye.distanceToSqr(sample) <= reachSquared && pos.equals(trace(owner, eye, sample))) return true;
+        }
+        return false;
     }
 
     private BlockPos trace(ServerPlayer owner, Vec3 eye, Vec3 end) {
