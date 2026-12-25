@@ -2,7 +2,7 @@
 
 MineBot 是面向 Minecraft Java 版的 Fabric 服务端模组。玩家用英文指令指挥自己的生存伙伴。设计目标是让伙伴使用自己的背包和工具，在游戏规则允许的范围内跟随、采铁、交货和搭桥。
 
-**开发版，仅用于独立空世界。** 当前支持绑定、改名、上线、查询、待命、急停和下线。附近玩家能收到头顶状态，工具与背包详情只发给主人。先按照[第一次让伙伴上线](docs/testing/first-join.md)准备营地和角色。使用示例注册名时可以输入以下指令。
+**开发版，仅用于独立空世界。** 当前支持绑定、改名、上线、查询、待命、急停和下线。伙伴会在低血量、缺食物、工具快坏或背包已满时私聊主人。附近玩家能收到头顶状态，工具与背包详情只发给主人。先按照[第一次让伙伴上线](docs/testing/first-join.md)准备营地和角色。使用示例注册名时可以输入以下指令。
 
 ```text
 /ai MB-Scout {rename MineBot}
@@ -19,7 +19,7 @@ MineBot 是面向 Minecraft Java 版的 Fabric 服务端模组。玩家用英文
 | 阶段 | 已验证的范围 | 记录 |
 | --- | --- | --- |
 | P0 角色 | 正版验证和白名单开启，两个无 OP 的观察连接各收到同一角色一次。实测主人下线、占位、存档冲突、保留物品开关及关服重启 | [构建](docs/testing/baseline.md) · [模组组合](docs/testing/dedicated.md) · [角色配置](docs/testing/sessions.md) · [重生](docs/testing/rejoin.md) |
-| P1 指挥 | 已验证点名、越权拦截、中英文昵称、重启后恢复、私密查询、急停、危险预警、有限让路与头顶状态发包 | [第一次上线](docs/testing/first-join.md) · [急停](docs/testing/stopping.md) · [三大定律](docs/testing/laws.md) · [头顶状态](docs/testing/overhead.md) |
+| P1 指挥 | 已验证点名、权限、中英文昵称、重启后恢复、私密查询、急停、危险预警、有限让路、头顶状态发包和物资求助 | [第一次上线](docs/testing/first-join.md) · [急停](docs/testing/stopping.md) · [三大定律](docs/testing/laws.md) · [头顶状态](docs/testing/overhead.md) · [补给](docs/testing/supplies.md) |
 
 [双客户端验收单](docs/testing/vanilla-clients.md)单独记录原版游戏画面。服务端观察连接无法判断名牌遮挡、皮肤和客户端实际渲染。测试均在本机隔离环境中进行。
 
