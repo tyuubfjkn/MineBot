@@ -67,6 +67,22 @@ class LocalPathTest {
         assertEquals(BlockPos.ZERO.east(3), path(far).getLast());
     }
 
+    @Test void takeOnlyTheStableApproachToTheBend() {
+        var corner = BlockPos.ZERO.east(7);
+        var goal = corner.south(7);
+        for (int i = 0; i <= 7; ++i) {
+            floor(BlockPos.ZERO.east(i));
+            floor(corner.south(i));
+        }
+        assertEquals(goal, path(goal).getLast());
+        map.put(BlockPos.ZERO.east().below(), new Cell(true, true, false, false, STONE.collision()));
+        assertTrue(path(goal).isEmpty(), "A full collision cube can still be unsafe to walk on");
+        for (int i = 0; i <= 7; ++i) floor(BlockPos.ZERO.south().east(i));
+        var alternate = path(goal);
+        assertEquals(BlockPos.ZERO.south(), alternate.getFirst());
+        assertEquals(goal, alternate.getLast());
+    }
+
     @Test void preferRearApproachWhenBothSidesAreEquallyReachable() {
         for (int x = 0; x <= 4; x++)
             for (int z = 0; z <= 4; z++) floor(new BlockPos(x, 0, z));

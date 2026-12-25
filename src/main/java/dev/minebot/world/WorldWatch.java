@@ -142,7 +142,10 @@ public final class WorldWatch {
     }
 
     static boolean hazardous(BlockState state) {
-        return !state.getFluidState().isEmpty() || state.is(Blocks.FIRE) || state.is(Blocks.SOUL_FIRE)
+        // The walking controller brakes on normal ground. A higher surface friction factor in
+        // vanilla retains more velocity. Reject it in both snapshots and live support checks.
+        return state.getBlock().getFriction() > 0.6F
+                || !state.getFluidState().isEmpty() || state.is(Blocks.FIRE) || state.is(Blocks.SOUL_FIRE)
                 || state.is(Blocks.MAGMA_BLOCK) || state.is(Blocks.CACTUS) || state.is(Blocks.SWEET_BERRY_BUSH)
                 || state.is(Blocks.WITHER_ROSE) || state.is(Blocks.POWDER_SNOW) || state.is(Blocks.COBWEB)
                 || state.is(Blocks.CAMPFIRE) || state.is(Blocks.SOUL_CAMPFIRE) || state.is(Blocks.POINTED_DRIPSTONE)

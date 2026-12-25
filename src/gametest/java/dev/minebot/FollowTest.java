@@ -33,15 +33,13 @@ public final class FollowTest {
     private BlockPos start;
     private OverheadTest.Viewer owner;
     private SessionManager manager;
-    private String name = "MB-Hiker";
+    private String name;
 
     @GameTest(environment = "minebot-gametest:navigation", maxTicks = 9000)
     public void rerouteWithoutDigging(GameTestHelper test) throws ReflectiveOperationException {
+        name = "MB-Hiker";
+        course.clear();
         var level = test.getLevel();
-        var server = level.getServer();
-        server.setUsesAuthentication(true);
-        server.setUsingWhitelist(true);
-        server.setEnforceWhitelist(true);
         start = test.absolutePos(new BlockPos(1, 18, 2));
         // A suspended road with a wall, an open door, a drop, a one-wide path and a full step.
         for (int x = 0; x <= 100; x++) {
@@ -59,16 +57,85 @@ public final class FollowTest {
         level.setBlock(start.east(31).above(), door.setValue(DoorBlock.HALF, DoubleBlockHalf.UPPER), 2);
         for (var p : BlockPos.betweenClosed(start.offset(0, -1, -3), start.offset(100, 2, 3)))
             course.put(p.immutable(), level.getBlockState(p));
-        owner = new OverheadTest.Viewer(test, start.east(24), "Walker");
+        join(test, ID, "00000000-0000-8000-8000-000000000088", start.east(24), () -> lateWall(test));
+    }
+
+    @GameTest(environment = "minebot-gametest:footing", maxTicks = 350)
+    public void centerBeforeNarrowIceBend(GameTestHelper test) throws ReflectiveOperationException {
+        var id = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000089"));
+        name = "MB-Bend";
+        start = test.absolutePos(new BlockPos(1, 32, 2));
+        var level = test.getLevel();
+        level.setBlockAndUpdate(start.below(), Blocks.STONE.defaultBlockState());
+        for (int x = 1; x <= 7; x++)
+            level.setBlockAndUpdate(start.east(x).below(), Blocks.PACKED_ICE.defaultBlockState());
+        for (int z = 1; z <= 8; z++)
+            level.setBlockAndUpdate(start.east(7).south(z).below(), Blocks.STONE.defaultBlockState());
+        join(test, id, "00000000-0000-8000-8000-000000000089", start.east(7).south(7), () -> {
+            var bot = manager.body(id).orElseThrow();
+            // Initial fixture placement only. The entire correction must use actual travel.
+            bot.snapTo(Vec3.atBottomCenterOf(start).add(0, 0, 0.30), 0, 0);
+            bot.setOnGround(true);
+            var slot = manager.task(id).orElseThrow();
+            var ticket = slot.begin(UUID.randomUUID());
+            test.assertTrue(slot.accept(ticket, List.of(new Step("mine_iron", "pointed", 1))), "Skill rejected");
+            center(test, new FollowTask(manager), ticket, 0);
+        });
+    }
+
+    private void center(GameTestHelper test, FollowTask movement, Ticket ticket, int age) {
+        var bot = manager.body(ticket.bot()).orElseThrow();
+        var result = movement.walkTo(ticket, owner.player, start);
+        test.assertTrue(bot.blockPosition().equals(start), "Moved off starting support while centering");
+        if (result.state() != State.DONE) {
+            test.assertTrue(age < 20 && result.state() == State.RUNNING, "No same-cell centering");
+            test.runAfterDelay(1, () -> center(test, movement, ticket, age + 1));
+            return;
+        }
+        test.assertTrue(age > 0 && bot.position().distanceTo(Vec3.atBottomCenterOf(start)) <= 0.16
+                && bot.zza == 0, "Reported a stance without correcting the offset");
+        command(test, "follow");
+        checkIce(test, ticket.bot(), 0);
+    }
+
+    private void checkIce(GameTestHelper test, BotId id, int age) {
+        var bot = manager.body(id).orElseThrow();
+        test.assertTrue(bot.blockPosition().equals(start) && bot.onGround() && bot.getHealth() == 20,
+                "Entered the narrow icy bend");
+        if (age < 60) {
+            test.runAfterDelay(1, () -> checkIce(test, id, age + 1));
+            return;
+        }
+        var slot = manager.task(id).orElseThrow();
+        test.assertValueEqual(slot.outcome().state(), State.BLOCKED, "Did not report blocked path");
+        var view = manager.watch().capture(owner.player, id);
+        test.assertTrue(view.terrain().get(start.east().below()).hazard(), "Ice missing from snapshot");
+        for (int x = 1; x <= 7; x++)
+            test.getLevel().setBlockAndUpdate(start.east(x).below(), Blocks.STONE.defaultBlockState());
+        test.startSequence().thenExecuteAfter(5, () -> {
+            test.assertTrue(slot.active().isEmpty() && bot.zza == 0, "Restarted when the floor changed");
+            command(test, "return");
+        }).thenWaitUntil(() -> test.assertValueEqual(slot.outcome().state(), State.DONE,
+                "Failed to traverse the same bend on stone")).thenSucceed();
+    }
+
+    private void join(GameTestHelper test, BotId id, String body, BlockPos destination, Runnable ready)
+            throws ReflectiveOperationException {
+        var server = test.getLevel().getServer();
+        server.setUsesAuthentication(true);
+        server.setUsingWhitelist(true);
+        server.setEnforceWhitelist(true);
+        owner = new OverheadTest.Viewer(test, destination, "Walker");
         var world = server.getWorldPath(LevelResource.ROOT);
+        var ownerId = owner.player.getUUID();
         var loaded = CompletableFuture.supplyAsync(() -> {
             try {
                 var config = Files.writeString(world.resolve("navigation-test.json"), """
                         {"bots":[{"world":"%s","id":"%s","owner":"%s",
-                         "body":"00000000-0000-8000-8000-000000000088","name":"MB-Hiker",
+                         "body":"%s","name":"%s",
                          "camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}}]}
-                        """.formatted(world.toAbsolutePath().normalize().getFileName(), ID.value(),
-                                owner.player.getUUID(), start.getX(), start.getY(), start.getZ()));
+                        """.formatted(world.toAbsolutePath().normalize().getFileName(), id.value(),
+                                ownerId, body, name, start.getX(), start.getY(), start.getZ()));
                 return SessionManager.prepare(config, world);
             } catch (IOException ex) {
                 throw new AssertionError(ex);
@@ -76,40 +143,43 @@ public final class FollowTest {
         });
         owner.fixture.whenActive(test, loaded, sessions -> {
             manager = sessions;
-            owner.fixture.joinActive(ID);
-            test.startSequence().thenWaitUntil(() -> test.assertTrue(manager.body(ID).isPresent(), "Joining"))
-                    .thenExecuteAfter(5, () -> {
-                        // Place a wall after START_SERVER_TICK but before Carpet consumes its input.
-                        var after = new AtomicReference<Runnable>();
-                        var displacement = new AtomicReference<Double>();
-                        var event = new AtomicReference<Runnable>(() -> {
-                            var bot = manager.body(ID).orElseThrow();
-                            var before = bot.position();
-                            wall(start.east(), test);
-                            after.set(() -> displacement.set(bot.position().distanceTo(before)));
-                        });
-                        owner.fixture.defer(() -> {
-                            event.set(null);
-                            after.set(null);
-                        });
-                        ServerTickEvents.START_SERVER_TICK.register(current -> {
-                            var change = event.getAndSet(null);
-                            if (change != null) change.run();
-                        });
-                        ServerTickEvents.END_SERVER_TICK.register(current -> {
-                            var check = after.getAndSet(null);
-                            if (check != null) check.run();
-                        });
-                        command(test, "follow");
-                        test.runAfterDelay(2, () -> {
-                            test.assertTrue(Double.valueOf(0).equals(displacement.get()),
-                                    "Late obstruction, moved " + displacement.get());
-                            level.setBlockAndUpdate(start.east(), Blocks.AIR.defaultBlockState());
-                            level.setBlockAndUpdate(start.east().above(), Blocks.AIR.defaultBlockState());
-                            command(test, "follow");
-                            traverse(test, 0, 0);
-                        });
-                    });
+            owner.fixture.joinActive(id);
+            test.startSequence().thenWaitUntil(() -> test.assertTrue(manager.body(id).isPresent(), "Joining"))
+                    .thenExecuteAfter(5, ready);
+        });
+    }
+
+    private void lateWall(GameTestHelper test) {
+        var level = test.getLevel();
+        // Place a wall after START_SERVER_TICK but before Carpet consumes its input.
+        var after = new AtomicReference<Runnable>();
+        var displacement = new AtomicReference<Double>();
+        var event = new AtomicReference<Runnable>(() -> {
+            var bot = manager.body(ID).orElseThrow();
+            var before = bot.position();
+            wall(start.east(), test);
+            after.set(() -> displacement.set(bot.position().distanceTo(before)));
+        });
+        owner.fixture.defer(() -> {
+            event.set(null);
+            after.set(null);
+        });
+        ServerTickEvents.START_SERVER_TICK.register(current -> {
+            var change = event.getAndSet(null);
+            if (change != null) change.run();
+        });
+        ServerTickEvents.END_SERVER_TICK.register(current -> {
+            var check = after.getAndSet(null);
+            if (check != null) check.run();
+        });
+        command(test, "follow");
+        test.runAfterDelay(2, () -> {
+            test.assertTrue(Double.valueOf(0).equals(displacement.get()),
+                    "Late obstruction, moved " + displacement.get());
+            level.setBlockAndUpdate(start.east(), Blocks.AIR.defaultBlockState());
+            level.setBlockAndUpdate(start.east().above(), Blocks.AIR.defaultBlockState());
+            command(test, "follow");
+            traverse(test, 0, 0);
         });
     }
 

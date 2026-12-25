@@ -106,6 +106,12 @@ public final class FollowTask {
             route.clear();
             search = null;
         }
+        // A* omits the start. A fixed stance can still require a guarded correction inside it.
+        if (!following && route.isEmpty() && bot.onGround() && bot.blockPosition().equals(goal)) {
+            destination = goal;
+            search = null;
+            route.add(goal);
+        }
         if (route.isEmpty()) {
             if (!bot.onGround()) return slot.outcome();
             if (search == null) {

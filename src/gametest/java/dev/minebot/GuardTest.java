@@ -214,6 +214,15 @@ public final class GuardTest {
         test.assertValueEqual(manager.watch().capture(owner, ID).bodyHits(), 0L, "Leaked damage history");
         test.setBlock(2, 0, 2, Blocks.STONE);
         test.setBlock(2, 1, 3, Blocks.LAVA);
+        var late = start(test, manager.task(ID).orElseThrow(), FOLLOW);
+        test.assertTrue(guard.allow(late, camp.south(), "move"), "Initial stone step refused");
+        pack.look(0, 0).setForward(0.45F);
+        test.setBlock(2, 0, 2, Blocks.PACKED_ICE);
+        guard.beforeInput(ID, bot);
+        pack.onUpdate();
+        test.assertTrue(bot.zza == 0 && !guard.allow(late, camp.south(), "move"),
+                "Late packed ice replacement retained walking input");
+        test.setBlock(2, 0, 2, Blocks.STONE);
         var route = start(test, manager.task(ID).orElseThrow(), FOLLOW);
         double before = bot.getZ();
         test.assertTrue(guard.allow(route, camp.south(), "move"), "Single step refused");
