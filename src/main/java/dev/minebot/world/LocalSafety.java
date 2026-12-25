@@ -18,7 +18,8 @@ import net.minecraft.world.phys.Vec3;
 /** Server thread, one online companion. No terrain cache or player list scan. */
 final class LocalSafety {
     private static final int RANGE = 8;
-    private final Map<UUID, Integer> incidents = new HashMap<>();
+    private record Incident(UUID victim, String danger) {}
+    private final Map<Incident, Integer> incidents = new HashMap<>();
     private static final String HEAT = "fire or hot footing";
     private static final String FALL = "a dangerous drop";
 
@@ -95,12 +96,12 @@ final class LocalSafety {
         return null;
     }
 
-    /** Damage callbacks renew one brief incident. Continuous hazards refresh it until clear. */
+    /** Coalesce generic damage separately. A physical hazard stays active while observed. */
     void warn(String name, ServerPlayer bot, ServerPlayer owner, ServerPlayer victim, String danger, boolean hit) {
-        var uuid = victim.getUUID();
+        var incident = new Incident(victim.getUUID(), danger);
         int tick = bot.tickCount;
-        int deadline = incidents.getOrDefault(uuid, Integer.MIN_VALUE);
-        incidents.put(uuid, Math.max(deadline, tick + (hit ? 10 : 1)));
+        int deadline = incidents.getOrDefault(incident, Integer.MIN_VALUE);
+        incidents.put(incident, Math.max(deadline, tick + (hit ? 10 : 1)));
         if (deadline >= tick) return;
         if (victim != bot) victim.sendSystemMessage(Component.literal(name + " warning! Watch out for " + danger + "."));
         if (victim != owner) owner.sendSystemMessage(Component.literal(name + " warning! "
@@ -110,7 +111,8 @@ final class LocalSafety {
     ActionGuard.Alert alert(ServerPlayer bot) {
         incidents.values().removeIf(end -> end < bot.tickCount);
         if (incidents.isEmpty()) return ActionGuard.Alert.NONE;
-        return incidents.size() == 1 && incidents.containsKey(bot.getUUID())
-                ? ActionGuard.Alert.SELF_DANGER : ActionGuard.Alert.PLAYER_DANGER;
+        for (var incident : incidents.keySet())
+            if (!incident.victim().equals(bot.getUUID())) return ActionGuard.Alert.PLAYER_DANGER;
+        return ActionGuard.Alert.SELF_DANGER;
     }
 }

@@ -251,6 +251,53 @@ public final class PlayerProtectionTest {
             manager.stop(owner.getUUID(), ID);
         }).thenExecuteAfter(2, () -> {
             test.assertTrue(bot.zza == 0 && bot.xxa == 0, "Sidestep survived emergency stop");
+            test.setBlock(3, 0, 3, Blocks.STONE);
+            visitor.setDeltaMovement(Vec3.ZERO);
+            visitor.snapTo(Vec3.atBottomCenterOf(camp.east().south()), 0, 0);
+        }).thenExecuteAfter(15, () -> transitions(test, manager, camp, owner, visitor));
+    }
+
+    private static void transitions(GameTestHelper test, SessionManager manager, BlockPos camp,
+                                    Human owner, Human visitor) {
+        var bot = manager.body(ID).orElseThrow();
+        var failures = new ArrayList<String>();
+        // Exercise the level-change callback twice, as on leaving the overworld and returning.
+        for (var hold : List.<Runnable>of(() -> manager.stop(owner.getUUID(), ID),
+                () -> manager.waitHere(owner.getUUID(), ID))) {
+            hold.run();
+            var before = manager.task(ID).orElseThrow();
+            var expected = before.outcome();
+            var pending = before.begin(UUID.randomUUID());
+            manager.onTransition(owner, "changed dimension");
+            manager.onTransition(owner, "changed dimension");
+            var after = manager.task(ID).orElseThrow();
+            test.assertTrue(!after.accept(pending, List.of(MINE)) && !before.accept(pending, List.of(MINE)),
+                    "Cross-dimension request survived");
+            if (!after.held() || !after.outcome().equals(expected)) failures.add("lost " + expected.reason());
+        }
+        owner.inbox.clear();
+        visitor.inbox.clear();
+        hit(test, visitor);
+        hit(test, visitor);
+        test.assertValueEqual(visitor.inbox.size(), 1, "Repeated damage callback");
+        test.startSequence().thenExecuteAfter(4, () -> {
+            var sand = FallingBlockEntity.fall(bot.level(), camp.east().south().above(3),
+                    Blocks.SAND.defaultBlockState());
+            manager.tick();
+            manager.tick();
+            sand.discard();
+            if (visitor.inbox.size() != 2 || owner.inbox.size() != 2) failures.add("missed new falling hazard");
+        }).thenExecuteAfter(15, () -> {
+            var slot = manager.task(ID).orElseThrow();
+            var bridge = start(test, slot, new Step("bridge", "pointed", 1));
+            test.assertTrue(slot.awaitConfirmation(bridge), "Bridge preview fixture failed");
+            test.setBlock(3, 0, 3, Blocks.MAGMA_BLOCK);
+            visitor.setDeltaMovement(-0.48, 0, 0);
+            manager.tick();
+        }).thenExecuteAfter(2, () -> {
+            if (bot.zza <= 0 || !manager.task(ID).orElseThrow().plan().isEmpty()) failures.add("preview blocked yield");
+            manager.stop(owner.getUUID(), ID);
+            test.assertTrue(failures.isEmpty(), "Protection regressions " + failures);
         }).thenSucceed();
     }
 }

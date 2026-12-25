@@ -105,6 +105,23 @@ public final class TaskSlot {
 
     public void close() { cancel(State.CANCELLED, "session ended", true); }
 
+    /** Revoke every ticket across a level change, retaining only an explicit owner's hold. */
+    public TaskSlot transition(String reason) {
+        requireThread();
+        if (closed) throw new IllegalStateException("Session ended");
+        var next = new TaskSlot(bot, release);
+        next.explicitHold = explicitHold;
+        next.outcome = explicitHold ? outcome : new Outcome(State.CANCELLED, "stopped, " + reason, 0);
+        close();
+        return next;
+    }
+
+    /** Stop conflicting input or a preview, without discarding an unrelated request being resolved. */
+    public void yieldToPlayer() {
+        requireThread();
+        if (executing != null) retirePlan(State.CANCELLED, "stopped to give way");
+    }
+
     private void cancel(State state, String reason, boolean endSession) {
         requireThread();
         if (closed) return;

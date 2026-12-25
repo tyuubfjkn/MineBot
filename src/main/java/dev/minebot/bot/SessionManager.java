@@ -147,9 +147,7 @@ public final class SessionManager {
         for (var session : List.copyOf(sessions.values())) {
             if (session.state == State.LEAVING || session.owner != player && session.player != player) continue;
             watch.forget(session.binding.id());
-            session.task.close();
-            session.task = new TaskSlot(session.binding.id(), session::release);
-            session.task.interrupt(reason);
+            session.task = session.task.transition(reason);
         }
     }
 

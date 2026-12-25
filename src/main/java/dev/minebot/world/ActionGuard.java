@@ -67,7 +67,7 @@ public final class ActionGuard {
         if (!owner && !seen) return;
         if (bot == player || owner) sessions.watch().damage(id, owner);
         var cause = seen ? LocalSafety.danger(player) : null;
-        warn(id, player, cause != null ? cause : "incoming damage", true);
+        warn(id, player, cause != null ? cause : "incoming damage", cause == null);
     }
 
     public boolean allow(Ticket ticket, BlockPos pos, String action) {
@@ -222,6 +222,10 @@ public final class ActionGuard {
         alert(id); // Expire resolved incidents even without a display subscriber.
         var escape = escapes.remove(id);
         if (escape != null) ActionDriver.release(bot);
+        if (blocking && !slot.plan().isEmpty()) {
+            clear(id);
+            slot.yieldToPlayer();
+        }
         if (!WorldWatch.together(bot, owner) || slot.held() || !slot.plan().isEmpty()) return;
         if (escape == null && (blocking || LocalSafety.hot(bot, bot.getBoundingBox()))) {
             for (var direction : Direction.Plane.HORIZONTAL) {
