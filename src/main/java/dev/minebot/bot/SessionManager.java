@@ -5,6 +5,7 @@ import dev.minebot.carpet.ActionDriver;
 import dev.minebot.carpet.CarpetBody;
 import dev.minebot.display.OverheadStatus;
 import dev.minebot.nav.FollowTask;
+import dev.minebot.skill.MineIron;
 import dev.minebot.survival.Needs;
 import dev.minebot.survival.Vitals;
 import dev.minebot.task.SupplyPause;
@@ -12,6 +13,7 @@ import dev.minebot.task.Step;
 import dev.minebot.task.TaskSlot;
 import dev.minebot.task.Ticket;
 import dev.minebot.world.ActionGuard;
+import dev.minebot.world.TargetLock;
 import dev.minebot.world.WorkPolicy;
 import dev.minebot.world.WorkZone;
 import dev.minebot.world.WorldWatch;
@@ -74,6 +76,8 @@ public final class SessionManager {
 
     private final class Session {
         final FollowTask movement = new FollowTask(SessionManager.this);
+        MineIron mining;
+        TargetLock iron;
         final Binding binding;
         final ServerPlayer owner;
         final Needs needs = new Needs(() -> System.nanoTime() / 1_000_000);
@@ -92,6 +96,10 @@ public final class SessionManager {
 
         void release() {
             movement.clear();
+            if (task.pause().isEmpty()) {
+                mining = null;
+                iron = null;
+            }
             notice = Needs.Notice.NONE;
             if (player != null) ActionDriver.release(player);
         }
@@ -182,6 +190,23 @@ public final class SessionManager {
             throw new IllegalArgumentException("Movement cancelled.");
     }
 
+    public String mine(UUID owner, BotId id, int limit) {
+        registry().binding(owner, id);
+        var slot = task(id).orElseThrow(() -> new IllegalArgumentException("Companion is offline."));
+        if (limit < 1 || limit > 8 || !guard.safeToResume(id))
+            throw new IllegalArgumentException("We cannot mine safely here.");
+        var session = sessions.get(id);
+        var ticket = slot.begin(UUID.randomUUID());
+        var target = watch.lockIron(session.owner, ticket, limit).orElse(null);
+        if (target == null || !slot.accept(ticket, List.of(new Step("mine_iron", "pointed", limit)))) {
+            slot.reject(ticket);
+            throw new IllegalArgumentException("Point at visible iron ore within the permitted work area.");
+        }
+        session.iron = target;
+        session.mining = new MineIron(this, session.movement);
+        return "Mining up to " + target.positions().size() + " iron ore.";
+    }
+
     private void move(Session session) {
         var slot = session.task;
         var ticket = slot.active().orElse(null);
@@ -189,6 +214,10 @@ public final class SessionManager {
         switch (slot.plan().getFirst().action()) {
             case "follow", "retreat" -> session.movement.tick(ticket, session.owner, false);
             case "return", "return_to_owner" -> session.movement.tick(ticket, session.owner, true);
+            case "mine_iron" -> {
+                if (session.mining != null)
+                    session.mining.tick(ticket, session.iron, slot.plan().getFirst().count());
+            }
         }
     }
 

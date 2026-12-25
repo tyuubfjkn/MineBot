@@ -1,0 +1,249 @@
+package dev.minebot;
+
+import dev.minebot.bot.BotId;
+import dev.minebot.bot.SessionManager;
+import dev.minebot.carpet.ActionDriver;
+import dev.minebot.command.AiCommand;
+import dev.minebot.survival.Needs;
+import dev.minebot.task.Outcome;
+import dev.minebot.task.TaskSlot;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
+import net.fabricmc.fabric.api.gametest.v1.GameTest;
+import net.minecraft.commands.arguments.EntityAnchorArgument;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.gametest.framework.GameTestSequence;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.enchantment.Enchantments;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.storage.LevelResource;
+import net.minecraft.world.phys.Vec3;
+
+public final class MineIronTest {
+    private static final BotId ID = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000110"));
+    private static PlayerBlockBreakEvents.Before intercept;
+    private static int breaks;
+    private static int authorized;
+
+    @GameTest(environment = "minebot-gametest:mining", maxTicks = 1200)
+    public void neverHitCrossingPlayer(GameTestHelper test) throws ReflectiveOperationException {
+        var server = test.getLevel().getServer();
+        server.setUsesAuthentication(true);
+        server.setUsingWhitelist(true);
+        server.setEnforceWhitelist(true);
+        for (int x = 0; x <= 4; x++)
+            for (int z = 0; z <= 4; z++) test.setBlock(x, 0, z, Blocks.STONE);
+        var feet = test.absolutePos(new BlockPos(0, 1, 0)).immutable();
+        var camp = feet.east(2);
+        var owner = new OverheadTest.Viewer(test, feet, "Miner");
+        var other = new OverheadTest.Viewer(test, feet.east(4), "Bystander");
+        var ownerId = owner.player.getUUID();
+        var world = server.getWorldPath(LevelResource.ROOT);
+        var loaded = CompletableFuture.supplyAsync(() -> {
+            try {
+                var dir = Files.createDirectory(world.resolve("mining-test"));
+                var name = world.toAbsolutePath().normalize().getFileName();
+                var config = Files.writeString(dir.resolve("bots.json"), """
+                        {"bots":[{"world":"%s","id":"%s","owner":"%s",
+                         "body":"00000000-0000-8000-8000-000000000110","name":"MB-Dig",
+                         "camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}}]}
+                        """.formatted(name, ID.value(), ownerId, camp.getX(), camp.getY(), camp.getZ()));
+                Files.writeString(dir.resolve("policy.json"), """
+                        {"allowedWorlds":["%s"],"allowedRegions":[{"world":"%s","dimension":"minecraft:overworld",
+                        "min":[%d,%d,%d],"max":[%d,%d,%d]}],"deniedRegions":[]}
+                        """.formatted(name, name, feet.getX(), feet.getY(), feet.getZ(),
+                                feet.getX() + 4, feet.getY() + 2, feet.getZ() + 4));
+                return SessionManager.prepare(config, world);
+            } catch (IOException ex) {
+                throw new AssertionError(ex);
+            }
+        });
+        owner.fixture.whenActive(test, loaded, manager -> {
+            owner.fixture.joinActive(ID);
+            test.startSequence().thenWaitUntil(() -> test.assertTrue(manager.body(ID).isPresent(), "Joining"))
+                    .thenExecuteAfter(3, () -> exercise(test, manager, owner, other, feet));
+        });
+    }
+
+    private static void exercise(GameTestHelper test, SessionManager manager, OverheadTest.Viewer owner,
+                                 OverheadTest.Viewer other, BlockPos feet) {
+        var root = feet.offset(2, 0, 3);
+        var level = test.getLevel();
+        for (int dx = -1; dx <= 2; dx++) level.setBlockAndUpdate(root.east(dx), Blocks.IRON_ORE.defaultBlockState());
+        var slot = manager.task(ID).orElseThrow();
+        var bot = manager.body(ID).orElseThrow();
+        var pick = new ItemStack(Items.STONE_PICKAXE);
+        var inventory = bot.getInventory();
+        var id = bot.getUUID();
+        PlayerBlockBreakEvents.BEFORE.register((l, p, pos, state, be) -> !p.getUUID().equals(id)
+                || intercept == null || intercept.beforeBlockBreak(l, p, pos, state, be));
+        PlayerBlockBreakEvents.AFTER.register((l, p, pos, state, be) -> {
+            if (!p.getUUID().equals(id)) return;
+            breaks++;
+            if (ActionDriver.authorizedDrop((ServerPlayer) p, pos) != null) authorized++;
+        });
+        owner.fixture.defer(() -> intercept = null);
+        Runnable start = () -> {
+            owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(root));
+            int accepted = AiCommand.dispatch(owner.player, "MB-Dig {mine iron 3}");
+            test.assertValueEqual(accepted, 1, owner.message);
+            owner.player.setYRot(180);
+        };
+        var sequence = test.startSequence();
+        supplies(test, sequence, owner.player, bot, slot, root, start);
+        sequence.thenExecute(() -> {
+            inventory.clearContent();
+            inventory.setItem(14, pick);
+            start.run();
+        }).thenWaitUntil(() -> test.assertTrue(bot.isSwinging(), slot.status()))
+                .thenExecute(() -> AiCommand.dispatch(owner.player, "MB-Dig {stop}"))
+                .thenExecuteAfter(30, () -> {
+                    test.assertValueEqual(breaks, 0, "Stopped dig completed later");
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Dig {resume}"), 0, "Resumed stop");
+                    start.run();
+                    level.setBlockAndUpdate(root.south(), Blocks.LAVA.defaultBlockState());
+                }).thenExecuteAfter(2, () -> {
+                    test.assertTrue(slot.active().isEmpty(), "Mined beside lava");
+                    level.setBlockAndUpdate(root.south(), Blocks.AIR.defaultBlockState());
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Dig {resume}"), 0, "Resumed danger");
+                });
+        veto(test, sequence, start, slot, () -> {}, false);
+        veto(test, sequence, start, slot, () -> AiCommand.dispatch(owner.player, "MB-Dig {stop}"), true);
+        veto(test, sequence, start, slot, () -> {
+            level.removeBlock(root, false);
+            level.setBlockAndUpdate(root, Blocks.IRON_ORE.defaultBlockState());
+        }, true);
+        veto(test, sequence, start, slot, () -> other.player.snapTo(Vec3.atBottomCenterOf(root.above()), 0, 0), true);
+        sequence.thenExecute(() -> {
+            other.player.snapTo(Vec3.atBottomCenterOf(feet.east(4)), 0, 0);
+            other.literals.clear();
+            intercept = (l, p, pos, state, be) -> {
+                other.player.snapTo(Vec3.atBottomCenterOf(root.north()), 0, 0);
+                intercept = null;
+                return true;
+            };
+            start.run();
+        }).thenWaitUntil(() -> test.assertTrue(intercept == null, slot.status()))
+                .thenExecuteAfter(4, () -> {
+                    test.assertTrue(slot.active().isEmpty() && other.player.getHealth() == 20, "Missed crossing");
+                    test.assertValueEqual(breaks, 0, "Unauthorized break");
+                    test.assertValueEqual(pick.getDamageValue(), 0, "Unsuccessful dig damaged tool");
+                    test.assertValueEqual(other.literals.size(), 1, "Bystander warnings");
+                    other.player.snapTo(Vec3.atBottomCenterOf(feet.east(4)), 0, 0);
+                    intercept = (l, p, pos, state, be) -> {
+                        inventory.setSelectedItem(ItemStack.EMPTY);
+                        intercept = null;
+                        return true;
+                    };
+                    start.run();
+                }).thenWaitUntil(() -> test.assertTrue(intercept == null, slot.status()))
+                .thenExecuteAfter(2, () -> {
+                    test.assertTrue(slot.pause().isPresent() && breaks == 0, "Tool lost just before effect");
+                    inventory.setItem(14, pick);
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Dig {resume}"), 1, owner.message);
+                    intercept = (l, p, pos, state, be) -> {
+                        for (int i = 0; i < inventory.getNonEquipmentItems().size(); i++)
+                            if (inventory.getItem(i).isEmpty()) inventory.setItem(i, new ItemStack(Items.DIRT, 64));
+                        intercept = null;
+                        return true;
+                    };
+                }).thenWaitUntil(() -> test.assertTrue(intercept == null, slot.status()))
+                .thenExecuteAfter(2, () -> {
+                    test.assertTrue(slot.pause().isPresent() && breaks == 0, "Bag filled just before effect");
+                    inventory.setItem(15, ItemStack.EMPTY);
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Dig {resume}"), 1, owner.message);
+                })
+                .thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
+                .thenExecute(() -> {
+                    test.assertValueEqual(slot.outcome().state(), Outcome.State.DONE, slot.status());
+                    test.assertValueEqual(slot.outcome().completed(), 3, "Confirmed progress");
+                    test.assertValueEqual(breaks, 3, "Clean breaks");
+                    test.assertValueEqual(authorized, 3, "Confirmed survival drop scopes");
+                    test.assertTrue(ActionDriver.authorizedDrop(bot, root) == null, "Leaked drop authority");
+                    test.assertValueEqual(bot.getMainHandItem().getDamageValue(), 3, "Survival wear");
+                    test.assertTrue(level.getBlockState(root.east(2)).is(Blocks.IRON_ORE), "Extra ore");
+                    test.assertValueEqual(bot.getInventory().countItem(Items.RAW_IRON), 3, "Natural pickups");
+                });
+        approachAndSilk(test, sequence, owner.player, other.player, bot, slot, feet);
+        sequence.thenSucceed();
+    }
+
+    private static void approachAndSilk(GameTestHelper test, GameTestSequence sequence, ServerPlayer owner,
+                                        ServerPlayer other, ServerPlayer bot, TaskSlot slot, BlockPos feet) {
+        var far = feet.south(4);
+        sequence.thenExecute(() -> {
+            other.snapTo(Vec3.atBottomCenterOf(feet.offset(4, 0, 2)), 0, 0);
+            bot.snapTo(Vec3.atBottomCenterOf(feet.east(4)), 0, 0);
+            bot.setOnGround(true);
+            bot.getInventory().clearContent();
+            var ench = bot.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
+            var pick = new ItemStack(Items.DIAMOND_PICKAXE);
+            pick.enchant(ench.getOrThrow(Enchantments.SILK_TOUCH), 1);
+            pick.enchant(ench.getOrThrow(Enchantments.EFFICIENCY), 15);
+            bot.getInventory().setSelectedItem(pick);
+            test.getLevel().setBlockAndUpdate(far, Blocks.DEEPSLATE_IRON_ORE.defaultBlockState());
+            owner.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(far));
+            test.assertValueEqual(AiCommand.dispatch(owner, "MB-Dig {mine iron 1}"), 1, "Distant mining");
+        }).thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
+                .thenExecute(() -> {
+                    test.assertValueEqual(slot.outcome().state(), Outcome.State.DONE, slot.status());
+                    test.assertValueEqual(breaks, 4, "Instant survival break");
+                    test.assertValueEqual(bot.getInventory().countItem(Items.DEEPSLATE_IRON_ORE), 1, "Silk pickup");
+                });
+    }
+
+    private static void veto(GameTestHelper test, GameTestSequence sequence, Runnable start, TaskSlot slot,
+                             Runnable action, boolean allowed) {
+        sequence.thenExecute(() -> {
+            intercept = (l, p, pos, state, be) -> {
+                intercept = null;
+                action.run();
+                return allowed;
+            };
+            start.run();
+        }).thenWaitUntil(() -> test.assertTrue(intercept == null, slot.status()))
+                .thenExecuteAfter(2, () -> test.assertTrue(slot.active().isEmpty() && breaks == 0, "Veto failed"));
+    }
+
+    private static void supplies(GameTestHelper test, GameTestSequence sequence, ServerPlayer owner,
+                                 ServerPlayer bot, TaskSlot slot, BlockPos root, Runnable start) {
+        var inventory = bot.getInventory();
+        var enchantments = bot.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
+        var fortune = new ItemStack(Items.IRON_PICKAXE);
+        fortune.enchant(enchantments.getOrThrow(Enchantments.FORTUNE), 3);
+        var silk = new ItemStack(Items.DIAMOND_PICKAXE);
+        silk.enchant(enchantments.getOrThrow(Enchantments.SILK_TOUCH), 1);
+        sequence.thenExecute(() -> {
+            inventory.setItem(0, new ItemStack(Items.WOODEN_PICKAXE));
+            start.run();
+        }).thenExecuteAfter(2, () -> {
+            var pause = slot.pause().orElseThrow();
+            test.assertTrue(pause.gaps().containsKey(Needs.Kind.PICKAXE), "Unsuitable pick");
+            for (int i = 1; i < inventory.getNonEquipmentItems().size(); i++)
+                inventory.setItem(i, new ItemStack(Items.DIRT, 64));
+            inventory.setItem(0, fortune);
+            inventory.setItem(1, new ItemStack(Items.RAW_IRON, 61));
+            test.assertTrue(pause.gaps().containsKey(Needs.Kind.SPACE), "Fortune III needs four");
+            test.assertValueEqual(AiCommand.dispatch(owner, "MB-Dig {resume}"), 0, "Partial capacity");
+            inventory.setItem(1, new ItemStack(Items.RAW_IRON, 60));
+            test.assertTrue(pause.gaps().isEmpty(), "Four raw iron should fit");
+            inventory.setItem(0, silk);
+            test.assertTrue(pause.gaps().containsKey(Needs.Kind.SPACE), "Silk Touch cannot stack raw iron");
+            inventory.setItem(1, new ItemStack(Items.DEEPSLATE_IRON_ORE, 30));
+            test.assertTrue(pause.gaps().containsKey(Needs.Kind.SPACE), "Wrong ore type");
+            inventory.setItem(1, new ItemStack(Items.IRON_ORE, 63));
+        }).thenExecuteAfter(5, () -> {
+            test.assertTrue(slot.pause().orElseThrow().gaps().isEmpty() && !bot.isSwinging(), "Ready dug early");
+            bot.level().removeBlock(root.west(), false);
+            bot.level().setBlockAndUpdate(root.west(), Blocks.IRON_ORE.defaultBlockState());
+            test.assertValueEqual(AiCommand.dispatch(owner, "MB-Dig {resume}"), 0, "Resumed with a stale vein");
+        });
+    }
+}

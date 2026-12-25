@@ -18,6 +18,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.item.FallingBlockEntity;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.level.entity.EntityTypeTest;
@@ -133,6 +134,23 @@ public final class ActionGuard {
                 && allow(ticket, aim, "aim", affected) && safeChange(ticket, affected, effect);
     }
 
+    public boolean allowMiningSite(Ticket ticket, BlockPos pos) {
+        var slot = sessions.task(ticket.bot()).orElse(null);
+        return slot != null && slot.isCurrent(ticket) && slot.plan().getFirst().action().equals("mine_iron")
+                && safeChange(ticket, pos, "break");
+    }
+
+    public static boolean unstable(ServerPlayer bot, BlockPos pos) {
+        var level = bot.level();
+        if (!WorldWatch.loaded(level, new AABB(pos).inflate(1))
+                || level.getBlockState(pos.above()).getBlock() instanceof FallingBlock
+                || !level.getEntitiesOfClass(FallingBlockEntity.class, new AABB(pos).expandTowards(0, 3, 0)).isEmpty())
+            return true;
+        for (var side : Direction.values())
+            if (!level.getFluidState(pos.relative(side)).isEmpty()) return true;
+        return false;
+    }
+
     private boolean safeChange(Ticket ticket, BlockPos pos, String effect) {
         var id = ticket.bot();
         var slot = sessions.task(id).orElseThrow();
@@ -145,10 +163,7 @@ public final class ActionGuard {
             return false;
         }
         boolean placing = effect.equals("place");
-        boolean unstable = !placing && level.getBlockState(pos.above()).getBlock() instanceof FallingBlock;
-        if (!placing) for (var side : Direction.values()) {
-            if (side != Direction.DOWN && !level.getFluidState(pos.relative(side)).isEmpty()) unstable = true;
-        }
+        boolean unstable = !placing && unstable(bot, pos);
         var threatened = new HashSet<UUID>();
         var danger = placing ? cell.inflate(1, 0, 1) : cell.expandTowards(0, 1, 0);
         boolean blocked = (placing ? cell : danger).intersects(bot.getBoundingBox());

@@ -1,0 +1,153 @@
+package dev.minebot.skill;
+
+import dev.minebot.bot.SessionManager;
+import dev.minebot.carpet.ActionDriver;
+import dev.minebot.nav.FollowTask;
+import dev.minebot.task.Outcome;
+import dev.minebot.task.Outcome.State;
+import dev.minebot.task.TaskSlot;
+import dev.minebot.task.Ticket;
+import dev.minebot.world.ActionGuard;
+import dev.minebot.world.TargetLock;
+import dev.minebot.world.WorldWatch;
+import net.minecraft.commands.arguments.EntityAnchorArgument;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+
+/** One plan. Only an actual survival removal advances the index into the original vein. */
+public final class MineIron {
+    private final SessionManager sessions;
+    private final FollowTask movement;
+    private BlockPos stance;
+    private BlockPos pickup;
+    private int brokenAt;
+    private ItemStack tool;
+
+    public MineIron(SessionManager sessions, FollowTask movement) {
+        this.sessions = sessions;
+        this.movement = movement;
+    }
+
+    public Outcome tick(Ticket t, TargetLock target, int limit) {
+        var slot = sessions.task(t.bot()).orElse(null);
+        if (slot == null || !slot.isCurrent(t) || !slot.plan().getFirst().action().equals("mine_iron")
+                || limit < 1 || limit > 8 || limit != slot.plan().getFirst().count())
+            return new Outcome(State.CANCELLED, "stale mining request", 0);
+        var bot = sessions.body(t.bot()).orElseThrow();
+        var owner = sessions.owner(t.bot()).orElseThrow();
+        int done = slot.outcome().completed();
+        if (pickup != null) {
+            var walked = movement.walkTo(t, owner, pickup);
+            if (walked.state() == State.BLOCKED) return finish(slot, t, State.BLOCKED, "Cannot reach the drops");
+            if (walked.state() != State.DONE || bot.tickCount - brokenAt < 15) return slot.outcome();
+            pickup = null;
+        }
+        if (done == Math.min(target.positions().size(), limit))
+            return finish(slot, t, State.DONE, "Mining finished");
+        var pos = target.positions().get(done);
+        if (!target.valid(t, pos) || !remainingValid(target, done + 1, limit))
+            return finish(slot, t, State.BLOCKED, "The original ore changed or is protected");
+        if (!sessions.guard().allowMiningSite(t, pos)) return slot.outcome();
+        var ore = bot.level().getBlockState(pos);
+        var choice = MiningTool.choose(bot, ore);
+        if (!choice.gaps().isEmpty()) return pause(slot, t, bot, owner, target, pos, done);
+        if (tool == null) {
+            if (stance == null && !clear(bot, bot.getEyePosition(), pos)) stance = approach(bot, pos);
+            if (stance != null) {
+                var walked = movement.walkTo(t, owner, stance);
+                if (walked.state() == State.BLOCKED) return finish(slot, t, State.BLOCKED, "No safe mining route");
+                if (walked.state() != State.DONE) return slot.outcome();
+                stance = null;
+            }
+            if (!slot.isCurrent(t)) return slot.outcome();
+            if (!clear(bot, bot.getEyePosition(), pos)) return finish(slot, t, State.BLOCKED, "No clear mining stance");
+            choice.equip(bot);
+            bot.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(pos));
+            tool = bot.getMainHandItem().copy();
+        }
+        var driver = new ActionDriver(t, bot, pos, () -> target.valid(t, pos) && remainingValid(target, done + 1, limit)
+                && sessions.guard().allowEffect(t, pos, pos, "break")
+                && sessions.guard().safeToResume(t.bot())
+                && ItemStack.matches(tool, bot.getMainHandItem()) && MiningTool.equipped(bot, ore));
+        if (driver.breakOre(bot, pos)) {
+            if (!slot.progress(t, done + 1)) return slot.outcome();
+            sessions.guard().release(t);
+            tool = null;
+            brokenAt = bot.tickCount;
+            pickup = landing(bot, pos);
+        } else if (slot.isCurrent(t)) {
+            if (!target.valid(t, pos) || !remainingValid(target, done + 1, limit))
+                return finish(slot, t, State.BLOCKED, "The original ore changed");
+            if (!MiningTool.choose(bot, ore).gaps().isEmpty()) return pause(slot, t, bot, owner, target, pos, done);
+            if (!ItemStack.matches(tool, bot.getMainHandItem()) || !driver.inProgress())
+                return finish(slot, t, State.BLOCKED, "The mining interaction was refused");
+        }
+        return slot.outcome();
+    }
+
+    private static boolean remainingValid(TargetLock target, int start, int limit) {
+        var vein = target.positions();
+        for (int i = start; i < Math.min(vein.size(), limit); i++)
+            if (!target.valid(vein.get(i))) return false;
+        return true;
+    }
+
+    private Outcome pause(TaskSlot slot, Ticket t, ServerPlayer bot, ServerPlayer owner, TargetLock target,
+                          BlockPos pos, int done) {
+        tool = null;
+        stance = null;
+        var ore = bot.level().getBlockState(pos);
+        int limit = slot.plan().getFirst().count();
+        slot.pauseForSupplies(t, owner.getUUID(), done, left -> MiningTool.choose(bot, ore).gaps(),
+                () -> sessions.guard().safeToResume(t.bot()) && remainingValid(target, done, limit)
+                        && !ActionGuard.unstable(bot, pos));
+        return slot.outcome();
+    }
+
+    private Outcome finish(TaskSlot slot, Ticket t, State state, String reason) {
+        var owner = sessions.owner(t.bot()).orElse(null);
+        var message = reason + ". Mined " + slot.outcome().completed() + " iron ore.";
+        if (slot.finish(t, state, message) && owner != null)
+            owner.sendSystemMessage(Component.literal(sessions.registry().displayName(owner.getUUID(), t.bot())
+                    + " · " + message));
+        return slot.outcome();
+    }
+
+    private static boolean clear(ServerPlayer bot, Vec3 eye, BlockPos pos) {
+        var center = Vec3.atCenterOf(pos);
+        double reach = Math.min(5, bot.blockInteractionRange());
+        if (eye.distanceToSqr(center) > reach * reach || !WorldWatch.loaded(bot.level(), new AABB(eye, center)))
+            return false;
+        var hit = bot.level().clip(new ClipContext(eye, center, ClipContext.Block.OUTLINE, ClipContext.Fluid.ANY, bot));
+        return hit.getType() == HitResult.Type.BLOCK && pos.equals(hit.getBlockPos());
+    }
+
+    private static BlockPos approach(ServerPlayer bot, BlockPos pos) {
+        BlockPos best = null;
+        for (var direction : Direction.Plane.HORIZONTAL) {
+            var feet = landing(bot, pos.relative(direction));
+            if (feet != null && clear(bot, Vec3.atBottomCenterOf(feet).add(0, bot.getEyeHeight(), 0), pos)
+                    && (best == null || feet.distSqr(bot.blockPosition()) < best.distSqr(bot.blockPosition())))
+                best = feet;
+        }
+        return best;
+    }
+
+    private static BlockPos landing(ServerPlayer bot, BlockPos pos) {
+        var level = bot.level();
+        if (!WorldWatch.loaded(level, new AABB(pos).inflate(0, 3, 0))) return null;
+        for (int dy = 0; dy <= 2; dy++) {
+            var feet = pos.below(dy);
+            if (!level.isEmptyBlock(feet) || !level.isEmptyBlock(feet.above())) return null;
+            if (level.getBlockState(feet.below()).isFaceSturdy(level, feet.below(), Direction.UP)) return feet;
+        }
+        return null;
+    }
+}

@@ -74,6 +74,11 @@ public final class TaskSlot {
         if (old != null) old.cleanup.run();
     }
 
+    public void reject(Ticket ticket) {
+        requireThread();
+        if (pending != null && pending.equals(ticket)) discardPending();
+    }
+
     /** Caller validates skills and targets before handing over a plan. Consume the ticket only once. */
     public boolean accept(Ticket ticket, List<Step> steps) {
         requireThread();
@@ -107,6 +112,12 @@ public final class TaskSlot {
 
     public void runIfCurrent(Ticket ticket, Runnable input) {
         if (isCurrent(ticket)) input.run();
+    }
+
+    public boolean progress(Ticket ticket, int completed) {
+        if (!isCurrent(ticket) || completed < outcome.completed() || completed > plan.getFirst().count()) return false;
+        outcome = new Outcome(State.RUNNING, outcome.reason(), completed);
+        return true;
     }
 
     public boolean awaitConfirmation(Ticket ticket) {
@@ -205,7 +216,7 @@ public final class TaskSlot {
         pause = null;
         executing = null;
         plan = List.of();
-        outcome = new Outcome(state, reason, 0);
+        outcome = new Outcome(state, reason, outcome.completed());
         var old = executingTarget;
         executingTarget = null;
         if (old != null) old.cleanup.run();

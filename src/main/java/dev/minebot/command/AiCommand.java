@@ -13,6 +13,7 @@ import dev.minebot.survival.LawPolicy;
 import dev.minebot.survival.Needs;
 import dev.minebot.survival.Vitals;
 import dev.minebot.task.SupplyPause;
+import dev.minebot.task.Step;
 import java.text.Normalizer;
 import java.util.Locale;
 import java.util.Map;
@@ -59,7 +60,8 @@ public final class AiCommand {
                     "Companions are unavailable. Check the server registration."));
             UUID owner = source.getUUID();
             String result = route(manager.registry(), owner, tail,
-                    (id, action) -> session(manager, owner, id, action));
+                    (id, action) -> session(manager, owner, id, action),
+                    (id, step) -> manager.mine(owner, id, step.count()));
             source.sendSystemMessage(Component.literal(result));
             return 1;
         } catch (IllegalArgumentException rejected) {
@@ -95,7 +97,7 @@ public final class AiCommand {
     }
 
     static String route(BotRegistry registry, UUID owner, String tail,
-                        BiFunction<BotId, SessionAction, String> session) {
+                        BiFunction<BotId, SessionAction, String> session, BiFunction<BotId, Step, String> skill) {
         Envelope envelope = Envelope.parse(tail);
         var targets = registry.resolve(owner, envelope.selector());
         String selector = Normalizer.normalize(envelope.selector(), Normalizer.Form.NFKC);
@@ -124,6 +126,8 @@ public final class AiCommand {
             case "mine" -> {
                 if (words.length != 3 || !words[1].equals("iron") || !words[2].matches("[1-8]"))
                     throw new IllegalArgumentException("Use {mine iron N} with a count from 1 to 8.");
+                return registry.displayName(owner, id) + " · " + skill.apply(id,
+                        new Step("mine_iron", "pointed", Integer.parseInt(words[2])));
             }
             case "bridge" -> {
                 if (words.length != 2 || !words[1].matches("[1-5]"))
