@@ -4,6 +4,8 @@ import dev.minebot.bot.BotRegistry.Binding;
 import dev.minebot.carpet.ActionDriver;
 import dev.minebot.carpet.CarpetBody;
 import dev.minebot.task.TaskSlot;
+import dev.minebot.world.ActionGuard;
+import dev.minebot.world.WorldWatch;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.*;
@@ -80,6 +82,8 @@ public final class SessionManager {
     private final Executor io;
     private final Map<BotId, Session> sessions = new HashMap<>();
     private final Map<BotId, CompletableFuture<Void>> pending = new HashMap<>();
+    private final WorldWatch watch = new WorldWatch(this);
+    private final ActionGuard guard = new ActionGuard(this);
     private boolean stopped;
 
     private SessionManager(MinecraftServer server, Prepared data, Executor io) {
@@ -93,6 +97,8 @@ public final class SessionManager {
     }
 
     public BotRegistry registry() { requireThread(); return data.registry; }
+    public WorldWatch watch() { requireThread(); return watch; }
+    public ActionGuard guard() { requireThread(); return guard; }
 
     public State state(BotId id) {
         requireThread();
@@ -112,6 +118,19 @@ public final class SessionManager {
         return body(id).map(player -> sessions.get(id).task);
     }
 
+    public Optional<ServerPlayer> owner(BotId id) {
+        return body(id).map(player -> sessions.get(id).owner);
+    }
+
+    public void onDamage(ServerPlayer player) {
+        requireThread();
+        for (var session : List.copyOf(sessions.values())) {
+            if (session.player != player && session.owner != player) continue;
+            var id = session.binding.id();
+            if (body(id).isPresent()) watch.damage(id, session.owner == player);
+        }
+    }
+
     public void stop(UUID owner, BotId id) {
         registry().binding(owner, id);
         var session = sessions.get(id);
@@ -128,6 +147,7 @@ public final class SessionManager {
         requireThread();
         for (var session : List.copyOf(sessions.values())) {
             if (session.state == State.LEAVING || session.owner != player && session.player != player) continue;
+            watch.forget(session.binding.id());
             session.task.close();
             session.task = new TaskSlot(session.binding.id(), session::release);
             session.task.interrupt(reason);
@@ -199,7 +219,10 @@ public final class SessionManager {
     private void finish(Session session) {
         session.task.close();
         var id = session.binding.id();
-        if (sessions.remove(id, session)) pending.put(id, session.restore.finish());
+        if (sessions.remove(id, session)) {
+            watch.forget(id);
+            pending.put(id, session.restore.finish());
+        }
     }
 
     public void onLeave(ServerPlayer player) {
@@ -222,6 +245,7 @@ public final class SessionManager {
                 finish(session);
             else if (!authorized(session) || session.state == State.ONLINE && !session.attempt.owns(session.player))
                 leave(id);
+            else if (session.state == State.ONLINE) guard.tick(id);
         }
     }
 

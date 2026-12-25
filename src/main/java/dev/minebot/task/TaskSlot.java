@@ -20,6 +20,7 @@ public final class TaskSlot {
     private Ticket executing;
     private List<Step> plan = List.of();
     private Outcome outcome = new Outcome(State.IDLE, "idle", 0);
+    private boolean explicitHold;
     private boolean closed;
 
     public TaskSlot(BotId bot, Runnable release) {
@@ -56,30 +57,46 @@ public final class TaskSlot {
         }
         pending = null;
         executing = ticket;
+        explicitHold = false;
         plan = accepted;
         outcome = new Outcome(State.RUNNING, plan.getFirst().action(), 0);
         return true;
     }
 
     /** Recheck when a deferred path or input would actually take effect. */
-    public void runIfCurrent(Ticket ticket, Runnable input) {
+    public boolean isCurrent(Ticket ticket) {
         requireThread();
-        if (outcome.state() == State.RUNNING && executing.equals(ticket)) input.run();
+        return outcome.state() == State.RUNNING && executing.equals(ticket);
+    }
+
+    public void runIfCurrent(Ticket ticket, Runnable input) {
+        if (isCurrent(ticket)) input.run();
     }
 
     public boolean awaitConfirmation(Ticket ticket) {
         requireThread();
-        if (outcome.state() != State.RUNNING || !executing.equals(ticket)) return false;
+        if (!isCurrent(ticket)) return false;
         outcome = new Outcome(State.AWAIT_CONFIRM, "awaiting confirmation", 0);
         release.run();
         return ticket.equals(executing);
     }
 
-    public void stop() { cancel(State.CANCELLED, "stopped", false); }
+    public void stop() { hold(State.CANCELLED, "stopped"); }
 
-    public void interrupt(String reason) { cancel(State.CANCELLED, "stopped, " + reason, false); }
+    public void waitHere() { hold(State.IDLE, "waiting"); }
 
-    public void waitHere() { cancel(State.IDLE, "waiting", false); }
+    private void hold(State state, String reason) {
+        requireThread();
+        explicitHold = true;
+        cancel(state, reason, false);
+    }
+
+    public void interrupt(String reason) {
+        requireThread();
+        // A pending request alone has not superseded the owner's stop/wait.
+        if (explicitHold) cancel(outcome.state(), outcome.reason(), false);
+        else cancel(State.CANCELLED, "stopped, " + reason, false);
+    }
 
     public void close() { cancel(State.CANCELLED, "session ended", true); }
 

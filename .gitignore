@@ -20,6 +20,11 @@ libraries/
 run/
 run-*/
 world/
+!/src/main/java/dev/minebot/world/
+!/src/test/java/dev/minebot/world/
+!/src/gametest/java/dev/minebot/world/
+/src/*/java/dev/minebot/world/*
+!/src/*/java/dev/minebot/world/*.java
 world_*/
 logs/
 crash-reports/

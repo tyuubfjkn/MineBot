@@ -52,9 +52,13 @@ public final class MineBot implements ModInitializer {
             if (loading != null && loading.isDone()) {
                 LOADING.remove(server);
                 var prepared = loading.getNow(null);
-                if (prepared != null) ACTIVE.put(server, prepared.bind(server, Thread::startVirtualThread));
+                if (prepared != null) activate(server, prepared);
             }
             sessions(server).ifPresent(SessionManager::tick);
+        });
+        ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, base, taken, blocked) -> {
+            if (entity instanceof ServerPlayer player && !blocked && taken > 0)
+                sessions(player.level().getServer()).ifPresent(manager -> manager.onDamage(player));
         });
         ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> {
             if (entity instanceof ServerPlayer player) {
@@ -73,10 +77,22 @@ public final class MineBot implements ModInitializer {
             if (loading != null) loading.thenAcceptAsync(data -> {
                 if (data != null) data.close();
             });
-            var manager = ACTIVE.remove(server);
-            if (manager != null) manager.stop();
+            deactivate(server);
         });
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> ready = false);
+    }
+
+    static SessionManager activate(MinecraftServer server, SessionManager.Prepared data) {
+        if (sessions(server).isPresent()) throw new IllegalStateException("Already active");
+        var manager = data.bind(server, Thread::startVirtualThread);
+        ACTIVE.put(server, manager);
+        return manager;
+    }
+
+    static void deactivate(MinecraftServer server) {
+        if (!server.isSameThread()) throw new IllegalStateException("Server thread required");
+        var manager = ACTIVE.remove(server);
+        if (manager != null) manager.stop();
     }
 
     public static Optional<SessionManager> sessions(MinecraftServer server) {

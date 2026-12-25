@@ -14,6 +14,42 @@ class TaskSlotTest {
     private final List<Step> bridge = List.of(new Step("bridge", "pointed", 3));
     private final TaskSlot slot = new TaskSlot(id, () -> {});
 
+    @Test void onlyExactExecutingTicketMayDriveInput() throws InterruptedException {
+        var first = slot.begin(UUID.randomUUID());
+        assertFalse(slot.isCurrent(first));
+        assertTrue(slot.accept(first, follow));
+        var pending = slot.begin(UUID.randomUUID());
+        assertTrue(slot.isCurrent(first));
+        assertFalse(slot.isCurrent(pending));
+        assertFalse(slot.isCurrent(new Ticket(id, first.session() + 1, first.revision(), first.requestId())));
+        assertFalse(slot.isCurrent(new Ticket(id, first.session(), first.revision() + 1, first.requestId())));
+        assertFalse(slot.isCurrent(new Ticket(id, first.session(), first.revision(), pending.requestId())));
+        var error = new AtomicReference<Throwable>();
+        Thread.startVirtualThread(() -> {
+            try { slot.isCurrent(first); } catch (Throwable thrown) { error.set(thrown); }
+        }).join();
+        assertInstanceOf(IllegalStateException.class, error.get());
+        assertTrue(slot.accept(pending, bridge));
+        assertFalse(slot.isCurrent(first));
+        assertTrue(slot.awaitConfirmation(pending));
+        assertFalse(slot.isCurrent(pending));
+    }
+
+    @Test void damageWhileWaitingForAReplyDoesNotUndoExplicitHold() {
+        for (Runnable hold : List.<Runnable>of(slot::stop, slot::waitHere)) {
+            hold.run();
+            var before = slot.outcome();
+            var pending = slot.begin(UUID.randomUUID());
+            slot.interrupt("damage");
+            assertEquals(before, slot.outcome());
+            assertFalse(slot.accept(pending, bridge));
+            assertTrue(slot.accept(slot.begin(UUID.randomUUID()), bridge));
+            slot.interrupt("damage");
+            assertEquals(Outcome.State.CANCELLED, slot.outcome().state());
+            assertTrue(slot.status().contains("damage"));
+        }
+    }
+
     @Test void stopInvalidatesEveryQueue() {
         var active = slot.begin(UUID.randomUUID());
         assertTrue(slot.accept(active, follow));
