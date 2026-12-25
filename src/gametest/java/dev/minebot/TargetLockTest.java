@@ -3,6 +3,7 @@ package dev.minebot;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.task.Step;
+import dev.minebot.world.WorldWatch;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.List;
@@ -123,6 +124,8 @@ public final class TargetLockTest {
 
         var ticket = slot.begin(UUID.randomUUID());
         test.assertTrue(watch.lockIron(sessions.body(ID).orElseThrow(), ticket, 8).isEmpty(), "Wrong issuer");
+        test.assertTrue(new WorldWatch(sessions).lockIron(owner, ticket, 1).isEmpty(),
+                "An unregistered observer issued an untracked lock");
         var lock = watch.lockIron(owner, ticket, 8).orElseThrow();
         owner.setYRot(180);
         test.assertValueEqual(lock.positions(), List.of(pointed, neighbour), "Wrong vein");

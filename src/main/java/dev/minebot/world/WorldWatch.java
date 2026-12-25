@@ -109,6 +109,7 @@ public final class WorldWatch {
     /** Sample the owner's ray once, on issuance. Ordinary navigation never scans for ore. */
     public Optional<TargetLock> lockIron(ServerPlayer owner, Ticket pending, int limit) {
         if (owner == null || pending == null || limit < 1 || limit > 8
+                || sessions.watch() != this
                 || sessions.owner(pending.bot()).orElse(null) != owner
                 || MineBot.sessions(owner.level().getServer()).orElse(null) != sessions) return Optional.empty();
         var task = sessions.task(pending.bot()).orElseThrow();
