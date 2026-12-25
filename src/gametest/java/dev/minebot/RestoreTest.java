@@ -16,7 +16,6 @@ import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.level.TicketType;
 import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
@@ -34,7 +33,6 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 public final class RestoreTest {
-    // Headless ticks can outrun real asynchronous saves across the repeated death/rejoin cycles.
     private static final int SURVIVAL_TICKS = 2400;
     private static final BotId ID = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000099"));
     private static final BotId BED_ID = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000098"));
@@ -254,8 +252,7 @@ public final class RestoreTest {
         int x = (camp.getX() >> 4) + (camp.getX() > 0 ? -offset : offset);
         int z = camp.getZ() >> 4;
         var bedChunk = new ChunkPos(x, z);
-        chunks.addTicketWithRadius(TicketType.PLAYER_LOADING, bedChunk, 0);
-        fixture.defer(() -> chunks.removeTicketWithRadius(TicketType.PLAYER_LOADING, bedChunk, 0));
+        fixture.loadChunk(bedChunk);
         test.startSequence().thenWaitUntil(() -> test.assertTrue(chunks.getChunkNow(x, z) != null, "Bed chunk"))
                 .thenExecute(() -> checkBed(test, owner, manager, fixture, x, z));
     }
@@ -296,8 +293,7 @@ public final class RestoreTest {
                     test.assertTrue(!spawned && manager.state(BED_ID) == SessionManager.State.OFFLINE,
                             "Bed search admitted a body beside an unloaded chunk");
                     // Simulate an arriving player's chunk subscription only after observing the refusal.
-                    chunks.addTicketWithRadius(TicketType.PLAYER_LOADING, neighbour, 0);
-                    fixture.defer(() -> chunks.removeTicketWithRadius(TicketType.PLAYER_LOADING, neighbour, 0));
+                    fixture.loadChunk(neighbour);
                     retryBed(test, owner, manager, head);
                 });
     }

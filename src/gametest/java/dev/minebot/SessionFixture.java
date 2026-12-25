@@ -1,22 +1,38 @@
 package dev.minebot;
 
+import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
+import dev.minebot.bot.SurvivalRestore;
+import java.util.Collection;
+import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.gametest.framework.GameTestInfo;
 import net.minecraft.gametest.framework.GameTestListener;
 import net.minecraft.gametest.framework.GameTestRunner;
+import net.minecraft.gametest.framework.GameTestServer;
+import net.minecraft.gametest.framework.GameTestTicker;
 import net.minecraft.network.DisconnectionDetails;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.TicketType;
+import net.minecraft.world.level.ChunkPos;
 
 /** Release only resources owned by this test, including on assertion failure or timeout. */
 final class SessionFixture implements GameTestListener {
+    private final UUID ownerId;
+    private final GameTestInfo info;
+    private final Collection<?> activeTests;
+    private CompletableFuture<?> waiting;
     private SessionManager manager;
     private Runnable cleanup;
 
     SessionFixture(GameTestHelper test, ServerPlayer owner) throws ReflectiveOperationException {
+        ownerId = owner.getUUID();
         cleanup = () -> {
             if (owner.level().getServer().getPlayerList().getPlayer(owner.getUUID()) == owner)
                 owner.connection.onDisconnect(new DisconnectionDetails(Component.literal("Test logout")));
@@ -24,20 +40,88 @@ final class SessionFixture implements GameTestListener {
         // 26.4 runBeforeTestEnd schedules a tick just before timeout, not a teardown callback.
         var field = GameTestHelper.class.getDeclaredField("testInfo");
         field.setAccessible(true);
-        ((GameTestInfo) field.get(test)).addListener(this);
+        info = (GameTestInfo) field.get(test);
+        var active = GameTestTicker.class.getDeclaredField("testInfos");
+        active.setAccessible(true);
+        activeTests = (Collection<?>) active.get(GameTestTicker.SINGLETON);
+        info.addListener(this);
+        defer(this::resume);
     }
 
     void whenReady(GameTestHelper test, CompletableFuture<SessionManager.Prepared> loading,
                    Consumer<SessionManager> start) {
+        prepare(test, loading, false, start);
+    }
+
+    void whenActive(GameTestHelper test, CompletableFuture<SessionManager.Prepared> loading,
+                    Consumer<SessionManager> start) {
+        prepare(test, loading, true, start);
+    }
+
+    private void prepare(GameTestHelper test, CompletableFuture<SessionManager.Prepared> loading,
+                         boolean activate, Consumer<SessionManager> start) {
+        var server = test.getLevel().getServer();
         defer(() -> {
-            if (manager != null) manager.stop();
-            else loading.thenAcceptAsync(SessionManager.Prepared::close);
+            if (manager == null) loading.thenAcceptAsync(SessionManager.Prepared::close);
+            else if (activate) MineBot.deactivate(server);
+            else manager.stop();
         });
-        test.startSequence().thenWaitUntil(() -> test.assertTrue(loading.isDone(), "Loading"))
+        await("Session configuration", loading);
+        test.startSequence().thenWaitUntil(() -> test.assertTrue(waiting == null
+                        && loading.state() == Future.State.SUCCESS, "Loading"))
                 .thenExecute(() -> {
-                    manager = loading.join().bind(test.getLevel().getServer(), Thread::startVirtualThread);
+                    var data = loading.resultNow();
+                    manager = activate ? MineBot.activate(server, data) : data.bind(server, task ->
+                            await("Session admission", CompletableFuture.runAsync(task, Thread::startVirtualThread)));
                     start.accept(manager);
                 });
+    }
+
+    // MineBot.activate owns the executor. Observe only the real admission, never tracking or logout.
+    void joinActive(BotId id) {
+        manager.join(ownerId, id);
+        if (manager.state(id) != SessionManager.State.JOINING) return;
+        try {
+            var sessions = SessionManager.class.getDeclaredField("sessions");
+            sessions.setAccessible(true);
+            var session = ((Map<?, ?>) sessions.get(manager)).get(id);
+            var restore = session.getClass().getDeclaredField("restore");
+            restore.setAccessible(true);
+            await("Admission for " + id, ((SurvivalRestore) restore.get(session)).admission());
+        } catch (ReflectiveOperationException failure) {
+            info.fail(Component.literal("Cannot observe admission for " + id + ": " + failure));
+        }
+    }
+
+    void loadChunk(ChunkPos pos) {
+        var chunks = info.getLevel().getChunkSource();
+        defer(() -> chunks.removeTicketWithRadius(TicketType.PLAYER_LOADING, pos, 0));
+        await("Chunk " + pos, chunks.addTicketAndLoadWithRadius(TicketType.PLAYER_LOADING, pos, 0));
+    }
+
+    // Headless ticks can exhaust a test in milliseconds. While frozen, 26.4 still drains
+    // server tasks and chunk work. Never pause for an event that needs a player or world tick.
+    private void await(String phase, CompletableFuture<?> work) {
+        var server = info.getLevel().getServer();
+        var clock = server.tickRateManager();
+        if (!(server instanceof GameTestServer) || activeTests.size() != 1 || !activeTests.contains(info)
+                || clock.isFrozen() || clock.isSteppingForward() || clock.isSprinting()) return;
+        if (work.state() == Future.State.SUCCESS) return;
+        var token = work.copy().orTimeout(10, TimeUnit.SECONDS);
+        waiting = token;
+        clock.setFrozen(true);
+        token.whenCompleteAsync((ignored, failure) -> {
+            if (waiting != token) return;
+            resume();
+            if (failure != null) info.fail(Component.literal(phase + " failed: " + failure));
+        }, server);
+    }
+
+    private void resume() {
+        if (waiting == null) return;
+        waiting = null;
+        var clock = info.getLevel().getServer().tickRateManager();
+        if (clock.isFrozen() && !clock.isSteppingForward() && !clock.isSprinting()) clock.setFrozen(false);
     }
 
     void defer(Runnable action) {

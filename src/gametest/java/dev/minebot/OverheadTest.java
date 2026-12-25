@@ -52,7 +52,7 @@ public final class OverheadTest {
         final Set<Integer> labels = new HashSet<>();
         String text = "", message = "";
         Vec3 position;
-        int spawns, updates;
+        int spawns, updates, messages;
 
         Viewer(GameTestHelper test, BlockPos at, String name) throws ReflectiveOperationException {
             super(PacketFlow.SERVERBOUND);
@@ -87,6 +87,7 @@ public final class OverheadTest {
             } else if (packet instanceof ClientboundRemoveEntitiesPacket remove) {
                 labels.removeAll(remove.entityIds());
             } else if (packet instanceof ClientboundSystemChatPacket chat) {
+                messages++;
                 message = chat.content().getString();
             }
         }
@@ -117,10 +118,8 @@ public final class OverheadTest {
                 throw new AssertionError(ex);
             }
         });
-        test.startSequence().thenWaitUntil(() -> test.assertTrue(loaded.isDone(), "Loading")).thenExecute(() -> {
-            var manager = MineBot.activate(server, loaded.join());
-            owner.fixture.defer(() -> MineBot.deactivate(server));
-            manager.join(owner.player.getUUID(), ID);
+        owner.fixture.whenActive(test, loaded, manager -> {
+            owner.fixture.joinActive(ID);
             test.startSequence().thenWaitUntil(() -> tracked(test, manager, owner, visitor))
                     .thenExecuteAfter(3, () -> exercise(test, manager, owner, visitor));
         });
@@ -152,14 +151,22 @@ public final class OverheadTest {
             test.assertValueEqual(owner.position.z, bot.getZ(), "Stale movement");
             test.assertTrue(owner.position.y > bot.getY() + bot.getBbHeight(), "Covered bot");
             test.assertValueEqual(visitor.text, "HP 15.5/20 · Food 14/20\nMining iron 0/3", "Public data");
+            int received = visitor.messages;
             test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Guide {status}"), 1, "Owner status");
+            test.assertValueEqual(visitor.messages, received, "Visitor messages during owner status");
             test.assertTrue(owner.message.contains("iron_pickaxe") && owner.message.contains("203/250")
                     && owner.message.contains("35") && owner.message.contains("0/3"), "Bad details " + owner.message);
             test.assertValueEqual(AiCommand.dispatch(visitor.player, "MB-Guide {status}"), 0, "Visitor status");
             test.assertTrue(!visitor.message.contains("pickaxe"), "Leaked owner status");
             manager.stop(owner.player.getUUID(), ID);
             test.setBlock(3, 2, 2, Blocks.STONE);
-        }).thenExecuteAfter(1, () -> {
+            checkStopped(test, manager, owner, visitor, original);
+        });
+    }
+
+    private static void checkStopped(GameTestHelper test, SessionManager manager, Viewer owner, Viewer visitor,
+                                     int original) {
+        test.startSequence().thenExecuteAfter(1, () -> {
             test.assertTrue(owner.text.endsWith("Stopped"), "Stale action after stop");
             test.assertTrue(visitor.labels.isEmpty(), "Visible through wall");
             test.setBlock(3, 2, 2, Blocks.AIR);
@@ -169,7 +176,7 @@ public final class OverheadTest {
             test.assertValueEqual(owner.updates, 3, "Redundant metadata");
             manager.leave(ID);
             test.assertTrue(owner.labels.isEmpty() && visitor.labels.isEmpty(), "Stale display after leave");
-            manager.join(owner.player.getUUID(), ID);
+            owner.fixture.joinActive(ID);
         }).thenWaitUntil(() -> tracked(test, manager, owner, visitor)).thenExecuteAfter(2, () -> {
             test.assertValueEqual(owner.labels.size(), 1, "Wrong count after rejoin");
             test.assertTrue(!owner.labels.contains(original), "Old display reused across sessions");
