@@ -10,6 +10,7 @@ import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.embedded.EmbeddedChannel;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -23,6 +24,7 @@ import net.minecraft.network.Connection;
 import net.minecraft.network.PacketListener;
 import net.minecraft.network.ProtocolInfo;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.contents.PlainTextContents;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
@@ -46,10 +48,11 @@ public final class OverheadTest {
     private static final BotId ID = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000079"));
 
     /** Capture outbound packets below the vanilla listener without opening a socket. */
-    private static final class Viewer extends Connection {
+    static final class Viewer extends Connection {
         final ServerPlayer player;
         final SessionFixture fixture;
         final Set<Integer> labels = new HashSet<>();
+        final List<String> literals = new ArrayList<>();
         String text = "", message = "";
         Vec3 position;
         int spawns, updates, messages;
@@ -89,6 +92,7 @@ public final class OverheadTest {
             } else if (packet instanceof ClientboundSystemChatPacket chat) {
                 messages++;
                 message = chat.content().getString();
+                if (chat.content().getContents() instanceof PlainTextContents) literals.add(message);
             }
         }
     }

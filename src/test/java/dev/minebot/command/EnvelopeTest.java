@@ -104,7 +104,7 @@ class EnvelopeTest {
                         registry, owner, "MB-Scout {" + message + "}", (id, action) -> fail("Unexpected action")));
                 assertTrue(invalid.getMessage().contains(message.startsWith("bridge") ? "1 to 5" : "1 to 8"));
             }
-            for (var message : List.of("follow", "resume", "mine iron 8", "bridge 5", "skin set Frostfox")) {
+            for (var message : List.of("follow", "mine iron 8", "bridge 5", "skin set Frostfox")) {
                 var unsupported = assertThrows(IllegalArgumentException.class, () -> AiCommand.route(
                         registry, owner, "MB-Scout {" + message + "}", (id, action) -> fail("Unexpected action")));
                 assertTrue(unsupported.getMessage().contains("skill"), message);
@@ -116,6 +116,23 @@ class EnvelopeTest {
                         registry, owner, "MB-Scout {" + message + "}", (id, action) -> fail("Unexpected action")));
                 assertTrue(unavailable.getMessage().contains("language"), message);
             }
+        }
+    }
+
+    @Test void onlyBoundOwnerCanRequestExplicitLocalResume() throws Exception {
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(profiles);
+            for (String invalid : List.of("all {resume}", "MB-Scout {resume now}", "MB-Scout {yes}"))
+                assertThrows(IllegalArgumentException.class, () -> AiCommand.route(
+                        registry, owner, invalid, (id, action) -> fail("Unexpected action")));
+            assertThrows(IllegalArgumentException.class, () -> AiCommand.route(
+                    registry, friend, "MB-Scout {resume}", (id, action) -> fail("Wrong owner")));
+            var observed = new ArrayList<String>();
+            AiCommand.route(registry, owner, "MB-Scout {resume}", (id, action) -> {
+                observed.add(action.name());
+                return "online";
+            });
+            assertEquals(List.of("RESUME"), observed);
         }
     }
 

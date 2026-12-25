@@ -4,7 +4,11 @@ import dev.minebot.bot.BotRegistry.Binding;
 import dev.minebot.carpet.ActionDriver;
 import dev.minebot.carpet.CarpetBody;
 import dev.minebot.display.OverheadStatus;
+import dev.minebot.survival.Needs;
+import dev.minebot.survival.Vitals;
+import dev.minebot.task.SupplyPause;
 import dev.minebot.task.TaskSlot;
+import dev.minebot.task.Ticket;
 import dev.minebot.world.ActionGuard;
 import dev.minebot.world.WorldWatch;
 import java.io.IOException;
@@ -12,9 +16,12 @@ import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+import java.util.function.BooleanSupplier;
+import java.util.function.IntSupplier;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.storage.LevelResource;
 import org.slf4j.LoggerFactory;
 
@@ -61,6 +68,8 @@ public final class SessionManager {
     private static final class Session {
         final Binding binding;
         final ServerPlayer owner;
+        final Needs needs = new Needs(() -> System.nanoTime() / 1_000_000);
+        Needs.Notice notice = Needs.Notice.NONE;
         State state = State.JOINING;
         SurvivalRestore restore;
         CarpetBody attempt;
@@ -74,6 +83,7 @@ public final class SessionManager {
         }
 
         void release() {
+            notice = Needs.Notice.NONE;
             if (player != null) ActionDriver.release(player);
         }
     }
@@ -124,6 +134,12 @@ public final class SessionManager {
         return body(id).map(player -> sessions.get(id).owner);
     }
 
+    public Needs.Notice notice(BotId id) {
+        requireThread();
+        var session = sessions.get(id);
+        return session == null ? Needs.Notice.NONE : session.notice;
+    }
+
     public void onDamage(ServerPlayer player) {
         requireThread();
         for (var session : List.copyOf(sessions.values())) {
@@ -142,6 +158,52 @@ public final class SessionManager {
         registry().binding(owner, id);
         var session = sessions.get(id);
         if (session != null) session.task.waitHere();
+    }
+
+    /** Skills pin target and progress checks to their original authorization. Only delivery reads earned stock. */
+    public boolean pauseForSupplies(Ticket ticket, int completed, BooleanSupplier targetValid, IntSupplier earned) {
+        var id = ticket.bot();
+        var slot = task(id).orElse(null);
+        if (slot == null || !slot.isCurrent(ticket)) return false;
+        var session = sessions.get(id);
+        var bot = session.player;
+        var action = slot.plan().getFirst().action();
+        return slot.pauseForSupplies(ticket, session.binding.owner(), completed, left -> switch (action) {
+            case "bridge" -> Needs.bridge(left, bot.getInventory().countItem(Items.COBBLESTONE));
+            case "mine_iron" -> Needs.mining(bot);
+            case "deliver" -> Needs.delivery(left, Math.min(earned.getAsInt(),
+                    bot.getInventory().countItem(Items.RAW_IRON)));
+            default -> Map.of();
+        }, () -> guard.safeToResume(id) && targetValid.getAsBoolean());
+    }
+
+    public void resume(UUID owner, BotId id) {
+        registry().binding(owner, id);
+        var pause = task(id).flatMap(TaskSlot::pause).orElseThrow(() ->
+                new IllegalArgumentException("No task is paused for supplies."));
+        if (!pause.resume(owner, pause.ticket())) {
+            var gaps = pause.gaps();
+            if (!gaps.isEmpty()) throw new IllegalArgumentException(Needs.describe(gaps));
+            throw new IllegalArgumentException("The original task is no longer safe or valid.");
+        }
+        sessions.get(id).notice = Needs.Notice.NONE;
+    }
+
+    private void checkNeeds(Session session) {
+        if (!session.player.isAlive() || session.restore.died()) return;
+        var pause = session.task.pause().filter(SupplyPause::recheck);
+        var gaps = pause.map(SupplyPause::gaps).orElse(Map.of());
+        var id = session.binding.id();
+        if (!authorized(session) || session.state != State.ONLINE) return;
+        var all = Needs.observe(session.player, Vitals.read(session.player), gaps);
+        String requests = session.needs.requests(all);
+        boolean ready = pause.isPresent() && gaps.isEmpty();
+        session.notice = Needs.notice(all, pause.isPresent(), ready);
+        boolean notify = ready && pause.get().notifyReady();
+        if (requests.isEmpty() && !notify) return;
+        String name = registry().displayName(session.binding.owner(), id);
+        String prompt = notify ? "Ready. Use /ai " + name + " {resume}." : "";
+        session.owner.sendSystemMessage(Component.literal(name + " · " + (requests + " " + prompt).trim()));
     }
 
     public void onTransition(ServerPlayer player, String reason) {
@@ -262,7 +324,10 @@ public final class SessionManager {
                 finish(session);
             else if (!authorized(session) || session.state == State.ONLINE && !session.attempt.owns(session.player))
                 leave(id);
-            else if (session.state == State.ONLINE) guard.tick(id);
+            else if (session.state == State.ONLINE) {
+                guard.tick(id);
+                if (session.state == State.ONLINE) checkNeeds(session);
+            }
         }
     }
 

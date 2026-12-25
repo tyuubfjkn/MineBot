@@ -10,9 +10,12 @@ import dev.minebot.carpet.CarpetBody;
 import dev.minebot.display.StatusText;
 import dev.minebot.mixin.ListenerConnection;
 import dev.minebot.survival.LawPolicy;
+import dev.minebot.survival.Needs;
 import dev.minebot.survival.Vitals;
+import dev.minebot.task.SupplyPause;
 import java.text.Normalizer;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.BiFunction;
 import net.minecraft.commands.CommandSourceStack;
@@ -22,7 +25,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 
 public final class AiCommand {
-    enum SessionAction { JOIN, LEAVE, STATUS, STOP, WAIT }
+    enum SessionAction { JOIN, LEAVE, STATUS, STOP, WAIT, RESUME }
 
     private AiCommand() {}
 
@@ -71,12 +74,15 @@ public final class AiCommand {
             case LEAVE -> manager.leave(owner, id);
             case STOP -> manager.stop(owner, id);
             case WAIT -> manager.waitHere(owner, id);
-            case STATUS -> {
+            case RESUME, STATUS -> {
+                if (action == SessionAction.RESUME) manager.resume(owner, id);
                 var bot = manager.body(id).orElse(null);
                 if (bot != null) {
                     var slot = manager.task(id).orElseThrow();
-                    return "online and " + slot.status() + ". "
-                            + StatusText.details(slot, Vitals.read(bot), manager.guard().alert(id).name())
+                    var vitals = Vitals.read(bot);
+                    var gaps = Needs.observe(bot, vitals, slot.pause().map(SupplyPause::gaps).orElse(Map.of()));
+                    return "online · " + StatusText.details(slot, vitals, manager.guard().alert(id).name())
+                            + (gaps.isEmpty() ? "" : " · " + Needs.describe(gaps))
                             + " · " + Vitals.equipment(bot);
                 }
             }
@@ -103,7 +109,7 @@ public final class AiCommand {
         String[] words = message.split(" +");
         if (words[0].equalsIgnoreCase("attack")) throw new IllegalArgumentException(LawPolicy.NO_COMBAT);
         switch (words[0]) {
-            case "join", "leave", "status", "stop", "wait" -> {
+            case "join", "leave", "status", "stop", "wait", "resume" -> {
                 if (words.length != 1) throw usage(words[0]);
                 var action = SessionAction.valueOf(words[0].toUpperCase(Locale.ROOT));
                 return registry.displayName(owner, id) + " is " + session.apply(id, action) + ".";
@@ -128,7 +134,7 @@ public final class AiCommand {
                 if (!query && !(words.length == 3 && words[1].equals("set")))
                     throw new IllegalArgumentException("Use {skin list}, {skin status}, {skin reset} or {skin set Name}.");
             }
-            case "follow", "resume", "return", "retreat", "deliver", "confirm" -> {
+            case "follow", "return", "retreat", "deliver", "confirm" -> {
                 if (words.length != 1) throw usage(words[0]);
             }
             default -> throw new IllegalArgumentException("Natural language commands are unavailable.");

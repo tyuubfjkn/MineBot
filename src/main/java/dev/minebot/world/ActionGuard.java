@@ -48,6 +48,14 @@ public final class ActionGuard {
         return bot == null || !watches.containsKey(id) ? Alert.NONE : watches.get(id).alert(bot);
     }
 
+    /** A command can arrive between monitor ticks. Sample immediate danger again on resume. */
+    public boolean safeToResume(BotId id) {
+        var bot = sessions.body(id).orElse(null);
+        var owner = sessions.owner(id).orElse(null);
+        return bot != null && owner != null && WorldWatch.together(bot, owner)
+                && alert(id) == Alert.NONE && LocalSafety.danger(bot) == null && LocalSafety.danger(owner) == null;
+    }
+
     private void warn(BotId id, ServerPlayer victim, String danger, boolean hit) {
         var bot = sessions.body(id).orElseThrow();
         var owner = sessions.owner(id).orElseThrow();

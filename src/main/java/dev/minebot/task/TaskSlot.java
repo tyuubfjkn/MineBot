@@ -2,12 +2,16 @@ package dev.minebot.task;
 
 import dev.minebot.bot.BotId;
 import dev.minebot.survival.LawPolicy;
+import dev.minebot.survival.Needs.Kind;
 import dev.minebot.task.Outcome.State;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
+import java.util.function.IntFunction;
 
 /** One online lifetime. Call only on its server thread, including when applying worker results. */
 public final class TaskSlot {
@@ -19,6 +23,7 @@ public final class TaskSlot {
     private long revision;
     private Ticket pending;
     private Ticket executing;
+    private SupplyPause pause;
     private List<Step> plan = List.of();
     private Outcome outcome = new Outcome(State.IDLE, "idle", 0);
     private boolean explicitHold;
@@ -81,10 +86,41 @@ public final class TaskSlot {
     public boolean awaitConfirmation(Ticket ticket) {
         requireThread();
         if (!isCurrent(ticket)) return false;
-        outcome = new Outcome(State.AWAIT_CONFIRM, "awaiting confirmation", 0);
+        outcome = new Outcome(State.AWAIT_CONFIRM, "awaiting confirmation", outcome.completed());
         release.run();
         return ticket.equals(executing);
     }
+
+    /** A skill supplies confirmed progress and a live check pinned to its original target. */
+    public boolean pauseForSupplies(Ticket ticket, UUID owner, int completed,
+                                    IntFunction<Map<Kind, Integer>> inventory, BooleanSupplier valid) {
+        if (!isCurrent(ticket) || owner == null || pending != null || completed < outcome.completed()) return false;
+        var step = plan.getFirst();
+        if (!List.of("mine_iron", "bridge", "deliver").contains(step.action()) || completed >= step.count())
+            return false;
+        int left = step.count() - completed;
+        if (inventory.apply(left).isEmpty() || !isCurrent(ticket)) return false;
+        pause = new SupplyPause(this, owner, ticket, left, inventory, Objects.requireNonNull(valid));
+        outcome = new Outcome(State.BLOCKED, "MISSING_SUPPLIES", completed);
+        release.run();
+        return pause != null && ticket.equals(executing) && pause.recheck();
+    }
+
+    boolean resume(SupplyPause expected) {
+        requireThread();
+        if (pause != expected || pause == null) return false;
+        pause = null;
+        // Deferred input from before the pause must never become current again.
+        executing = new Ticket(bot, session, ++revision, executing.requestId());
+        var action = plan.getFirst().action();
+        outcome = action.equals("bridge")
+                ? new Outcome(State.AWAIT_CONFIRM, "awaiting confirmation", outcome.completed())
+                : new Outcome(State.RUNNING, action, outcome.completed());
+        return true;
+    }
+
+    public Optional<SupplyPause> pause() { requireThread(); return Optional.ofNullable(pause); }
+    public Optional<Ticket> active() { requireThread(); return Optional.ofNullable(executing); }
 
     public void stop() { hold(State.CANCELLED, "stopped"); }
 
@@ -132,6 +168,7 @@ public final class TaskSlot {
     }
 
     private void retirePlan(State state, String reason) {
+        pause = null;
         executing = null;
         plan = List.of();
         outcome = new Outcome(state, reason, 0);

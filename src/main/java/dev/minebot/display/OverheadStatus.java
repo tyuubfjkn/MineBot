@@ -60,7 +60,7 @@ public final class OverheadStatus {
         }
         if (label.due(vitals, task, alert)) {
             int total = StatusText.total(sessions.task(id).orElseThrow());
-            label.refresh(StatusText.render(vitals, task, total, alert));
+            label.refresh(StatusText.render(vitals, task, total, alert).supplies(sessions.notice(id)));
         }
         label.sync();
     }
