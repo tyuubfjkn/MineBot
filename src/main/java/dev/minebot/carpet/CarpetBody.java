@@ -22,6 +22,7 @@ import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.server.players.NameAndId;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.AbstractBedBlock;
 import net.minecraft.world.level.portal.TeleportTransition;
 
 /** One admission attempt. Only this instance may remove the exact body it placed. */
@@ -75,7 +76,8 @@ public final class CarpetBody {
                 // Vanilla PlayerList.respawn before placement. Never place a corpse at its death coordinates.
                 var config = body.getRespawnConfig();
                 var point = config == null ? server.getRespawnData() : config.respawnData();
-                if (point.dimension() != Level.OVERWORLD || !available(level, point.pos()))
+                if (point.dimension() != Level.OVERWORLD || !available(level, point.pos())
+                        || config != null && !loadedRespawnArea(level, point.pos()))
                     throw new IllegalStateException("Respawn point unavailable");
                 var dead = body;
                 var transition = ScopedValue.where(RESPAWNING, dead).call(() ->
@@ -121,7 +123,28 @@ public final class CarpetBody {
     private static boolean available(ServerLevel level, BlockPos pos) {
         return level.isInWorldBounds(pos) && level.isInWorldBounds(pos.above())
                 && level.getWorldBorder().isWithinBounds(pos)
-                && level.getChunkSource().hasChunk(pos.getX() >> 4, pos.getZ() >> 4);
+                && level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4) != null;
+    }
+
+    private static boolean loadedRespawnArea(ServerLevel level, BlockPos head) {
+        var chunks = level.getChunkSource();
+        var chunk = chunks.getChunkNow(head.getX() >> 4, head.getZ() >> 4);
+        if (chunk == null) return false;
+        var state = chunk.getBlockState(head);
+        if (!(state.getBlock() instanceof AbstractBedBlock)) return true;
+        // Vanilla checks both halves, their one-block perimeter (also below bunk beds),
+        // and an extra block around each candidate for BlockCollisions.
+        var foot = head.relative(state.getValue(AbstractBedBlock.FACING).getOpposite());
+        int minX = (Math.min(head.getX(), foot.getX()) - 2) >> 4;
+        int maxX = (Math.max(head.getX(), foot.getX()) + 2) >> 4;
+        int minZ = (Math.min(head.getZ(), foot.getZ()) - 2) >> 4;
+        int maxZ = (Math.max(head.getZ(), foot.getZ()) + 2) >> 4;
+        for (int x = minX; x <= maxX; x++) {
+            for (int z = minZ; z <= maxZ; z++) {
+                if (chunks.getChunkNow(x, z) == null) return false;
+            }
+        }
+        return true;
     }
 
     public boolean present() {

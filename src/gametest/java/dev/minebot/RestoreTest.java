@@ -10,18 +10,24 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.DisconnectionDetails;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.TicketType;
 import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.block.AbstractBedBlock;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.properties.BedPart;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.storage.LevelData;
 import net.minecraft.world.level.storage.LevelResource;
@@ -153,10 +159,61 @@ public final class RestoreTest {
                 }).thenWaitUntil(() -> test.assertValueEqual(manager.state(ID), SessionManager.State.ONLINE, "No bed"))
                 .thenExecute(() -> {
                     test.assertValueEqual(manager.body(ID).orElseThrow().blockPosition(), camp.east(), "World spawn");
-                    manager.stop();
                     server.setRespawnData(originalSpawn);
                     rules.set(GameRules.RESPAWN_RADIUS, originalRadius, server);
                     rules.set(GameRules.KEEP_INVENTORY, original, server);
+                    boundaryBed(test, manager, owner, camp);
+                });
+    }
+
+    private void boundaryBed(GameTestHelper test, SessionManager manager, ServerPlayer owner, BlockPos camp) {
+        var level = owner.level();
+        var chunks = level.getChunkSource();
+        int z = camp.getZ() >> 4;
+        int x = camp.getX() >> 4;
+        while (chunks.getChunkNow(x + 1, z) != null) x++;
+        var edge = chunks.getChunkNow(x, z);
+        int east = x + 1;
+        var neighbour = new ChunkPos(east, z);
+        BlockPos head = new BlockPos((x << 4) + 15, 120, (z << 4) + 8);
+        var bed = Blocks.BED.red().defaultBlockState().setValue(AbstractBedBlock.FACING, Direction.NORTH);
+        // Write both bed halves only in the isolated fixture chunk, without notifying neighbours.
+        for (var pos : new BlockPos[]{head, head.south()}) {
+            edge.setBlockState(pos.below(), Blocks.STONE.defaultBlockState(), Block.UPDATE_KNOWN_SHAPE);
+            edge.setBlockState(pos, bed.setValue(AbstractBedBlock.PART,
+                    pos.equals(head) ? BedPart.HEAD : BedPart.FOOT), Block.UPDATE_KNOWN_SHAPE);
+        }
+        var bot = manager.body(ID).orElseThrow();
+        bot.setRespawnPosition(new ServerPlayer.RespawnConfig(
+                LevelData.RespawnData.of(level.dimension(), head, 0, 0), false), false);
+        bot.hurtServer(level, level.damageSources().genericKill(), Float.MAX_VALUE);
+        test.startSequence().thenWaitUntil(() -> {
+            manager.tick();
+            test.assertValueEqual(manager.state(ID), SessionManager.State.OFFLINE, "Bed death");
+        }).thenExecute(() -> {
+            test.assertTrue(chunks.getChunkNow(head.getX() >> 4, z) == edge
+                    && chunks.getChunkNow(east, z) == null, "Fixture must straddle the loaded edge");
+            manager.join(owner.getUUID(), ID);
+        }).thenWaitUntil(() -> test.assertTrue(manager.state(ID) != SessionManager.State.JOINING, "Bed search"))
+                .thenExecute(() -> {
+                    boolean loaded = chunks.getChunkNow(east, z) != null;
+                    boolean spawned = level.getServer().getPlayerList().getPlayer(bot.getUUID()) != null;
+                    if (loaded || spawned) manager.stop();
+                    test.assertTrue(!loaded, "Bed search loaded the neighbouring chunk");
+                    test.assertTrue(!spawned && manager.state(ID) == SessionManager.State.OFFLINE,
+                            "Bed search admitted a body beside an unloaded chunk");
+                    // Simulate an arriving player's chunk subscription only after observing the refusal.
+                    chunks.addTicketWithRadius(TicketType.PLAYER_LOADING, neighbour, 0);
+                }).thenWaitUntil(() -> test.assertTrue(chunks.getChunkNow(east, z) != null, "Player chunk loading"))
+                .thenExecute(() -> {
+                    chunks.getChunkNow(east, z).setBlockState(head.east().below(),
+                            Blocks.STONE.defaultBlockState(), Block.UPDATE_KNOWN_SHAPE);
+                    manager.join(owner.getUUID(), ID);
+                }).thenWaitUntil(() -> test.assertValueEqual(manager.state(ID), SessionManager.State.ONLINE, "Bed retry"))
+                .thenExecute(() -> {
+                    chunks.removeTicketWithRadius(TicketType.PLAYER_LOADING, neighbour, 0);
+                    test.assertValueEqual(manager.body(ID).orElseThrow().blockPosition(), head.east(), "Bedside");
+                    manager.stop();
                     owner.connection.onDisconnect(new DisconnectionDetails(Component.literal("Done")));
                 }).thenSucceed();
     }
