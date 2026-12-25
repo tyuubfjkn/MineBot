@@ -1,16 +1,70 @@
 package dev.minebot;
 
+import dev.minebot.bot.SessionManager;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.level.storage.LevelResource;
+import org.slf4j.LoggerFactory;
 
 public final class MineBot implements ModInitializer {
     private static volatile boolean ready;
+    private static final Map<MinecraftServer, SessionManager> ACTIVE = new ConcurrentHashMap<>();
+    private static final Map<MinecraftServer, CompletableFuture<SessionManager.Prepared>> LOADING = new ConcurrentHashMap<>();
 
     @Override
     public void onInitialize() {
-        ServerTickEvents.START_SERVER_TICK.register(server -> onServerTick());
+        ServerLifecycleEvents.SERVER_STARTED.register(server -> {
+            Path config = FabricLoader.getInstance().getConfigDir().resolve("minebot/bots.json");
+            Path world = server.getWorldPath(LevelResource.ROOT);
+            LOADING.put(server, CompletableFuture.supplyAsync(() -> {
+                try {
+                    return Files.notExists(config) ? null : SessionManager.prepare(config, world);
+                } catch (IOException ex) {
+                    throw new UncheckedIOException(ex);
+                }
+            }).exceptionally(error -> {
+                LoggerFactory.getLogger(MineBot.class).error("MineBot disabled. Check bots.json and world profiles.");
+                return null;
+            }));
+        });
+        ServerTickEvents.START_SERVER_TICK.register(server -> {
+            onServerTick();
+            var loading = LOADING.get(server);
+            if (loading != null && loading.isDone()) {
+                LOADING.remove(server);
+                var prepared = loading.getNow(null);
+                if (prepared != null) ACTIVE.put(server, prepared.bind(server, Thread::startVirtualThread));
+            }
+            sessions(server).ifPresent(SessionManager::tick);
+        });
+        ServerPlayerEvents.LEAVE.register(player ->
+                sessions(player.level().getServer()).ifPresent(manager -> manager.onLeave(player)));
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            var loading = LOADING.remove(server);
+            if (loading != null) loading.thenAcceptAsync(data -> {
+                if (data != null) data.close();
+            });
+            var manager = ACTIVE.remove(server);
+            if (manager != null) manager.stop();
+        });
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> ready = false);
+    }
+
+    public static Optional<SessionManager> sessions(MinecraftServer server) {
+        if (!server.isSameThread()) throw new IllegalStateException("Server thread required");
+        return Optional.ofNullable(ACTIVE.get(server));
     }
 
     public static boolean ready() {

@@ -1,0 +1,194 @@
+package dev.minebot.bot;
+
+import dev.minebot.bot.BotRegistry.Binding;
+import dev.minebot.carpet.CarpetBody;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.storage.LevelResource;
+import org.slf4j.LoggerFactory;
+
+/** One world, one server thread. A Session object is the unrepeatable token for one join. */
+public final class SessionManager {
+    public enum State { OFFLINE, JOINING, ONLINE, LEAVING }
+
+    public static final class Prepared implements AutoCloseable {
+        private final Path world;
+        private final ProfileStore profiles;
+        private final BodyIdentity identity;
+        private final BotRegistry registry;
+        private boolean bound;
+
+        private Prepared(Path config, Path world) throws IOException {
+            this.world = world;
+            identity = new BodyIdentity(world);
+            profiles = ProfileStore.open(world);
+            try {
+                registry = BotRegistry.load(config, world.getFileName().toString(), profiles, identity);
+            } catch (IOException | RuntimeException ex) {
+                close();
+                throw ex;
+            }
+        }
+
+        public SessionManager bind(MinecraftServer server, Executor io) {
+            if (!server.isSameThread()) throw new IllegalStateException("Server thread required");
+            if (bound || !world.equals(server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize()))
+                throw new IllegalArgumentException("Wrong or already bound world");
+            bound = true;
+            identity.attach(server);
+            return new SessionManager(server, this, io);
+        }
+
+        @Override public void close() { profiles.close(); }
+    }
+
+    /** IO worker only. Bind on the server thread when ready, or close off-thread if the server stopped first. */
+    public static Prepared prepare(Path config, Path world) throws IOException {
+        return new Prepared(config, world.toAbsolutePath().normalize());
+    }
+
+    private static final class Session {
+        final Binding binding;
+        final ServerPlayer owner;
+        State state = State.JOINING;
+        CarpetBody attempt;
+        ServerPlayer player;
+
+        Session(Binding binding, ServerPlayer owner) {
+            this.binding = binding;
+            this.owner = owner;
+        }
+    }
+
+    private final MinecraftServer server;
+    private final Prepared data;
+    private final Executor io;
+    private final Map<BotId, Session> sessions = new HashMap<>();
+    private boolean stopped;
+
+    private SessionManager(MinecraftServer server, Prepared data, Executor io) {
+        this.server = server;
+        this.data = data;
+        this.io = io;
+    }
+
+    private void requireThread() {
+        if (!server.isSameThread()) throw new IllegalStateException("Server thread required");
+    }
+
+    public BotRegistry registry() { requireThread(); return data.registry; }
+
+    public State state(BotId id) {
+        requireThread();
+        var session = sessions.get(id);
+        return session == null ? State.OFFLINE : session.state;
+    }
+
+    public Optional<ServerPlayer> body(BotId id) {
+        requireThread();
+        var session = sessions.get(id);
+        return session != null && session.state == State.ONLINE && session.attempt.owns(session.player)
+                && authorized(session) ? Optional.of(session.player) : Optional.empty();
+    }
+
+    private boolean ownerPresent(Session session) {
+        return !stopped && server.getPlayerList().getPlayer(session.binding.owner()) == session.owner
+                && !session.owner.hasDisconnected() && !session.owner.isRemoved();
+    }
+
+    private boolean authorized(Session session) {
+        var b = session.binding;
+        if (sessions.get(b.id()) != session || !ownerPresent(session)) return false;
+        try {
+            return data.registry.binding(b.owner(), b.id()).equals(b);
+        } catch (IllegalArgumentException unavailable) {
+            return false;
+        }
+    }
+
+    public void join(UUID owner, BotId id) {
+        requireThread();
+        var binding = data.registry.binding(owner, id);
+        var player = server.getPlayerList().getPlayer(owner);
+        var session = new Session(binding, player);
+        if (player == null || CarpetBody.fake(player) || !ownerPresent(session))
+            throw new IllegalArgumentException("Owner unavailable");
+        if (sessions.putIfAbsent(id, session) != null) return;
+        Path world = data.world;
+        var admission = CompletableFuture.supplyAsync(() -> BodyIdentity.unused(world, binding), io);
+        session.attempt = new CarpetBody(server, binding, admission,
+                () -> session.state == State.JOINING && authorized(session));
+        session.attempt.spawn(id).whenCompleteAsync((body, error) -> {
+            if (error == null && session.state == State.JOINING && session.attempt.owns(body) && authorized(session)) {
+                session.player = body;
+                session.state = State.ONLINE;
+                return;
+            }
+            boolean notify = session.state == State.JOINING && ownerPresent(session);
+            session.state = State.LEAVING;
+            session.attempt.disconnect();
+            sessions.remove(id, session);
+            if (notify) session.owner.sendSystemMessage(Component.literal(
+                    "Companion could not join. Check the camp, identity and saved data."));
+        }, server);
+    }
+
+    /** Use this overload for player requests. */
+    public void leave(UUID owner, BotId id) {
+        registry().binding(owner, id);
+        leave(id);
+    }
+
+    /** Trusted lifecycle cleanup must still work if authorization has already been revoked. */
+    public void leave(BotId id) {
+        requireThread();
+        Session session = sessions.get(id);
+        if (session == null || session.state == State.LEAVING) return;
+        session.state = State.LEAVING;
+        // An outstanding admission owns its own cleanup, including reentrant cancellation during placement.
+        if (session.player == null) return;
+        session.attempt.disconnect();
+        sessions.remove(id, session);
+    }
+
+    public void onLeave(ServerPlayer player) {
+        requireThread();
+        if (!CarpetBody.fake(player)) data.identity.remember(player.nameAndId());
+        for (Session session : List.copyOf(sessions.values())) {
+            if (session.owner == player) leave(session.binding.id());
+            if (session.player == player) session.state = State.LEAVING;
+        }
+    }
+
+    public void tick() {
+        requireThread();
+        for (Session session : List.copyOf(sessions.values())) {
+            BotId id = session.binding.id();
+            if (session.state == State.LEAVING && session.player != null && !session.attempt.present())
+                sessions.remove(id, session);
+            else if (!ownerPresent(session) || session.state == State.ONLINE && !session.attempt.owns(session.player))
+                leave(id);
+        }
+    }
+
+    public void stop() {
+        requireThread();
+        if (stopped) return;
+        stopped = true;
+        for (BotId id : List.copyOf(sessions.keySet())) leave(id);
+        sessions.clear();
+        Thread.ofPlatform().daemon(false).name("minebot-profile-close").start(() -> {
+            try {
+                data.close();
+            } catch (RuntimeException failure) {
+                LoggerFactory.getLogger(SessionManager.class).error("Could not close MineBot profiles");
+            }
+        });
+    }
+}

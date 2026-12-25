@@ -1,0 +1,207 @@
+package dev.minebot;
+
+import carpet.commands.PlayerCommand;
+import carpet.patches.EntityPlayerMPFake;
+import carpet.patches.FakeClientConnection;
+import com.mojang.authlib.GameProfile;
+import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import dev.minebot.bot.BotId;
+import dev.minebot.bot.SessionManager;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import net.fabricmc.fabric.api.gametest.v1.GameTest;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
+import net.minecraft.core.BlockPos;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.network.DisconnectionDetails;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ClientInformation;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.CommonListenerCookie;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.storage.LevelResource;
+
+public final class SessionTest {
+    private static final UUID OWNER = UUID.fromString("00000000-0000-4000-8000-000000000001");
+    private static final UUID GUEST = UUID.fromString("00000000-0000-4000-8000-000000000002");
+    private static final BotId FIRST = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000011"));
+    private static final BotId LATE = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000012"));
+    private static final UUID FIRST_BODY = UUID.fromString("00000000-0000-8000-8000-000000000011");
+    private static final UUID LATE_BODY = UUID.fromString("00000000-0000-8000-8000-000000000012");
+
+    @GameTest
+    public void keepUnrelatedCarpetControls(GameTestHelper test) {
+        var server = test.getLevel().getServer();
+        var profile = new GameProfile(UUID.randomUUID(), "MB-Other");
+        var unrelated = EntityPlayerMPFake.respawnFake(server, test.getLevel(), profile, ClientInformation.createDefault());
+        var pos = test.absolutePos(new BlockPos(1, 1, 1));
+        unrelated.snapTo(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5, 0, 0);
+        server.getPlayerList().placeNewPlayer(new FakeClientConnection(PacketFlow.SERVERBOUND), unrelated,
+                CommonListenerCookie.createInitial(profile, false));
+        var dispatcher = new CommandDispatcher<CommandSourceStack>();
+        PlayerCommand.register(dispatcher, Commands.createValidationContext());
+        try {
+            test.assertValueEqual(dispatcher.execute("player MB-Other stop", server.createCommandSourceStack()),
+                    1, "Unrelated Carpet fake must remain controllable");
+        } catch (CommandSyntaxException ex) {
+            throw new AssertionError(ex);
+        } finally {
+            disconnect(unrelated);
+        }
+        test.succeed();
+    }
+
+    @GameTest(maxTicks = 400)
+    public void singleJoinOrCancel(GameTestHelper test) {
+        var server = test.getLevel().getServer();
+        // The in-process test server does not read dedicated server.properties.
+        server.setUsesAuthentication(true);
+        server.setUsingWhitelist(true);
+        server.setEnforceWhitelist(true);
+        BlockPos camp = test.absolutePos(new BlockPos(2, 1, 2));
+        test.setBlock(2, 0, 2, Blocks.STONE);
+        test.setBlock(1, 0, 2, Blocks.STONE);
+        test.setBlock(3, 0, 2, Blocks.STONE);
+        var owner = connect(server, OWNER, "TestOwner", camp.west());
+        var guest = connect(server, GUEST, "Visitor", camp.east());
+        var world = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
+        var loaded = CompletableFuture.supplyAsync(() -> prepare(world, camp));
+        var checks = new ArrayDeque<Runnable>();
+        test.startSequence().thenWaitUntil(() -> test.assertTrue(loaded.isDone(), "Loading bindings"))
+                .thenExecute(() -> {
+                    var manager = loaded.join().bind(server, checks::add);
+                    denied(test, () -> loaded.join().bind(server, checks::add));
+                    denied(test, () -> manager.join(GUEST, FIRST));
+                    denied(test, () -> manager.registry().save(OWNER, FIRST, "VISITOR", null));
+                    denied(test, () -> manager.registry().resolve(OWNER, "MB-Existing"));
+                    denied(test, () -> manager.registry().resolve(OWNER, "MB-RealId"));
+                    denied(test, () -> manager.registry().resolve(OWNER, "RealName"));
+                    manager.join(OWNER, FIRST);
+                    manager.join(OWNER, FIRST);
+                    test.assertValueEqual(manager.state(FIRST), SessionManager.State.JOINING, "Joining");
+                    Thread.startVirtualThread(checks.remove());
+                    test.startSequence().thenWaitUntil(() ->
+                            test.assertValueEqual(manager.state(FIRST), SessionManager.State.ONLINE, "Joined"))
+                            .thenExecute(() -> {
+                                var body = manager.body(FIRST).orElseThrow();
+                                test.assertTrue(body instanceof EntityPlayerMPFake && body.getUUID().equals(FIRST_BODY)
+                                        && body.blockPosition().equals(camp) && body.gameMode() == GameType.SURVIVAL
+                                        && !server.getPlayerList().isOp(body.nameAndId()), "Unsafe Carpet body");
+                                test.assertValueEqual(count(server, FIRST_BODY), 1L, "Active bodies");
+                                denied(test, () -> manager.leave(GUEST, FIRST));
+                                assertCarpetDenied(test, guest);
+                                manager.join(OWNER, LATE);
+                                disconnect(owner);
+                                manager.onLeave(owner);
+                                denied(test, () -> manager.registry().save(OWNER, FIRST, "testowner", null));
+                                manager.tick();
+                                test.assertValueEqual(manager.state(LATE), SessionManager.State.LEAVING, "Cancelling");
+                                Thread.startVirtualThread(checks.remove());
+                            }).thenWaitUntil(() -> {
+                                manager.tick();
+                                test.assertValueEqual(manager.state(LATE), SessionManager.State.OFFLINE, "Cancelled");
+                                test.assertValueEqual(manager.state(FIRST), SessionManager.State.OFFLINE, "Left");
+                            }).thenExecute(() -> {
+                                test.assertValueEqual(count(server, FIRST_BODY), 0L, "Orphans");
+                                test.assertValueEqual(count(server, LATE_BODY), 0L, "Late bodies");
+                                test.assertTrue(server.services().nameToIdCache().get(LATE_BODY).isEmpty(),
+                                        "A cancelled join briefly placed a player");
+                                test.assertTrue(server.getPlayerList().getPlayer(GUEST) == guest, "Wrong removal");
+                                assertOfflineDenied(test, server);
+                                disconnect(guest);
+                                manager.stop();
+                            }).thenSucceed();
+                });
+    }
+
+    private static SessionManager.Prepared prepare(Path world, BlockPos camp) {
+        try {
+            var existing = UUID.fromString("00000000-0000-8000-8000-000000000013");
+            Files.createFile(world.resolve(LevelResource.PLAYER_DATA_DIR.id()).resolve(existing + ".dat"));
+            var config = Files.writeString(world.resolve("session-test.json"), """
+                    {"bots":[%s,%s,%s,%s,%s]}
+                    """.formatted(row(world, FIRST, FIRST_BODY, "MB-First", camp),
+                            row(world, LATE, LATE_BODY, "MB-Late", camp),
+                            row(world, new BotId(UUID.fromString("00000000-0000-4000-8000-000000000013")),
+                                    existing, "MB-Existing", camp),
+                            row(world, new BotId(UUID.randomUUID()), UUID.randomUUID(), "MB-RealId", camp),
+                            row(world, new BotId(UUID.fromString("00000000-0000-4000-8000-000000000014")),
+                                    UUID.fromString("00000000-0000-8000-8000-000000000014"), "RealName", camp)));
+            return SessionManager.prepare(config, world);
+        } catch (IOException ex) {
+            throw new AssertionError(ex);
+        }
+    }
+
+    private static String row(Path world, BotId id, UUID body, String name, BlockPos camp) {
+        return """
+                {"world":"%s","id":"%s","owner":"%s","body":"%s","name":"%s",
+                 "camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}}
+                """.formatted(world.getFileName(), id.value(), OWNER, body, name, camp.getX(), camp.getY(), camp.getZ());
+    }
+
+    private static ServerPlayer connect(MinecraftServer server, UUID id, String name, BlockPos pos) {
+        var profile = new GameProfile(id, name);
+        var player = new ServerPlayer(server, server.overworld(), profile, ClientInformation.createDefault());
+        player.snapTo(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5, 0, 0);
+        server.getPlayerList().placeNewPlayer(new FakeClientConnection(PacketFlow.SERVERBOUND), player,
+                CommonListenerCookie.createInitial(profile, false));
+        player.setGameMode(GameType.SURVIVAL);
+        return player;
+    }
+
+    private static void assertCarpetDenied(GameTestHelper test, ServerPlayer guest) {
+        var dispatcher = new CommandDispatcher<CommandSourceStack>();
+        PlayerCommand.register(dispatcher, Commands.createValidationContext());
+        try {
+            var source = guest.createCommandSourceStack();
+            if (dispatcher.getRoot().getChild("player").canUse(source)) {
+                test.assertValueEqual(dispatcher.execute("player MB-First kill", source), 0, "Carpet guest");
+            }
+            // Verify the per-body guard even when Carpet would normally grant access.
+            var console = guest.level().getServer().createCommandSourceStack();
+            test.assertValueEqual(dispatcher.execute("player MB-First kill", console), 0, "Carpet kill");
+            test.assertValueEqual(dispatcher.execute("player mb-first move forward", console), 0, "Carpet movement");
+        } catch (CommandSyntaxException ex) {
+            throw new AssertionError(ex);
+        }
+    }
+
+    private static void assertOfflineDenied(GameTestHelper test, MinecraftServer server) {
+        var dispatcher = new CommandDispatcher<CommandSourceStack>();
+        PlayerCommand.register(dispatcher, Commands.createValidationContext());
+        try {
+            var console = server.createCommandSourceStack();
+            test.assertValueEqual(dispatcher.execute("player MB-FIRST spawn", console), 0, "Offline name");
+            test.assertValueEqual(dispatcher.execute("player " + FIRST_BODY + " spawn", console), 0, "Offline UUID");
+        } catch (CommandSyntaxException ex) {
+            throw new AssertionError(ex);
+        }
+    }
+
+    private static void denied(GameTestHelper test, Runnable request) {
+        try {
+            request.run();
+        } catch (IllegalArgumentException denied) {
+            return;
+        }
+        test.fail(Component.literal("Unexpected authorization"));
+    }
+
+    private static long count(MinecraftServer server, UUID id) {
+        return server.getPlayerList().getPlayers().stream().filter(p -> p.getUUID().equals(id)).count();
+    }
+
+    private static void disconnect(ServerPlayer player) {
+        player.connection.onDisconnect(new DisconnectionDetails(Component.literal("Test logout")));
+    }
+}

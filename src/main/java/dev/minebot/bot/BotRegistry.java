@@ -154,6 +154,11 @@ public final class BotRegistry {
         return b;
     }
 
+    /** Keep registered names reserved even if a damaged profile prevents command routing. */
+    public boolean reserves(String name) {
+        return reservedNames.containsKey(key(name));
+    }
+
     public synchronized void save(UUID owner, BotId id, String alias, String skin) {
         Binding b = binding(owner, id);
         String current = alias == null ? b.name() : alias(alias);
