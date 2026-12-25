@@ -1,16 +1,22 @@
 package dev.minebot.world;
 
+import dev.minebot.MineBot;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
+import dev.minebot.task.Ticket;
 import dev.minebot.world.Observation.Cell;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoorBlock;
@@ -24,6 +30,7 @@ public final class WorldWatch {
     private static final List<BlockPos> OFFSETS = offsets();
     private final SessionManager sessions;
     private final Map<BotId, History> histories = new HashMap<>();
+    private final Set<TargetLock> targets = new HashSet<>();
 
     private static List<BlockPos> offsets() {
         var offsets = new ArrayList<BlockPos>();
@@ -98,6 +105,32 @@ public final class WorldWatch {
     }
 
     public WorldWatch(SessionManager sessions) { this.sessions = sessions; }
+
+    /** Sample the owner's ray once, on issuance. Ordinary navigation never scans for ore. */
+    public Optional<TargetLock> lockIron(ServerPlayer owner, Ticket pending, int limit) {
+        if (owner == null || pending == null || limit < 1 || limit > 8
+                || sessions.owner(pending.bot()).orElse(null) != owner
+                || MineBot.sessions(owner.level().getServer()).orElse(null) != sessions) return Optional.empty();
+        var task = sessions.task(pending.bot()).orElseThrow();
+        var lock = new TargetLock(sessions, pending, owner.level());
+        if (!task.trackTarget(pending, lock::close)) return Optional.empty();
+        lock.capture(owner, limit);
+        if (lock.positions().isEmpty()) return Optional.empty();
+        targets.add(lock);
+        return Optional.of(lock);
+    }
+
+    public void changed(ServerLevel level, BlockPos pos) {
+        if (targets.isEmpty()) return;
+        for (var lock : targets) lock.changed(level, pos);
+    }
+
+    /** A null chunk denotes the whole level. Do not revive entries on reload. */
+    public void unload(ServerLevel level, ChunkPos chunk) {
+        for (var lock : List.copyOf(targets)) lock.unload(level, chunk);
+    }
+
+    void release(TargetLock lock) { targets.remove(lock); }
 
     public Observation capture(ServerPlayer owner, BotId id) {
         return capture(owner, id, null);

@@ -16,6 +16,8 @@ import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.entity.event.v1.ServerEntityLevelChangeEvents;
 import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerChunkEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLevelEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.networking.v1.EntityTrackingEvents;
@@ -58,6 +60,10 @@ public final class MineBot implements ModInitializer {
             sessions(server).ifPresent(SessionManager::tick);
         });
         ServerTickEvents.END_SERVER_TICK.register(server -> sessions(server).ifPresent(SessionManager::updateDisplays));
+        ServerChunkEvents.CHUNK_UNLOAD.register((level, chunk) -> sessions(level.getServer())
+                .ifPresent(manager -> manager.watch().unload(level, chunk.getPos())));
+        ServerLevelEvents.UNLOAD.register((server, level) -> sessions(server)
+                .ifPresent(manager -> manager.watch().unload(level, null)));
         EntityTrackingEvents.STOP_TRACKING.register((entity, viewer) -> {
             if (entity instanceof ServerPlayer body)
                 sessions(viewer.level().getServer()).ifPresent(manager -> manager.onStopTracking(body, viewer));

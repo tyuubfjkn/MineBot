@@ -14,6 +14,24 @@ class TaskSlotTest {
     private final List<Step> bridge = List.of(new Step("bridge", "pointed", 3));
     private final TaskSlot slot = new TaskSlot(id, () -> {});
 
+    @Test void retiringRequestsReleasesEachTargetExactlyOnce() {
+        var closed = new ArrayList<Ticket>();
+        var first = slot.begin(UUID.randomUUID());
+        assertTrue(slot.trackTarget(first, () -> closed.add(first)));
+        var second = slot.begin(first.requestId());
+        assertEquals(List.of(first), closed);
+        assertTrue(slot.trackTarget(second, () -> closed.add(second)));
+        assertTrue(slot.accept(second, List.of(new Step("mine_iron", "pointed", 1))));
+        assertEquals(List.of(first), closed);
+        assertTrue(slot.finish(second, Outcome.State.DONE, "complete"));
+        assertEquals(List.of(first, second), closed);
+        var last = slot.begin(first.requestId());
+        assertTrue(slot.trackTarget(last, () -> closed.add(last)));
+        slot.stop();
+        slot.close();
+        assertEquals(List.of(first, second, last), closed);
+    }
+
     @Test void onlyExactExecutingTicketMayDriveInput() throws InterruptedException {
         var first = slot.begin(UUID.randomUUID());
         assertFalse(slot.isCurrent(first));

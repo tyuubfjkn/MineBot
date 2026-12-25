@@ -12,6 +12,8 @@ import dev.minebot.task.Step;
 import dev.minebot.task.TaskSlot;
 import dev.minebot.task.Ticket;
 import dev.minebot.world.ActionGuard;
+import dev.minebot.world.WorkPolicy;
+import dev.minebot.world.WorkZone;
 import dev.minebot.world.WorldWatch;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -36,6 +38,7 @@ public final class SessionManager {
         private final ProfileStore profiles;
         private final BodyIdentity identity;
         private final BotRegistry registry;
+        private final WorkPolicy policy;
         private boolean bound;
 
         private Prepared(Path config, Path world) throws IOException {
@@ -43,7 +46,9 @@ public final class SessionManager {
             identity = new BodyIdentity(world);
             profiles = ProfileStore.open(world);
             try {
-                registry = BotRegistry.load(config, world.getFileName().toString(), profiles, identity);
+                var key = world.getFileName().toString();
+                registry = BotRegistry.load(config, key, profiles, identity);
+                policy = WorkPolicy.load(config.resolveSibling("policy.json"), key);
             } catch (IOException | RuntimeException ex) {
                 close();
                 throw ex;
@@ -98,6 +103,7 @@ public final class SessionManager {
     private final Map<BotId, Session> sessions = new HashMap<>();
     private final Map<BotId, CompletableFuture<Void>> pending = new HashMap<>();
     private final WorldWatch watch = new WorldWatch(this);
+    private final WorkZone workZone;
     private final ActionGuard guard = new ActionGuard(this);
     private final OverheadStatus overhead = new OverheadStatus(this);
     private boolean stopped;
@@ -105,6 +111,7 @@ public final class SessionManager {
     private SessionManager(MinecraftServer server, Prepared data, Executor io) {
         this.server = server;
         this.data = data;
+        this.workZone = new WorkZone(this, data.policy);
         this.io = io;
     }
 
@@ -114,6 +121,7 @@ public final class SessionManager {
 
     public BotRegistry registry() { requireThread(); return data.registry; }
     public WorldWatch watch() { requireThread(); return watch; }
+    public WorkZone workZone() { requireThread(); return workZone; }
     public ActionGuard guard() { requireThread(); return guard; }
 
     public State state(BotId id) {

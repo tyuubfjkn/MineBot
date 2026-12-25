@@ -23,6 +23,9 @@ public final class TaskSlot {
     private long revision;
     private Ticket pending;
     private Ticket executing;
+    private record Target(Ticket origin, Runnable cleanup) {}
+    private Target pendingTarget;
+    private Target executingTarget;
     private SupplyPause pause;
     private List<Step> plan = List.of();
     private Outcome outcome = new Outcome(State.IDLE, "idle", 0);
@@ -43,11 +46,32 @@ public final class TaskSlot {
         requireThread();
         if (closed) throw new IllegalStateException("Session ended");
         Objects.requireNonNull(requestId);
+        discardPending();
         var ticket = new Ticket(bot, session, ++revision, requestId);
         pending = ticket;
         if (executing != null && !(outcome.state() == State.RUNNING && plan.size() == 1
                 && "follow".equals(plan.getFirst().action()))) retirePlan(State.CANCELLED, "interrupted");
         return ticket;
+    }
+
+    /** At most one issuance sample per request. Its lifetime spans supply pauses and ticket rotation. */
+    public boolean trackTarget(Ticket ticket, Runnable cleanup) {
+        requireThread();
+        if (pending == null || !pending.equals(ticket) || pendingTarget != null) return false;
+        pendingTarget = new Target(ticket, Objects.requireNonNull(cleanup));
+        return true;
+    }
+
+    public boolean executingTarget(Ticket origin) {
+        requireThread();
+        return executingTarget != null && executingTarget.origin.equals(origin);
+    }
+
+    private void discardPending() {
+        pending = null;
+        var old = pendingTarget;
+        pendingTarget = null;
+        if (old != null) old.cleanup.run();
     }
 
     /** Caller validates skills and targets before handing over a plan. Consume the ticket only once. */
@@ -56,7 +80,7 @@ public final class TaskSlot {
         if (pending == null || !pending.equals(ticket) || steps == null || steps.isEmpty() || steps.size() > 3)
             return false;
         if (!steps.stream().allMatch(LawPolicy::order)) {
-            pending = null;
+            discardPending();
             return false;
         }
         var accepted = List.copyOf(steps);
@@ -67,6 +91,8 @@ public final class TaskSlot {
         }
         pending = null;
         executing = ticket;
+        executingTarget = pendingTarget;
+        pendingTarget = null;
         explicitHold = false;
         plan = accepted;
         outcome = new Outcome(State.RUNNING, plan.getFirst().action(), 0);
@@ -171,7 +197,7 @@ public final class TaskSlot {
         if (closed) return;
         closed = endSession;
         ++revision;
-        pending = null;
+        discardPending();
         retirePlan(state, reason);
     }
 
@@ -180,6 +206,9 @@ public final class TaskSlot {
         executing = null;
         plan = List.of();
         outcome = new Outcome(state, reason, 0);
+        var old = executingTarget;
+        executingTarget = null;
+        if (old != null) old.cleanup.run();
         release.run();
     }
 

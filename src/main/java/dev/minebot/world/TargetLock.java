@@ -1,0 +1,106 @@
+package dev.minebot.world;
+
+import dev.minebot.bot.SessionManager;
+import dev.minebot.task.Ticket;
+import java.util.ArrayDeque;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+
+/** Server thread only. Only positions() may be copied into a worker request. */
+public final class TargetLock implements AutoCloseable {
+    private final SessionManager sessions;
+    private final Ticket issued;
+    private final ServerLevel level;
+    private final Map<BlockPos, Long> generations = new LinkedHashMap<>();
+    private List<BlockPos> positions = List.of();
+
+    TargetLock(SessionManager sessions, Ticket issued, ServerLevel level) {
+        this.sessions = sessions;
+        this.issued = issued;
+        this.level = level;
+    }
+
+    void capture(ServerPlayer owner, int limit) {
+        var eye = owner.getEyePosition();
+        double reach = Math.min(5, owner.blockInteractionRange());
+        var pointed = trace(owner, eye, eye.add(owner.getLookAngle().scale(reach)));
+        if (pointed == null) return;
+        var queue = new ArrayDeque<BlockPos>();
+        var seen = new HashSet<BlockPos>();
+        queue.add(pointed);
+        while (!queue.isEmpty() && generations.size() < limit) {
+            var pos = queue.removeFirst();
+            if (!seen.add(pos)) continue;
+            if (!pos.equals(pointed)) {
+                var center = Vec3.atCenterOf(pos);
+                if (eye.distanceToSqr(center) > reach * reach || !pos.equals(trace(owner, eye, center))) continue;
+            }
+            if (!sessions.workZone().permits(issued.bot(), pos)) continue;
+            var state = level.getBlockState(pos);
+            if (!state.is(Blocks.IRON_ORE) && !state.is(Blocks.DEEPSLATE_IRON_ORE)) continue;
+            generations.put(pos, 0L);
+            for (var face : Direction.values()) queue.add(pos.relative(face));
+        }
+        positions = List.copyOf(generations.keySet());
+    }
+
+    private BlockPos trace(ServerPlayer owner, Vec3 eye, Vec3 end) {
+        if (!WorldWatch.loaded(level, new AABB(eye, end))) return null;
+        var hit = level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.ANY, owner));
+        if (hit.getType() != HitResult.Type.BLOCK) return null;
+        var point = hit.getLocation();
+        for (var entity : level.getEntities(owner, new AABB(eye, point).inflate(1),
+                e -> e.isAlive() && !e.isSpectator() && (e instanceof ServerPlayer || e.isPickable()))) {
+            var box = entity.getBoundingBox().inflate(entity.getPickRadius());
+            if (box.contains(eye) || box.contains(point) || box.clip(eye, point).isPresent()) return null;
+        }
+        return hit.getBlockPos().immutable();
+    }
+
+    /** Pointed first. This list never expands and does not authorize an effect. */
+    public List<BlockPos> positions() { return positions; }
+
+    /** Originality and live permission for planning and resupply, including while paused. */
+    public boolean valid(BlockPos pos) {
+        var task = sessions.task(issued.bot()).orElse(null);
+        if (task == null || generations.getOrDefault(pos, -1L) != 0L) return false;
+        if (!issued.equals(task.pending().orElse(null))
+                && !(task.executingTarget(issued) && task.plan().getFirst().action().equals("mine_iron")))
+            return false;
+        return sessions.body(issued.bot()).orElseThrow().level() == level && sessions.workZone().permits(issued.bot(), pos);
+    }
+
+    /** At an effect, also require the exact running ticket, ActionGuard.allowEffect and tool checks. */
+    public boolean valid(Ticket ticket, BlockPos pos) {
+        if (ticket == null || !valid(pos)) return false;
+        var task = sessions.task(issued.bot()).orElseThrow();
+        return task.executingTarget(issued) && task.isCurrent(ticket);
+    }
+
+    void changed(ServerLevel source, BlockPos pos) {
+        if (level == source) generations.computeIfPresent(pos, (key, value) -> value + 1);
+    }
+
+    void unload(ServerLevel source, ChunkPos chunk) {
+        if (level != source) return;
+        if (chunk != null) generations.keySet().removeIf(chunk::contains);
+        if (chunk == null || generations.isEmpty()) close();
+    }
+
+    @Override public void close() {
+        sessions.watch().release(this);
+        generations.clear();
+    }
+}

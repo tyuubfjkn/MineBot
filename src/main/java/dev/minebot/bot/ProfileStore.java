@@ -77,15 +77,20 @@ public final class ProfileStore implements AutoCloseable {
     }
 
     static JsonArray readRows(Path file, String field) throws IOException {
+        if (readObject(file).get(field) instanceof JsonArray array) return array;
+        throw new IOException("Expected a " + field + " array");
+    }
+
+    /** Strict startup configuration. Duplicate members are ambiguous even inside a deny list. */
+    public static JsonObject readObject(Path file) throws IOException {
         try (var reader = new JsonReader(Files.newBufferedReader(file))) {
             reader.setStrictness(Strictness.STRICT);
             JsonElement document = readValue(reader, 0);
-            if (reader.peek() != JsonToken.END_DOCUMENT || !document.isJsonObject()
-                    || !(document.getAsJsonObject().get(field) instanceof JsonArray array))
-                throw new IOException("Expected an object containing a " + field + " array");
-            return array;
+            if (reader.peek() != JsonToken.END_DOCUMENT || !document.isJsonObject())
+                throw new IOException("Expected a JSON object");
+            return document.getAsJsonObject();
         } catch (JsonParseException | IllegalStateException | NumberFormatException ex) {
-            throw new IOException("Invalid " + field + " document", ex);
+            throw new IOException("Invalid JSON document", ex);
         }
     }
 
