@@ -43,12 +43,12 @@ public final class WorldWatch {
         final Map<BlockPos, Cell> terrain = new HashMap<>();
         Map<BlockPos, Cell> snapshot = Map.of();
 
-        void refresh(ServerPlayer bot) {
+        void refresh(ServerPlayer bot, BlockPos goal) {
             var level = bot.level();
             int tick = level.getServer().getTickCount();
             if (tick == lastTick) return;
             var feet = bot.blockPosition();
-            if (tick - lastTick > 40) {
+            if (tick - lastTick > 40 || goal != null && lastCenter != null && lastCenter.distSqr(feet) > 9) {
                 terrain.clear();
                 cursor = 0;
             } else if (!feet.equals(lastCenter)) terrain.keySet().removeIf(pos -> {
@@ -59,7 +59,23 @@ public final class WorldWatch {
             lastCenter = feet.immutable();
             for (var pos : BlockPos.betweenClosed(feet.offset(-1, 0, -1), feet.offset(1, 0, 1)))
                 sampleColumn(level, pos);
-            for (int i = 0; i < COLUMNS_PER_TICK; i++) {
+            // Spend part of the same budget looking ahead so a long walk doesn't outrun
+            // the rolling spiral and repeatedly detour toward unrelated sampled columns.
+            int columns = COLUMNS_PER_TICK;
+            if (goal != null) {
+                var p = feet;
+                for (int i = 1; i <= 10; i++) {
+                    int dx = goal.getX() - p.getX(), dz = goal.getZ() - p.getZ();
+                    if (dx == 0 && dz == 0) break;
+                    p = Math.abs(dx) >= Math.abs(dz) ? p.offset(Integer.signum(dx), 0, 0)
+                            : p.offset(0, 0, Integer.signum(dz));
+                    if (i > 1) {
+                        sampleColumn(level, p);
+                        columns--;
+                    }
+                }
+            }
+            for (int i = 0; i < columns; i++) {
                 sampleColumn(level, feet.offset(OFFSETS.get(cursor)));
                 cursor = (cursor + 1) % OFFSETS.size();
             }
@@ -84,11 +100,15 @@ public final class WorldWatch {
     public WorldWatch(SessionManager sessions) { this.sessions = sessions; }
 
     public Observation capture(ServerPlayer owner, BotId id) {
+        return capture(owner, id, null);
+    }
+
+    public Observation capture(ServerPlayer owner, BotId id, BlockPos goal) {
         if (sessions.owner(id).orElseThrow() != owner) throw new IllegalArgumentException("Wrong owner");
         var body = sessions.body(id).orElseThrow();
         if (!together(body, owner)) throw new IllegalStateException("Companion unavailable");
         var history = histories.computeIfAbsent(id, ignored -> new History());
-        history.refresh(body);
+        history.refresh(body, goal);
         return new Observation(body.position(), owner.position(), history.bodyHits, history.ownerHits, history.snapshot);
     }
 

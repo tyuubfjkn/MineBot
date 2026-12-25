@@ -1,0 +1,180 @@
+package dev.minebot.nav;
+
+import dev.minebot.bot.SessionManager;
+import dev.minebot.carpet.ActionDriver;
+import dev.minebot.task.Outcome;
+import dev.minebot.task.Outcome.State;
+import dev.minebot.task.Ticket;
+import dev.minebot.world.WorldWatch;
+import java.util.ArrayDeque;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.function.LongSupplier;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+
+/** One companion, server thread only. No movement state is persisted across plans or sessions. */
+public final class FollowTask {
+    private static final Outcome CANCELLED = new Outcome(State.CANCELLED, "stale movement", 0);
+    private static final Outcome ARRIVED = new Outcome(State.DONE, "arrived", 0);
+    private static final Outcome BLOCKED = new Outcome(State.BLOCKED, "No safe route on loaded ground", 0);
+    private final SessionManager sessions;
+    private final LongSupplier millis;
+    private final ArrayDeque<BlockPos> route = new ArrayDeque<>();
+    private final Map<BlockPos, Integer> obstacles = new HashMap<>();
+    private Ticket ticket;
+    private LocalPath.Search search;
+    private BlockPos destination;
+    private int lastProgress;
+    private long lastMillis;
+
+    public FollowTask(SessionManager sessions) {
+        this.sessions = sessions;
+        this.millis = () -> System.nanoTime() / 1_000_000;
+    }
+
+    public void clear() {
+        ticket = null;
+        route.clear();
+        obstacles.clear();
+        search = null;
+        destination = null;
+    }
+
+    public Outcome tick(Ticket t, ServerPlayer owner, boolean once) {
+        var slot = sessions.task(t.bot()).orElse(null);
+        if (slot == null || !slot.isCurrent(t) || sessions.owner(t.bot()).orElse(null) != owner) return CANCELLED;
+        var bot = sessions.body(t.bot()).orElseThrow();
+        var result = advance(t, owner, bot, owner.blockPosition(), true);
+        if (result == ARRIVED && !once) return slot.outcome();
+        if ((result == ARRIVED || result == BLOCKED) && slot.finish(t, result.state(), result.reason())) {
+            var name = sessions.registry().displayName(owner.getUUID(), t.bot());
+            owner.sendSystemMessage(Component.literal(name + " · " + result.reason() + "."));
+        }
+        return result;
+    }
+
+    /** Move to a fixed stance for a skill. Its caller retains responsibility for ending the step. */
+    public Outcome walkTo(Ticket t, ServerPlayer owner, BlockPos feet) {
+        var slot = sessions.task(t.bot()).orElse(null);
+        if (slot == null || !slot.isCurrent(t) || sessions.owner(t.bot()).orElse(null) != owner) return CANCELLED;
+        return advance(t, owner, sessions.body(t.bot()).orElseThrow(), feet.immutable(), false);
+    }
+
+    private void progress(ServerPlayer bot) {
+        lastProgress = bot.tickCount;
+        lastMillis = millis.getAsLong();
+    }
+
+    private Outcome advance(Ticket t, ServerPlayer owner, ServerPlayer bot, BlockPos goal, boolean following) {
+        var slot = sessions.task(t.bot()).orElseThrow();
+        var guard = sessions.guard();
+        if (!owner.isAlive() || !bot.isAlive() || owner.level() != bot.level()
+                || bot.level().dimension() != Level.OVERWORLD) {
+            guard.release(t);
+            clear();
+            return BLOCKED;
+        }
+        if (bot.onGround() && (following ? bot.distanceToSqr(owner) <= 12.25
+                && WorldWatch.loaded(bot.level(), new AABB(bot.getEyePosition(), owner.getEyePosition()))
+                && bot.hasLineOfSight(owner) : bot.position().distanceToSqr(Vec3.atBottomCenterOf(goal)) <= 0.025)) {
+            if (t.equals(ticket)) guard.release(t);
+            clear();
+            return ARRIVED;
+        }
+        if (!t.equals(ticket)) {
+            clear();
+            ticket = t;
+            progress(bot);
+        }
+        if (bot.tickCount - lastProgress >= 45 || millis.getAsLong() - lastMillis >= 3000) {
+            guard.release(t);
+            clear();
+            return BLOCKED;
+        }
+        if (!route.isEmpty() && bot.onGround() && reached(bot)) {
+            route.removeFirst();
+            progress(bot);
+        }
+        if (bot.onGround() && destination != null && !destination.equals(goal)
+                && (!following || destination.distSqr(goal) >= 4 && routeHeadsAway(bot, goal))) {
+            route.clear();
+            search = null;
+        }
+        if (route.isEmpty()) {
+            if (!bot.onGround()) return slot.outcome();
+            if (search == null) {
+                destination = goal;
+                obstacles.values().removeIf(until -> until <= bot.tickCount);
+                var view = sessions.watch().capture(owner, t.bot(), goal);
+                var approach = following ? goal.relative(owner.getDirection().getOpposite(), 3) : goal;
+                search = new LocalPath.Search(view, goal, obstacles.keySet(), approach);
+            }
+            var path = search.advance(64);
+            if (path == null) return slot.outcome();
+            search = null;
+            route.addAll(path);
+            if (route.isEmpty()) return slot.outcome();
+        }
+        var next = route.getFirst();
+        boolean align = alignDoor(bot, next);
+        if (align) next = bot.blockPosition();
+        var delta = Vec3.atBottomCenterOf(next).subtract(bot.position());
+        double distance = delta.horizontalDistance();
+        var velocity = bot.getDeltaMovement();
+        double coast = velocity.x * delta.x + velocity.z * delta.z;
+        if (distance < 0.005 || coast >= distance * distance) return slot.outcome();
+        if (!guard.allow(t, next, "move")) {
+            if (!slot.isCurrent(t)) return CANCELLED;
+            if (bot.onGround()) {
+                obstacles.put(next, bot.tickCount + 10);
+                route.clear();
+            }
+            return slot.outcome();
+        }
+        boolean jump = bot.onGround() && delta.y > 0.6;
+        float forward = !align && straight(bot) ? 1 : (float) Math.clamp((distance - 1.7 * coast / distance) * 3, 0, 1);
+        if (jump) forward = 0.65F;
+        ActionDriver.walk(bot, delta, forward, jump);
+        return slot.outcome();
+    }
+
+    // A 0.6-wide player centred beside a 3/16 door leaf has just 0.0125 blocks to spare.
+    // Correct cross-track drift before entering. The live sweep still checks the entire hitbox.
+    private static boolean alignDoor(ServerPlayer bot, BlockPos next) {
+        var feet = bot.blockPosition();
+        if (!bot.onGround() || next.equals(feet) || next.getY() != feet.getY()
+                || !WorldWatch.loaded(bot.level(), new AABB(next))) return false;
+        var state = bot.level().getBlockState(next);
+        if (!(state.getBlock() instanceof DoorBlock) || !state.getValue(DoorBlock.OPEN)) return false;
+        var centre = Vec3.atBottomCenterOf(feet).subtract(bot.position());
+        boolean alongX = next.getX() != feet.getX();
+        double offset = alongX ? centre.z : centre.x;
+        double drift = alongX ? bot.getDeltaMovement().z : bot.getDeltaMovement().x;
+        return Math.abs(offset) > 0.009 || Math.abs(offset - 2 * drift) > 0.009;
+    }
+
+    private boolean routeHeadsAway(ServerPlayer bot, BlockPos goal) {
+        return route.isEmpty() || route.getLast().distSqr(goal) >= bot.blockPosition().distSqr(goal);
+    }
+
+    private boolean reached(ServerPlayer bot) {
+        return bot.position().distanceToSqr(Vec3.atBottomCenterOf(route.getFirst())) <= (straight(bot) ? 0.10 : 0.025);
+    }
+
+    private boolean straight(ServerPlayer bot) {
+        if (route.size() < 2 || !bot.onGround()) return false;
+        var nodes = route.iterator();
+        var next = nodes.next();
+        var after = nodes.next();
+        var delta = Vec3.atBottomCenterOf(next).subtract(bot.position());
+        if (Math.abs(delta.y) > 1e-5 || after.getY() != next.getY()) return false;
+        double forward = delta.x * (after.getX() - next.getX()) + delta.z * (after.getZ() - next.getZ());
+        return forward > 0.98 * delta.horizontalDistance();
+    }
+}

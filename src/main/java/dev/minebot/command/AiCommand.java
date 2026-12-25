@@ -25,7 +25,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 
 public final class AiCommand {
-    enum SessionAction { JOIN, LEAVE, STATUS, STOP, WAIT, RESUME }
+    enum SessionAction { JOIN, LEAVE, STATUS, STOP, WAIT, RESUME, FOLLOW, RETURN, RETREAT }
 
     private AiCommand() {}
 
@@ -74,6 +74,7 @@ public final class AiCommand {
             case LEAVE -> manager.leave(owner, id);
             case STOP -> manager.stop(owner, id);
             case WAIT -> manager.waitHere(owner, id);
+            case FOLLOW, RETURN, RETREAT -> manager.navigate(owner, id, action.name().toLowerCase(Locale.ROOT));
             case RESUME, STATUS -> {
                 if (action == SessionAction.RESUME) manager.resume(owner, id);
                 var bot = manager.body(id).orElse(null);
@@ -109,7 +110,7 @@ public final class AiCommand {
         String[] words = message.split(" +");
         if (words[0].equalsIgnoreCase("attack")) throw new IllegalArgumentException(LawPolicy.NO_COMBAT);
         switch (words[0]) {
-            case "join", "leave", "status", "stop", "wait", "resume" -> {
+            case "join", "leave", "status", "stop", "wait", "resume", "follow", "return", "retreat" -> {
                 if (words.length != 1) throw usage(words[0]);
                 var action = SessionAction.valueOf(words[0].toUpperCase(Locale.ROOT));
                 return registry.displayName(owner, id) + " is " + session.apply(id, action) + ".";
@@ -134,7 +135,7 @@ public final class AiCommand {
                 if (!query && !(words.length == 3 && words[1].equals("set")))
                     throw new IllegalArgumentException("Use {skin list}, {skin status}, {skin reset} or {skin set Name}.");
             }
-            case "follow", "return", "retreat", "deliver", "confirm" -> {
+            case "deliver", "confirm" -> {
                 if (words.length != 1) throw usage(words[0]);
             }
             default -> throw new IllegalArgumentException("Natural language commands are unavailable.");

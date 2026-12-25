@@ -1,6 +1,6 @@
 {
   "required": true,
   "package": "dev.minebot.mixin",
-  "mixins": ["CachedProfiles", "CachedIdentity", "ListenerConnection", "PlayerCommandGuard", "PlayerSaveHook", "PlayerRemovalHook", "WorldSpawnHook", "DigCancellationHook", "DisplaySettings", "DisplayText"],
+  "mixins": ["CachedProfiles", "CachedIdentity", "ListenerConnection", "PlayerCommandGuard", "PlayerSaveHook", "PlayerRemovalHook", "WorldSpawnHook", "DigCancellationHook", "MovementHook", "DisplaySettings", "DisplayText"],
   "injectors": { "defaultRequire": 1 }
 }

@@ -4,9 +4,11 @@ import dev.minebot.bot.BotRegistry.Binding;
 import dev.minebot.carpet.ActionDriver;
 import dev.minebot.carpet.CarpetBody;
 import dev.minebot.display.OverheadStatus;
+import dev.minebot.nav.FollowTask;
 import dev.minebot.survival.Needs;
 import dev.minebot.survival.Vitals;
 import dev.minebot.task.SupplyPause;
+import dev.minebot.task.Step;
 import dev.minebot.task.TaskSlot;
 import dev.minebot.task.Ticket;
 import dev.minebot.world.ActionGuard;
@@ -65,7 +67,8 @@ public final class SessionManager {
         return new Prepared(config, world.toAbsolutePath().normalize());
     }
 
-    private static final class Session {
+    private final class Session {
+        final FollowTask movement = new FollowTask(SessionManager.this);
         final Binding binding;
         final ServerPlayer owner;
         final Needs needs = new Needs(() -> System.nanoTime() / 1_000_000);
@@ -83,6 +86,7 @@ public final class SessionManager {
         }
 
         void release() {
+            movement.clear();
             notice = Needs.Notice.NONE;
             if (player != null) ActionDriver.release(player);
         }
@@ -158,6 +162,26 @@ public final class SessionManager {
         registry().binding(owner, id);
         var session = sessions.get(id);
         if (session != null) session.task.waitHere();
+    }
+
+    public void navigate(UUID owner, BotId id, String verb) {
+        registry().binding(owner, id);
+        var slot = task(id).orElseThrow(() -> new IllegalArgumentException("Companion is offline."));
+        if (!Set.of("follow", "retreat", "return").contains(verb) || !guard.safeToResume(id))
+            throw new IllegalArgumentException("We cannot move safely together here.");
+        var ticket = slot.begin(UUID.randomUUID());
+        if (!slot.accept(ticket, List.of(new Step(verb, "owner", 0))))
+            throw new IllegalArgumentException("Movement cancelled.");
+    }
+
+    private void move(Session session) {
+        var slot = session.task;
+        var ticket = slot.active().orElse(null);
+        if (ticket == null || !slot.isCurrent(ticket)) return;
+        switch (slot.plan().getFirst().action()) {
+            case "follow", "retreat" -> session.movement.tick(ticket, session.owner, false);
+            case "return", "return_to_owner" -> session.movement.tick(ticket, session.owner, true);
+        }
     }
 
     /** Skills pin target and progress checks to their original authorization. Only delivery reads earned stock. */
@@ -326,6 +350,7 @@ public final class SessionManager {
                 leave(id);
             else if (session.state == State.ONLINE) {
                 guard.tick(id);
+                if (session.state == State.ONLINE) move(session);
                 if (session.state == State.ONLINE) checkNeeds(session);
             }
         }

@@ -104,7 +104,7 @@ class EnvelopeTest {
                         registry, owner, "MB-Scout {" + message + "}", (id, action) -> fail("Unexpected action")));
                 assertTrue(invalid.getMessage().contains(message.startsWith("bridge") ? "1 to 5" : "1 to 8"));
             }
-            for (var message : List.of("follow", "mine iron 8", "bridge 5", "skin set Frostfox")) {
+            for (var message : List.of("mine iron 8", "bridge 5", "skin set Frostfox")) {
                 var unsupported = assertThrows(IllegalArgumentException.class, () -> AiCommand.route(
                         registry, owner, "MB-Scout {" + message + "}", (id, action) -> fail("Unexpected action")));
                 assertTrue(unsupported.getMessage().contains("skill"), message);
@@ -116,6 +116,26 @@ class EnvelopeTest {
                         registry, owner, "MB-Scout {" + message + "}", (id, action) -> fail("Unexpected action")));
                 assertTrue(unavailable.getMessage().contains("language"), message);
             }
+        }
+    }
+
+    @Test void ownerCanOnlyRequestExactLocalMovement() throws Exception {
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(profiles);
+            var observed = new ArrayList<String>();
+            for (String verb : List.of("follow", "return", "retreat")) {
+                String tail = "MB-Scout {" + verb + "}";
+                AiCommand.route(registry, owner, tail, (id, action) -> {
+                    assertEquals(scout, id);
+                    observed.add(action.name());
+                    return "online";
+                });
+                assertThrows(IllegalArgumentException.class, () -> AiCommand.route(
+                        registry, friend, tail, (id, action) -> fail("Wrong owner")));
+                assertThrows(IllegalArgumentException.class, () -> AiCommand.route(
+                        registry, owner, "MB-Scout {" + verb + " now}", (id, action) -> fail("Extra words")));
+            }
+            assertEquals(List.of("FOLLOW", "RETURN", "RETREAT"), observed);
         }
     }
 

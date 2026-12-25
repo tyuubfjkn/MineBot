@@ -126,6 +126,14 @@ public final class TaskSlot {
 
     public void waitHere() { hold(State.IDLE, "waiting"); }
 
+    /** End only the running task. A separate request still being resolved retains its ticket. */
+    public boolean finish(Ticket ticket, State state, String reason) {
+        if (!isCurrent(ticket) || state != State.DONE && state != State.BLOCKED && state != State.FAILED)
+            return false;
+        retirePlan(state, reason);
+        return true;
+    }
+
     private void hold(State state, String reason) {
         requireThread();
         explicitHold = true;

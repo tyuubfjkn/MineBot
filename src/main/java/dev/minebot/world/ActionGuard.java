@@ -203,6 +203,18 @@ public final class ActionGuard {
         if (!allow(intent.ticket(), intent.pos(), intent.action())) held.remove(id, intent);
     }
 
+    /** World edits and disconnects can occur after START_SERVER_TICK. Never extend the permit. */
+    public void beforeInput(BotId id, ServerPlayer bot) {
+        var intent = held.get(id);
+        if (intent == null || !intent.action().equals("move")) return;
+        if (sessions.body(id).orElse(null) != bot) {
+            ActionDriver.release(bot);
+            return;
+        }
+        if (allow(intent.ticket(), intent.pos(), intent.action())) held.put(id, intent);
+        else held.remove(id, intent);
+    }
+
     private void clear(BotId id) { held.remove(id); }
 
     void forget(BotId id) {
@@ -309,21 +321,25 @@ public final class ActionGuard {
         long dx = (long) pos.getX() - feet.getX(), dz = (long) pos.getZ() - feet.getZ();
         if (Math.abs(dx) + Math.abs(dz) > 1 || Math.abs((long) pos.getY() - feet.getY()) > 1)
             return "the step is too far";
-        if (!support(bot, pos) || bot.onGround() && !support(bot, feet)) return "the footing is unsafe";
+        // On a one-block descent vanilla can still report ground contact one tick after crossing
+        // the edge. Only allow centring directly above the verified landing, never over a gap.
+        if (!support(bot, pos) || bot.onGround() && !support(bot, feet)
+                && !feet.equals(pos.above())) return "the footing is unsafe";
         var delta = Vec3.atBottomCenterOf(pos).subtract(bot.position());
         var velocity = bot.getDeltaMovement();
         double remaining = delta.x * delta.x + delta.z * delta.z;
         // Do not add thrust when already centered or coasting past the waypoint on the next tick.
-        if (remaining <= 0.05 * 0.05 || velocity.x * delta.x + velocity.z * delta.z >= remaining)
+        if (remaining <= 0.005 * 0.005 || velocity.x * delta.x + velocity.z * delta.z >= remaining)
             return BLOCKED;
         var start = bot.getBoundingBox();
-        var swept = start.expandTowards(delta);
+        double lift = bot.onGround() && delta.y > 0.6 ? 1.26 : delta.y;
+        var swept = start.expandTowards(delta.x, lift, delta.z);
         if (!WorldWatch.loaded(level, swept)) return "I cannot verify the ground";
         if (hazard(bot, swept)) return "there is danger ahead";
         var vertical = delta.y > 0 ? start : start.move(delta.x, 0, delta.z);
         var horizontal = delta.y > 0 ? start.move(0, delta.y, 0) : start;
-        if (!level.noCollision(bot, vertical.expandTowards(0, delta.y, 0))
-                || !level.noCollision(bot, horizontal.expandTowards(delta.x, 0, delta.z))
+        if (!level.noCollision(bot, vertical.expandTowards(0, lift, 0))
+                || !level.noCollision(bot, horizontal.expandTowards(delta.x, lift - delta.y, delta.z))
                 || occupied(bot, swept, entity -> true)) return BLOCKED;
         return null;
     }
