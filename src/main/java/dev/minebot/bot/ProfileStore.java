@@ -1,0 +1,213 @@
+package dev.minebot.bot;
+
+import com.google.gson.*;
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonToken;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.channels.OverlappingFileLockException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.*;
+import static java.nio.file.StandardOpenOption.*;
+
+/** Per-save display metadata. Only vanilla owns the contents of a player's body. */
+public final class ProfileStore implements AutoCloseable {
+    public record Profile(String alias, String skin) {}
+    private static final Profile DEFAULT = new Profile(null, null);
+    private final Map<BotId, Profile> current = new HashMap<>();
+    private final Map<String, Set<BotId>> aliases = new HashMap<>();
+    private final Set<BotId> quarantined = new HashSet<>();
+    private final Path file;
+    private final FileChannel lock;
+    private final ExecutorService writer = Executors.newSingleThreadExecutor(
+            Thread.ofPlatform().daemon().name("minebot-profile-writer").factory());
+    // Only the writer mutates this document after startup. Keep quarantined records for operator repair.
+    private final JsonArray rows;
+    private final Map<BotId, Integer> positions = new HashMap<>();
+    private CompletableFuture<Void> tail = CompletableFuture.completedFuture(null);
+    private boolean closed;
+
+    /** Blocking startup IO. One active writer is allowed per save directory across processes. */
+    public static ProfileStore open(Path worldRoot) throws IOException {
+        Path directory = Files.createDirectories(worldRoot.resolve("minebot"));
+        var lock = FileChannel.open(directory.resolve("profiles.lock"), CREATE, WRITE);
+        try {
+            if (lock.tryLock() == null) throw new IOException("World profiles already open");
+            Path file = directory.resolve("profiles.json");
+            JsonArray rows;
+            try {
+                rows = readRows(file, "profiles");
+            } catch (NoSuchFileException absent) {
+                rows = new JsonArray();
+            }
+            return new ProfileStore(file, lock, rows);
+        } catch (IOException | RuntimeException ex) {
+            lock.close();
+            if (ex instanceof OverlappingFileLockException) throw new IOException("World profiles already open", ex);
+            throw ex;
+        }
+    }
+
+    private ProfileStore(Path file, FileChannel lock, JsonArray rows) throws IOException {
+        this.file = file;
+        this.lock = lock;
+        this.rows = rows;
+        for (int index = 0; index < rows.size(); index++) {
+            var value = rows.get(index);
+            if (!value.isJsonObject()) throw new IOException("Unidentifiable profile record");
+            JsonObject row = value.getAsJsonObject();
+            UUID uuid = BotRegistry.parseUuid(BotRegistry.string(row, "id"));
+            if (uuid == null) throw new IOException("Unidentifiable profile ID");
+            var id = new BotId(uuid);
+            if (positions.putIfAbsent(id, index) != null) quarantined.add(id);
+            try {
+                String name = optionalString(row, "alias");
+                var profile = new Profile(name == null ? null : BotRegistry.alias(name), optionalString(row, "skin"));
+                current.put(id, profile);
+                indexAlias(id, profile);
+            } catch (IllegalArgumentException invalid) {
+                quarantined.add(id);
+            }
+        }
+    }
+
+    static JsonArray readRows(Path file, String field) throws IOException {
+        try (var reader = new JsonReader(Files.newBufferedReader(file))) {
+            reader.setStrictness(Strictness.STRICT);
+            JsonElement document = readValue(reader, 0);
+            if (reader.peek() != JsonToken.END_DOCUMENT || !document.isJsonObject()
+                    || !(document.getAsJsonObject().get(field) instanceof JsonArray array))
+                throw new IOException("Expected an object containing a " + field + " array");
+            return array;
+        } catch (JsonParseException | IllegalStateException | NumberFormatException ex) {
+            throw new IOException("Invalid " + field + " document", ex);
+        }
+    }
+
+    // Gson's general tree parser silently accepts duplicate object keys. Identity fields must be unambiguous.
+    private static JsonElement readValue(JsonReader reader, int depth) throws IOException {
+        if (depth > 64) throw new IOException("Excessive JSON nesting");
+        return switch (reader.peek()) {
+            case BEGIN_OBJECT -> {
+                reader.beginObject();
+                var object = new JsonObject();
+                while (reader.hasNext()) {
+                    String name = reader.nextName();
+                    if (object.has(name)) throw new IOException("Duplicate JSON member");
+                    object.add(name, readValue(reader, depth + 1));
+                }
+                reader.endObject();
+                yield object;
+            }
+            case BEGIN_ARRAY -> {
+                reader.beginArray();
+                var array = new JsonArray();
+                while (reader.hasNext()) array.add(readValue(reader, depth + 1));
+                reader.endArray();
+                yield array;
+            }
+            case NUMBER -> new JsonPrimitive(new java.math.BigDecimal(reader.nextString()));
+            case BOOLEAN -> new JsonPrimitive(reader.nextBoolean());
+            case STRING -> new JsonPrimitive(reader.nextString());
+            case NULL -> { reader.nextNull(); yield JsonNull.INSTANCE; }
+            default -> throw new IOException("Expected a JSON value");
+        };
+    }
+
+    private static String optionalString(JsonObject row, String field) {
+        if (!row.has(field) || row.get(field).isJsonNull()) return null;
+        String value = BotRegistry.string(row, field);
+        if (value == null || value.isBlank()) throw new IllegalArgumentException("Invalid " + field);
+        return value;
+    }
+
+    private void indexAlias(BotId id, Profile profile) {
+        if (profile.alias() != null)
+            aliases.computeIfAbsent(BotRegistry.key(profile.alias()), ignored -> new HashSet<>()).add(id);
+    }
+
+    synchronized boolean aliasAvailable(BotId id, String name) {
+        Set<BotId> ids = aliases.get(BotRegistry.key(name));
+        return ids == null || ids.size() == 1 && ids.contains(id);
+    }
+
+    synchronized boolean disabled(BotId id) {
+        return closed || tail.isCompletedExceptionally() || quarantined.contains(id);
+    }
+
+    public synchronized Profile get(BotId id) {
+        if (disabled(id)) throw new IllegalArgumentException("Companion profile unavailable");
+        return current.getOrDefault(id, DEFAULT);
+    }
+
+    /** Queue an already authorized appearance change. Command paths must authorize through BotRegistry. */
+    public synchronized void save(BotId id, String alias, String skin) {
+        Objects.requireNonNull(id.value());
+        if (id.value().equals(new UUID(0, 0))) throw new IllegalArgumentException("Invalid companion ID");
+        Profile old = get(id);
+        if (skin != null && skin.isBlank()) throw new IllegalArgumentException("Invalid skin");
+        var next = new Profile(alias == null ? null : BotRegistry.alias(alias), skin);
+        if (next.alias() != null && !aliasAvailable(id, next.alias()))
+            throw new IllegalArgumentException("Alias in use");
+        if (old.alias() != null) {
+            String key = BotRegistry.key(old.alias());
+            Set<BotId> ids = aliases.get(key);
+            ids.remove(id);
+            if (ids.isEmpty()) aliases.remove(key);
+        }
+        current.put(id, next);
+        indexAlias(id, next);
+        tail = tail.thenRunAsync(() -> {
+            try {
+                persist(id, next);
+            } catch (IOException ex) {
+                throw new UncheckedIOException("Could not replace world profiles", ex);
+            }
+        }, writer);
+    }
+
+    private void persist(BotId id, Profile next) throws IOException {
+        var row = new JsonObject();
+        row.addProperty("id", id.value().toString());
+        row.addProperty("alias", next.alias());
+        row.addProperty("skin", next.skin());
+        Integer position = positions.putIfAbsent(id, rows.size());
+        if (position == null) rows.add(row);
+        else rows.set(position, row);
+        var document = new JsonObject();
+        document.add("profiles", rows);
+        Path temp = file.resolveSibling("profiles.json.tmp");
+        try (var channel = FileChannel.open(temp, CREATE, WRITE, TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS)) {
+            var data = ByteBuffer.wrap(document.toString().getBytes(StandardCharsets.UTF_8));
+            while (data.hasRemaining()) channel.write(data);
+            channel.force(true);
+        }
+        Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    /** Completes after the last save queued so far. Do not wait on the game thread. */
+    public synchronized CompletableFuture<Void> flush() { return tail.copy(); }
+
+    /** Drain from the shutdown/IO worker after routing has stopped. Reports asynchronous failures. */
+    @Override public void close() {
+        CompletableFuture<Void> pending;
+        synchronized (this) {
+            closed = true;
+            pending = tail;
+        }
+        try {
+            pending.join();
+        } finally {
+            writer.shutdown();
+            try {
+                lock.close();
+            } catch (IOException ex) {
+                throw new UncheckedIOException(ex);
+            }
+        }
+    }
+}

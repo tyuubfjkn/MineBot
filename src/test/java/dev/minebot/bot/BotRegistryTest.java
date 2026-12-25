@@ -1,0 +1,162 @@
+package dev.minebot.bot;
+
+import com.google.gson.JsonParser;
+import java.io.IOException;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.CompletionException;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import static org.junit.jupiter.api.Assertions.*;
+
+class BotRegistryTest {
+    @TempDir Path root;
+    final UUID owner = uuid(1);
+    final UUID friend = uuid(2);
+    final BotId scout = new BotId(uuid(11));
+    final BotId nova = new BotId(uuid(12));
+
+    static UUID uuid(int n) { return new UUID(0, n); }
+
+    String row(int id, UUID ownerId, int body, String name) {
+        return """
+            {"world":"fixture","id":"%s","owner":"%s","body":"%s","name":"%s",
+             "camp":{"dimension":"minecraft:overworld","x":0,"y":72,"z":-5}}
+            """.formatted(uuid(id), ownerId, uuid(body), name);
+    }
+
+    Path config(String... rows) throws IOException {
+        return Files.writeString(root.resolve("bots.json"), "{\"bots\":[" + String.join(",", rows) + "]}");
+    }
+
+    BotRegistry.IdentityGuard guard = (binding, alias) ->
+        binding.name().equalsIgnoreCase("RealPlayer") || alias.equalsIgnoreCase("RealPlayer")
+            || binding.body().equals(uuid(99)) ? BotRegistry.Verdict.CONFLICT
+            : binding.name().equals("Unknown") ? BotRegistry.Verdict.UNKNOWN : BotRegistry.Verdict.VERIFIED;
+
+    @Test void rejectIdentityCollision() throws Exception {
+        Path file = config(row(11, owner, 21, "Scout"), row(12, owner, 22, "RealPlayer"),
+            row(13, owner, 23, "Copy"), row(14, friend, 23, "Twin"), row(15, owner, 25, "ALL"),
+            row(16, owner, 26, "Nova"), row(17, friend, 27, "nOvA"), row(18, owner, 99, "BodyClash"),
+            row(19, owner, 29, "Unknown"), row(30, owner, 31, "CrossRole"), row(31, owner, 32, "CrossId"),
+            row(33, owner, 34, "SharedId"), row(33, friend, 35, "SameId"), row(36, owner, 2, "OwnerClash"),
+            row(37, owner, 38, "Elsewhere").replace("\"fixture\"", "\"other\""));
+        try (var store = ProfileStore.open(root)) {
+            var registry = BotRegistry.load(file, "fixture", store, guard);
+            assertThrows(IllegalArgumentException.class, () -> registry.resolve(owner, "RealPlayer"));
+            for (String name : List.of("Copy","Twin","Nova","BodyClash","Unknown","CrossRole","CrossId",
+                                       "SharedId","SameId","OwnerClash","Elsewhere")) {
+                assertThrows(IllegalArgumentException.class, () -> registry.resolve(owner, name), name);
+                assertThrows(IllegalArgumentException.class, () -> registry.resolve(friend, name), name);
+            }
+            assertEquals(List.of(scout), registry.resolve(owner, "ALL"));
+            assertEquals(List.of(scout), registry.resolve(owner, "sCoUt"));
+            assertThrows(IllegalArgumentException.class, () -> registry.resolve(friend, "Scout"));
+            assertEquals(-5, registry.binding(owner, scout).camp().z());
+        }
+    }
+
+    @Test void aliasesSelectOnlyCurrentOwnedBodiesAndSurviveRestart() throws Exception {
+        Path file = config(row(11, owner, 21, "Scout"), row(12, owner, 22, "Nova"), row(13, friend, 23, "GuestBot"));
+        try (var store = ProfileStore.open(root)) {
+            var registry = BotRegistry.load(file, "fixture", store, guard);
+            for (String bad : List.of("ＡＬＬ","a b","a，b","a｛b","a}","NOVA","GuestBot","RealPlayer","")) {
+                assertThrows(IllegalArgumentException.class, () -> registry.save(owner, scout, bad, null), bad);
+            }
+            assertThrows(IllegalArgumentException.class, () -> registry.save(friend, scout, "Taken", null));
+            registry.save(owner, scout, "小星", "TestSkin");
+            registry.save(owner, nova, "月亮", null);
+            assertEquals(List.of(nova, scout), registry.resolve(owner, "月亮,小星,月亮"));
+            assertThrows(IllegalArgumentException.class, () -> registry.resolve(owner, "Scout"));
+            assertThrows(IllegalArgumentException.class, () -> registry.resolve(owner, "小星,GuestBot"));
+            assertThrows(IllegalArgumentException.class, () -> registry.save(owner, nova, "scout", null));
+            assertThrows(IllegalArgumentException.class, () -> registry.save(owner, nova, "小星", null));
+            store.flush().join();
+        }
+        var profiles = JsonParser.parseString(Files.readString(root.resolve("minebot/profiles.json")))
+            .getAsJsonObject().getAsJsonArray("profiles");
+        assertEquals(Set.of("id","alias","skin"), profiles.get(0).getAsJsonObject().keySet());
+        try (var store = ProfileStore.open(root)) {
+            var registry = BotRegistry.load(file, "fixture", store, guard);
+            assertEquals(List.of(scout), registry.resolve(owner, "小星"));
+            assertEquals(uuid(21), registry.binding(owner, scout).body());
+            assertEquals("TestSkin", store.get(scout).skin());
+            registry.save(owner, scout, null, null);
+            assertEquals(List.of(scout), registry.resolve(owner, "Scout"));
+        }
+    }
+
+    @Test void corruptAndDuplicateRowsStayDisabledWhenHealthyRoleSaves() throws Exception {
+        Path file = config(row(11, owner, 21, "Scout"), row(12, owner, 22, "Nova"), row(13, owner, 23, "Guide"));
+        var dir = Files.createDirectories(root.resolve("minebot"));
+        Files.writeString(dir.resolve("profiles.json"), """
+            {"profiles":[{"id":"%s","alias":{}},{"id":"%s","alias":"one"},{"id":"%s","alias":"two"}]}
+            """.formatted(scout.value(), nova.value(), nova.value()));
+        for (int i = 0; i < 2; i++) {
+            try (var store = ProfileStore.open(root)) {
+                var registry = BotRegistry.load(file, "fixture", store, guard);
+                assertEquals(List.of(new BotId(uuid(13))), registry.resolve(owner, "all"));
+                registry.save(owner, new BotId(uuid(13)), "Saved", null);
+            }
+        }
+    }
+
+    @Test void failedReplacementKeepsLastCompleteFileAndStaleTempIsIgnored() throws Exception {
+        Path tmp = root.resolve("minebot/profiles.json.tmp");
+        var store = ProfileStore.open(root);
+        try {
+            store.save(scout, "First", null);
+            store.save(scout, "Complete", null);
+            store.flush().join();
+            Files.createDirectory(tmp);
+            store.save(scout, "Interrupted", null);
+            assertThrows(CompletionException.class, () -> store.flush().join());
+        } finally {
+            assertThrows(CompletionException.class, store::close);
+        }
+        Files.delete(tmp);
+        Files.writeString(tmp, "{");
+        try (var recovered = ProfileStore.open(root)) {
+            assertEquals("Complete", recovered.get(scout).alias());
+            recovered.save(scout, "Recovered", null);
+        }
+        try (var recovered = ProfileStore.open(root)) {
+            assertEquals("Recovered", recovered.get(scout).alias());
+        }
+    }
+
+    @Test void unreadableDocumentNeverBecomesAnEmptyStore() throws IOException {
+        Path file = Files.createDirectories(root.resolve("minebot")).resolve("profiles.json");
+        Files.writeString(file, "{");
+        assertThrows(IOException.class, () -> ProfileStore.open(root));
+        assertEquals("{", Files.readString(file));
+    }
+
+    @Test void secondWriterCannotReplaceActiveWorldProfiles() throws IOException {
+        try (var active = ProfileStore.open(root)) {
+            assertThrows(IOException.class, () -> ProfileStore.open(root));
+            active.save(scout, "Original", null);
+        }
+        try (var next = ProfileStore.open(root)) {
+            assertEquals("Original", next.get(scout).alias());
+        }
+    }
+
+    @Test void startupRejectionRequiresReloadAndNewConflictsBlockPreviouslyVerifiedRoles() throws IOException {
+        Path file = config(row(11, owner, 21, "MB-Fixture"), row(12, owner, 22, "MB-Other"));
+        var deniedBodies = new HashSet<>(List.of(uuid(22)));
+        BotRegistry.IdentityGuard authority = (binding, alias) -> deniedBodies.contains(binding.body())
+                ? BotRegistry.Verdict.UNKNOWN : BotRegistry.Verdict.VERIFIED;
+        try (var store = ProfileStore.open(root)) {
+            var registry = BotRegistry.load(file, "fixture", store, authority);
+            deniedBodies.clear();
+            assertThrows(IllegalArgumentException.class, () -> registry.binding(owner, nova));
+            registry.save(owner, scout, "MineBot", null);
+            assertEquals(List.of(scout), registry.resolve(owner, "MineBot"));
+            deniedBodies.add(uuid(21));
+            assertThrows(IllegalArgumentException.class, () -> registry.binding(owner, scout));
+            var reloaded = BotRegistry.load(file, "fixture", store, authority);
+            assertEquals(List.of(nova), reloaded.resolve(owner, "all"));
+        }
+    }
+}

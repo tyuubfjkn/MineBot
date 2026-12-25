@@ -1,0 +1,167 @@
+package dev.minebot.bot;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.text.Normalizer;
+import java.util.*;
+
+/** One operator-supplied registration table for one save. Command callers supply authenticated owner UUIDs. */
+public final class BotRegistry {
+    public record Camp(String dimension, int x, int y, int z) {}
+    public record Binding(BotId id, UUID owner, UUID body, String name, Camp camp) {}
+    public enum Verdict { VERIFIED, CONFLICT, UNKNOWN }
+
+    /**
+     * Consult an already prepared snapshot, including the registered name, current alias, UUID
+     * and any vanilla body data. A missing lookup or unproven player file must yield UNKNOWN.
+     * Implementations must neither block the game thread nor treat a display profile as provenance.
+     */
+    @FunctionalInterface
+    public interface IdentityGuard {
+        Verdict check(Binding binding, String currentName);
+    }
+
+    private final ProfileStore profiles;
+    private final IdentityGuard guard;
+    private final Map<UUID, List<Binding>> owners = new HashMap<>();
+    private final Map<BotId, Binding> bindings = new HashMap<>();
+    private final Map<String, Integer> reservedNames = new HashMap<>();
+
+    private BotRegistry(ProfileStore profiles, IdentityGuard guard) {
+        this.profiles = Objects.requireNonNull(profiles);
+        this.guard = Objects.requireNonNull(guard);
+    }
+
+    /** Load on the startup/IO worker. The caller selects the world key associated with this save. */
+    public static BotRegistry load(Path botsJson, String world, ProfileStore profiles, IdentityGuard guard)
+            throws IOException {
+        if (world == null || world.isBlank()) throw new IllegalArgumentException("Missing world key");
+        var table = new BotRegistry(profiles, guard);
+        var claims = new HashMap<UUID, Integer>();
+        var knownOwners = new HashSet<UUID>();
+        var candidates = new ArrayList<Binding>();
+        for (JsonElement element : ProfileStore.readRows(botsJson, "bots")) {
+            if (!element.isJsonObject()) continue;
+            var row = element.getAsJsonObject();
+            if (!world.equals(string(row, "world"))) continue;
+            UUID id = parseUuid(string(row, "id"));
+            UUID body = parseUuid(string(row, "body"));
+            UUID owner = parseUuid(string(row, "owner"));
+            String name = string(row, "name");
+            // Even a partially malformed row keeps its identifiable claims reserved.
+            if (id != null) claims.merge(id, 1, Integer::sum);
+            if (body != null) claims.merge(body, 1, Integer::sum);
+            if (owner != null) knownOwners.add(owner);
+            if (name != null) table.reservedNames.merge(key(name), 1, Integer::sum);
+            if (id == null || body == null || owner == null || name == null
+                    || !name.matches("[A-Za-z0-9_-]{1,16}") || key(name).equals("all")) continue;
+            Camp camp = readCamp(row.get("camp"));
+            if (camp != null) candidates.add(new Binding(new BotId(id), owner, body, name, camp));
+        }
+        for (Binding b : candidates) {
+            if (claims.get(b.id().value()) != 1 || claims.get(b.body()) != 1
+                    || knownOwners.contains(b.body()) || knownOwners.contains(b.id().value())
+                    || table.reservedNames.get(key(b.name())) != 1 || table.verifiedName(b) == null) continue;
+            table.owners.computeIfAbsent(b.owner(), ignored -> new ArrayList<>()).add(b);
+            table.bindings.put(b.id(), b);
+        }
+        return table;
+    }
+
+    private static Camp readCamp(JsonElement value) {
+        if (value == null || !value.isJsonObject()) return null;
+        var camp = value.getAsJsonObject();
+        String dimension = string(camp, "dimension");
+        if (dimension == null || !dimension.matches("[a-z0-9_.-]+:[a-z0-9_./-]+")) return null;
+        try {
+            return new Camp(dimension, coordinate(camp, "x"), coordinate(camp, "y"), coordinate(camp, "z"));
+        } catch (IllegalArgumentException | ArithmeticException ex) {
+            return null;
+        }
+    }
+
+    private static int coordinate(JsonObject camp, String axis) {
+        var n = camp.get(axis);
+        if (n == null || !n.isJsonPrimitive() || !n.getAsJsonPrimitive().isNumber())
+            throw new IllegalArgumentException("Invalid camp coordinate");
+        return n.getAsBigDecimal().intValueExact();
+    }
+
+    static UUID parseUuid(String raw) {
+        if (raw == null) return null;
+        try {
+            UUID id = UUID.fromString(raw);
+            return id.toString().equalsIgnoreCase(raw) && !id.equals(new UUID(0, 0)) ? id : null;
+        } catch (IllegalArgumentException ex) {
+            return null;
+        }
+    }
+
+    static String string(JsonObject obj, String field) {
+        JsonElement e = obj.get(field);
+        return e != null && e.isJsonPrimitive() && e.getAsJsonPrimitive().isString() ? e.getAsString() : null;
+    }
+
+    static String key(String name) {
+        return Normalizer.normalize(name, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+    }
+
+    static String alias(String name) {
+        String normalized = Normalizer.normalize(name, Normalizer.Form.NFKC);
+        if (normalized.isEmpty() || key(normalized).equals("all") || normalized.codePoints().anyMatch(c ->
+                Character.isWhitespace(c) || Character.isSpaceChar(c) || Character.isISOControl(c)
+                        || Character.getType(c) == Character.FORMAT || c == ',' || c == '{' || c == '}'))
+            throw new IllegalArgumentException("Invalid companion alias");
+        return normalized;
+    }
+
+    private boolean available(Binding binding, String name) {
+        boolean reserved = reservedNames.containsKey(key(name)) && !key(binding.name()).equals(key(name));
+        return !reserved && profiles.aliasAvailable(binding.id(), name) && guard.check(binding, name) == Verdict.VERIFIED;
+    }
+
+    private String verifiedName(Binding b) {
+        if (profiles.disabled(b.id())) return null;
+        String display = profiles.get(b.id()).alias();
+        String name = display == null ? b.name() : display;
+        return available(b, name) ? name : null;
+    }
+
+    public synchronized List<BotId> resolve(UUID owner, String selector) {
+        if (owner == null || selector == null) throw unavailable();
+        var owned = owners.getOrDefault(owner, List.of());
+        var names = new LinkedHashMap<String, BotId>();
+        for (Binding b : owned) {
+            String name = verifiedName(b);
+            if (name != null) names.put(key(name), b.id());
+        }
+        if (key(selector).equals("all") && !names.isEmpty()) return List.copyOf(names.values());
+        var result = new LinkedHashSet<BotId>();
+        for (String part : selector.split(",", -1)) {
+            BotId id = names.get(key(alias(part)));
+            if (id == null) throw unavailable();
+            result.add(id);
+        }
+        return List.copyOf(result);
+    }
+
+    /** Recheck this at the point of use, including after any asynchronous callback. */
+    public synchronized Binding binding(UUID owner, BotId id) {
+        Binding b = bindings.get(id);
+        if (b == null || !b.owner().equals(owner) || verifiedName(b) == null) throw unavailable();
+        return b;
+    }
+
+    public synchronized void save(UUID owner, BotId id, String alias, String skin) {
+        Binding b = binding(owner, id);
+        String current = alias == null ? b.name() : alias(alias);
+        if (!available(b, current)) throw unavailable();
+        profiles.save(id, alias, skin);
+    }
+
+    private static IllegalArgumentException unavailable() {
+        return new IllegalArgumentException("Unknown or unavailable companion");
+    }
+}

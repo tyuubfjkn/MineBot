@@ -1,0 +1,11 @@
+{
+  "administrators": [],
+  "allowedPlayers": [],
+  "allowedWorlds": [],
+  "allowedRegions": [],
+  "deniedRegions": [],
+  "enableAI": false,
+  "maxConcurrentRequests": 0,
+  "dailyRequestLimit": 0,
+  "maxOutputTokens": 0
+}

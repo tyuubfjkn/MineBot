@@ -1,0 +1,11 @@
+{
+  "bots": [],
+  "exampleOnly": {
+    "world": "synthetic-fixture",
+    "id": "00000000-0000-4000-8000-000000000011",
+    "owner": "00000000-0000-4000-8000-000000000001",
+    "body": "00000000-0000-4000-8000-000000000021",
+    "name": "MB-Fixture",
+    "camp": { "dimension": "minecraft:overworld", "x": 0, "y": 72, "z": 0 }
+  }
+}
