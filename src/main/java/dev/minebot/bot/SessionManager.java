@@ -172,7 +172,7 @@ public final class SessionManager {
             BotId id = session.binding.id();
             if (session.state == State.LEAVING && session.player != null && !session.attempt.present())
                 sessions.remove(id, session);
-            else if (!ownerPresent(session) || session.state == State.ONLINE && !session.attempt.owns(session.player))
+            else if (!authorized(session) || session.state == State.ONLINE && !session.attempt.owns(session.player))
                 leave(id);
         }
     }

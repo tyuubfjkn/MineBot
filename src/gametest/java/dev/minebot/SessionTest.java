@@ -37,6 +37,8 @@ public final class SessionTest {
     private static final BotId LATE = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000012"));
     private static final UUID FIRST_BODY = UUID.fromString("00000000-0000-8000-8000-000000000011");
     private static final UUID LATE_BODY = UUID.fromString("00000000-0000-8000-8000-000000000012");
+    private static final BotId REVOKED = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000015"));
+    private static final UUID REVOKED_BODY = UUID.fromString("00000000-0000-8000-8000-000000000015");
 
     @GameTest
     public void keepUnrelatedCarpetControls(GameTestHelper test) {
@@ -85,12 +87,31 @@ public final class SessionTest {
                     denied(test, () -> manager.registry().resolve(OWNER, "MB-Existing"));
                     denied(test, () -> manager.registry().resolve(OWNER, "MB-RealId"));
                     denied(test, () -> manager.registry().resolve(OWNER, "RealName"));
-                    manager.join(OWNER, FIRST);
-                    manager.join(OWNER, FIRST);
-                    test.assertValueEqual(manager.state(FIRST), SessionManager.State.JOINING, "Joining");
+                    manager.registry().save(OWNER, REVOKED, "NewPlayer", null);
+                    manager.join(OWNER, REVOKED);
                     Thread.startVirtualThread(checks.remove());
                     test.startSequence().thenWaitUntil(() ->
-                            test.assertValueEqual(manager.state(FIRST), SessionManager.State.ONLINE, "Joined"))
+                            test.assertValueEqual(manager.state(REVOKED), SessionManager.State.ONLINE, "Before revocation"))
+                            .thenExecute(() -> {
+                                revokeWhileOwnerPresent(test, manager, owner, camp);
+                                manager.join(OWNER, FIRST);
+                                // The visitor's centre remains in the next block, but their hitbox overlaps the camp.
+                                guest.snapTo(camp.getX() + 1.05, camp.getY(), camp.getZ() + 0.5, 0, 0);
+                                Thread.startVirtualThread(checks.remove());
+                            }).thenWaitUntil(() -> test.assertTrue(manager.state(FIRST) != SessionManager.State.JOINING,
+                                    "Waiting for occupied camp check"))
+                            .thenExecute(() -> {
+                                test.assertValueEqual(count(server, FIRST_BODY), 0L, "Bodies overlapping a visitor");
+                                test.assertValueEqual(manager.state(FIRST), SessionManager.State.OFFLINE, "Camp occupied");
+                                test.assertTrue(server.services().nameToIdCache().get(FIRST_BODY).isEmpty(),
+                                        "A blocked camp briefly admitted a body");
+                                guest.snapTo(camp.getX() + 1.5, camp.getY(), camp.getZ() + 0.5, 0, 0);
+                                manager.join(OWNER, FIRST);
+                                manager.join(OWNER, FIRST);
+                                test.assertValueEqual(manager.state(FIRST), SessionManager.State.JOINING, "Joining");
+                                Thread.startVirtualThread(checks.remove());
+                            }).thenWaitUntil(() ->
+                                    test.assertValueEqual(manager.state(FIRST), SessionManager.State.ONLINE, "Joined"))
                             .thenExecute(() -> {
                                 var body = manager.body(FIRST).orElseThrow();
                                 test.assertTrue(body instanceof EntityPlayerMPFake && body.getUUID().equals(FIRST_BODY)
@@ -123,14 +144,28 @@ public final class SessionTest {
                 });
     }
 
+    private static void revokeWhileOwnerPresent(GameTestHelper test, SessionManager manager,
+                                                 ServerPlayer owner, BlockPos camp) {
+        var server = owner.level().getServer();
+        var arrival = connect(server, UUID.randomUUID(), "NewPlayer", camp.north());
+        denied(test, () -> manager.registry().binding(OWNER, REVOKED));
+        manager.tick();
+        test.assertValueEqual(count(server, REVOKED_BODY), 0L, "Revoked bodies");
+        test.assertValueEqual(manager.state(REVOKED), SessionManager.State.OFFLINE, "After revocation");
+        test.assertTrue(server.getPlayerList().getPlayer(OWNER) == owner
+                && server.getPlayerList().getPlayer(arrival.getUUID()) == arrival, "Removed unrelated player");
+        disconnect(arrival);
+    }
+
     private static SessionManager.Prepared prepare(Path world, BlockPos camp) {
         try {
             var existing = UUID.fromString("00000000-0000-8000-8000-000000000013");
             Files.createFile(world.resolve(LevelResource.PLAYER_DATA_DIR.id()).resolve(existing + ".dat"));
             var config = Files.writeString(world.resolve("session-test.json"), """
-                    {"bots":[%s,%s,%s,%s,%s]}
+                    {"bots":[%s,%s,%s,%s,%s,%s]}
                     """.formatted(row(world, FIRST, FIRST_BODY, "MB-First", camp),
                             row(world, LATE, LATE_BODY, "MB-Late", camp),
+                            row(world, REVOKED, REVOKED_BODY, "MB-Revoked", camp),
                             row(world, new BotId(UUID.fromString("00000000-0000-4000-8000-000000000013")),
                                     existing, "MB-Existing", camp),
                             row(world, new BotId(UUID.randomUUID()), UUID.randomUUID(), "MB-RealId", camp),

@@ -69,6 +69,11 @@ public final class CarpetBody {
             body.snapTo(camp.x() + 0.5, camp.y(), camp.z() + 0.5, 0, 0);
             if (!matches(body, binding) || !level.noCollision(body) || !current.getAsBoolean())
                 throw new IllegalStateException("Placement unavailable");
+            // Vanilla noCollision ignores ordinary players. Check the actual hitboxes at placement time.
+            for (ServerPlayer player : level.players()) {
+                if (body.getBoundingBox().intersects(player.getBoundingBox()))
+                    throw new IllegalStateException("Camp occupied");
+            }
             placed = body;
             players.placeNewPlayer(new FakeClientConnection(PacketFlow.SERVERBOUND), body,
                     CommonListenerCookie.createInitial(profile, false));
