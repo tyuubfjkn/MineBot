@@ -3,10 +3,15 @@ package dev.minebot.world;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.carpet.ActionDriver;
+import dev.minebot.survival.LawPolicy;
+import dev.minebot.task.Step;
 import dev.minebot.task.Ticket;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import java.util.function.Predicate;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -14,6 +19,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.level.entity.EntityTypeTest;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
@@ -27,14 +33,48 @@ import net.minecraft.world.phys.Vec3;
  * changes. Recheck at the actual effect alongside any skill-specific permission and target checks.
  */
 public final class ActionGuard {
+    public enum Alert { NONE, PLAYER_DANGER, SELF_DANGER }
     private static final String BLOCKED = "the path is blocked";
     private record Intent(Ticket ticket, BlockPos pos, String action, int bodyTick) {}
     private final Map<BotId, Intent> held = new HashMap<>();
+    private final Map<BotId, LocalSafety> watches = new HashMap<>();
+    private final Map<BotId, Sidestep> escapes = new HashMap<>();
     private final SessionManager sessions;
 
     public ActionGuard(SessionManager sessions) { this.sessions = sessions; }
 
+    public Alert alert(BotId id) {
+        var bot = sessions.body(id).orElse(null);
+        return bot == null || !watches.containsKey(id) ? Alert.NONE : watches.get(id).alert(bot);
+    }
+
+    private void warn(BotId id, ServerPlayer victim, String danger, boolean hit) {
+        var bot = sessions.body(id).orElseThrow();
+        var owner = sessions.owner(id).orElseThrow();
+        var slot = sessions.task(id).orElseThrow();
+        if ((victim == bot || victim == owner) && (!slot.plan().isEmpty() || slot.pending().isPresent())) {
+            clear(id);
+            slot.interrupt(danger);
+        }
+        var name = sessions.registry().displayName(owner.getUUID(), id);
+        watches.computeIfAbsent(id, ignored -> new LocalSafety()).warn(name, bot, owner, victim, danger, hit);
+    }
+
+    public void damage(BotId id, ServerPlayer player) {
+        var bot = sessions.body(id).orElseThrow();
+        boolean owner = sessions.owner(id).orElseThrow() == player;
+        boolean seen = bot == player || LocalSafety.visible(bot, player);
+        if (!owner && !seen) return;
+        if (bot == player || owner) sessions.watch().damage(id, owner);
+        var cause = seen ? LocalSafety.danger(player) : null;
+        warn(id, player, cause != null ? cause : "incoming damage", true);
+    }
+
     public boolean allow(Ticket ticket, BlockPos pos, String action) {
+        return allow(ticket, pos, action, null);
+    }
+
+    private boolean allow(Ticket ticket, BlockPos pos, String action, BlockPos placement) {
         if (ticket == null || pos == null || !("move".equals(action) || "aim".equals(action))) return false;
         var id = ticket.bot();
         var task = sessions.task(id).orElse(null);
@@ -47,22 +87,89 @@ public final class ActionGuard {
         }
         var bot = sessions.body(id).orElseThrow();
         var owner = sessions.owner(id).orElseThrow();
+        if (escapes.remove(id) != null) ActionDriver.release(bot);
+        if (!task.isCurrent(ticket)) return false;
         if (!WorldWatch.together(bot, owner)) {
             interrupt(id, "we cannot act together here");
             return false;
         }
-        String reason = action.equals("move") ? step(bot, pos) : aim(bot, pos);
-        if (reason != null) {
-            if (reason.equals(BLOCKED)) {
+        var threatened = new HashSet<UUID>();
+        String reason = action.equals("move") ? step(bot, pos) : aim(bot, pos, placement, threatened);
+        if (action.equals("aim") && reason == null && task.plan().getFirst().action().equals("mine_iron")
+                && !safeChange(ticket, pos, "break")) return false;
+        var view = Observation.local(bot.position(), owner.position(), reason == null ? "" : reason, threatened, null);
+        var decision = LawPolicy.decide(view, new Step(action, "", 0), task.isCurrent(ticket), task.held());
+        if (!decision.allowed()) {
+            if (!task.isCurrent(ticket)) return false;
+            if (decision.reason().equals(BLOCKED)) {
                 // A local obstruction can be routed around without invalidating the plan or request.
                 clear(id);
                 ActionDriver.release(bot);
-            } else interrupt(id, reason);
+            } else refuse(id, decision);
             return false;
         }
         if (!task.isCurrent(ticket)) return false;
         held.put(id, new Intent(ticket, pos.immutable(), action, bot.tickCount));
         return true;
+    }
+
+    /** Additional live safety veto at the effect. Skill-specific target, tool and zone checks still apply. */
+    public boolean allowEffect(Ticket ticket, BlockPos aim, BlockPos affected, String effect) {
+        if (ticket == null || aim == null || affected == null) return false;
+        var slot = sessions.task(ticket.bot()).orElse(null);
+        if (slot == null || !slot.isCurrent(ticket)) return false;
+        String action = slot.plan().getFirst().action();
+        if ("break".equals(effect))
+            return action.equals("mine_iron") && affected.equals(aim) && allow(ticket, aim, "aim");
+        return "place".equals(effect) && action.equals("bridge") && aim.distManhattan(affected) == 1
+                && allow(ticket, aim, "aim", affected) && safeChange(ticket, affected, effect);
+    }
+
+    private boolean safeChange(Ticket ticket, BlockPos pos, String effect) {
+        var id = ticket.bot();
+        var slot = sessions.task(id).orElseThrow();
+        var bot = sessions.body(id).orElseThrow();
+        var owner = sessions.owner(id).orElseThrow();
+        var level = bot.level();
+        var cell = new AABB(pos);
+        if (!WorldWatch.loaded(level, cell.inflate(1))) {
+            interrupt(id, "I cannot verify the target");
+            return false;
+        }
+        boolean placing = effect.equals("place");
+        boolean unstable = !placing && level.getBlockState(pos.above()).getBlock() instanceof FallingBlock;
+        if (!placing) for (var side : Direction.values()) {
+            if (side != Direction.DOWN && !level.getFluidState(pos.relative(side)).isEmpty()) unstable = true;
+        }
+        var threatened = new HashSet<UUID>();
+        var danger = placing ? cell.inflate(1, 0, 1) : cell.expandTowards(0, 1, 0);
+        boolean blocked = (placing ? cell : danger).intersects(bot.getBoundingBox());
+        for (var player : level.getEntitiesOfClass(ServerPlayer.class, cell.inflate(3),
+                p -> p != bot && p.isAlive() && !p.isSpectator())) {
+            var box = player.getBoundingBox().expandTowards(LocalSafety.motion(player));
+            if (unstable || danger.intersects(box)) {
+                blocked = true;
+                if (LocalSafety.visible(bot, player)) threatened.add(player.getUUID());
+            }
+        }
+        String reason = unstable ? "a block or liquid could fall" : !blocked ? ""
+                : placing ? "the placement could block an exit" : "the footing could give way";
+        var view = Observation.local(bot.position(), owner.position(), reason, threatened, null);
+        var decision = LawPolicy.decide(view, new Step(effect, "", 1), slot.isCurrent(ticket), slot.held());
+        if (decision.allowed()) return true;
+        refuse(id, decision);
+        return false;
+    }
+
+    private void refuse(BotId id, LawPolicy.Decision decision) {
+        var bot = sessions.body(id).orElseThrow();
+        var owner = sessions.owner(id).orElseThrow();
+        interrupt(id, decision.reason());
+        if (decision.warn().isEmpty()) return;
+        for (var player : LocalSafety.nearby(bot)) {
+            if (player != owner && decision.warn().contains(player.getUUID()))
+                player.sendSystemMessage(Component.literal("Watch out! " + decision.reason() + "."));
+        }
     }
 
     /** End the input without cancelling the route. A stale caller cannot release a replacement. */
@@ -76,6 +183,7 @@ public final class ActionGuard {
 
     public void tick(BotId id) {
         if (sessions.state(id) != SessionManager.State.ONLINE) return;
+        monitor(id);
         var intent = held.get(id);
         if (intent == null) return;
         // Input may have been armed before or after the previous entity tick. Consume it at most once.
@@ -87,7 +195,85 @@ public final class ActionGuard {
         if (!allow(intent.ticket(), intent.pos(), intent.action())) held.remove(id, intent);
     }
 
-    void clear(BotId id) { held.remove(id); }
+    private void clear(BotId id) { held.remove(id); }
+
+    void forget(BotId id) {
+        clear(id);
+        escapes.remove(id);
+        watches.remove(id);
+    }
+
+    private void monitor(BotId id) {
+        var bot = sessions.body(id).orElseThrow();
+        var owner = sessions.owner(id).orElseThrow();
+        var slot = sessions.task(id).orElseThrow();
+        if (!bot.isAlive()) return;
+        boolean blocking = false;
+        for (var player : LocalSafety.nearby(bot)) {
+            var danger = LocalSafety.danger(player);
+            if (danger == null) continue;
+            warn(id, player, danger, false);
+            var motion = LocalSafety.motion(player);
+            if (motion.horizontalDistanceSqr() > 0.0004
+                    && player.getBoundingBox().expandTowards(motion).intersects(bot.getBoundingBox())) blocking = true;
+        }
+        String danger = LocalSafety.danger(bot);
+        if (danger != null) warn(id, bot, danger, false);
+        alert(id); // Expire resolved incidents even without a display subscriber.
+        var escape = escapes.remove(id);
+        if (escape != null) ActionDriver.release(bot);
+        if (!WorldWatch.together(bot, owner) || slot.held() || !slot.plan().isEmpty()) return;
+        if (escape == null && (blocking || LocalSafety.hot(bot, bot.getBoundingBox()))) {
+            for (var direction : Direction.Plane.HORIZONTAL) {
+                var from = bot.blockPosition();
+                var candidate = new Sidestep(from, from.relative(direction), bot.tickCount);
+                if (candidate.safe(bot)) {
+                    escape = candidate;
+                    break;
+                }
+            }
+        }
+        if (escape == null || !escape.safe(bot)) return;
+        var view = Observation.local(bot.position(), owner.position(), "", Set.of(), escape.to());
+        var decision = LawPolicy.decide(view, new Step("escape", "", 0), true, slot.held());
+        if (decision.allowed()) {
+            var delta = Vec3.atBottomCenterOf(decision.landing().orElseThrow()).subtract(bot.position());
+            ActionDriver.sidestep(bot, delta);
+            escapes.put(id, escape);
+        }
+    }
+
+    /** A pinned, level, single-cell escape. Check the swept volume, both floors and stopping room every tick. */
+    private record Sidestep(BlockPos from, BlockPos to, int started) {
+        boolean safe(ServerPlayer bot) {
+            var level = bot.level();
+            var delta = Vec3.atBottomCenterOf(to).subtract(bot.position());
+            if (bot.tickCount - started >= 24 || !bot.onGround() || bot.isPassenger() || bot.isSleeping()
+                    || bot.isSprinting() || bot.isSwimming() || bot.getAbilities().flying || bot.getSpeed() > 0.11
+                    || Math.abs(delta.y) > 1e-5 || delta.horizontalDistanceSqr() < 0.16 * 0.16
+                    || bot.getDeltaMovement().horizontalDistanceSqr() > 0.08 * 0.08) return false;
+            var swept = bot.getBoundingBox().expandTowards(delta);
+            if (!WorldWatch.loaded(level, swept.expandTowards(0, -1, 0).expandTowards(0, 4, 0))
+                    || !support(bot, to) || !level.noCollision(bot, swept) || occupied(bot, swept, entity -> true)
+                    || LocalSafety.falling(bot, swept)) return false;
+            for (var pos : BlockPos.betweenClosed(swept.deflate(1e-5))) {
+                if (!level.getBlockState(pos).isAir() && !(pos.equals(from) && LocalSafety.hot(bot, new AABB(pos))))
+                    return false;
+            }
+            for (var pos : BlockPos.betweenClosed(swept.move(0, -1, 0).deflate(1e-5))) {
+                if (pos.getY() != from.getY() - 1) continue;
+                if (!pos.equals(from.below()) && !pos.equals(to.below())) return false;
+                var floor = level.getBlockState(pos);
+                if (!floor.isCollisionShapeFullBlock(level, pos) || floor.getBlock().getFriction() > 0.6F) return false;
+            }
+            for (var player : level.getEntitiesOfClass(ServerPlayer.class, swept.inflate(1))) {
+                if (player == bot || player.isSpectator()) continue;
+                if (player.getBoundingBox().expandTowards(LocalSafety.motion(player))
+                        .intersects(bot.getBoundingBox().move(delta))) return false;
+            }
+            return true;
+        }
+    }
 
     void interrupt(BotId id, String reason) {
         var owner = sessions.owner(id).orElseThrow();
@@ -137,7 +323,7 @@ public final class ActionGuard {
         return false;
     }
 
-    private static String aim(ServerPlayer bot, BlockPos pos) {
+    private static String aim(ServerPlayer bot, BlockPos pos, BlockPos placement, Set<UUID> threatened) {
         if (!bot.onGround() || !support(bot, bot.blockPosition()) || hazard(bot, bot.getBoundingBox()))
             return "the footing is unsafe";
         var eye = bot.getEyePosition();
@@ -147,11 +333,19 @@ public final class ActionGuard {
         var hit = level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.ANY, bot));
         if (hit.getType() != HitResult.Type.BLOCK || !hit.getBlockPos().equals(pos)
                 || WorldWatch.hazardous(level.getBlockState(pos))) return "the target is not clear";
+        if (placement != null && !pos.relative(hit.getDirection()).equals(placement))
+            return "the placement face changed";
         var point = hit.getLocation();
-        if (occupied(bot, new AABB(eye, point).inflate(1), entity -> {
+        var area = new AABB(eye, point).inflate(1);
+        Predicate<Entity> inRay = entity -> {
             var box = entity.getBoundingBox().inflate(entity.getPickRadius());
             return box.contains(eye) || box.contains(point) || box.clip(eye, point).isPresent();
-        })) return "someone is in the way";
+        };
+        if (occupied(bot, area, inRay)) {
+            for (var player : LocalSafety.nearby(bot))
+                if (inRay.test(player)) threatened.add(player.getUUID());
+            return "the line of sight is blocked";
+        }
         return null;
     }
 

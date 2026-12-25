@@ -8,6 +8,7 @@ import dev.minebot.bot.BotRegistry;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.carpet.CarpetBody;
 import dev.minebot.mixin.ListenerConnection;
+import dev.minebot.survival.LawPolicy;
 import java.text.Normalizer;
 import java.util.Locale;
 import java.util.UUID;
@@ -90,6 +91,7 @@ public final class AiCommand {
         BotId id = targets.getFirst();
         String message = envelope.message();
         String[] words = message.split(" +");
+        if (words[0].equalsIgnoreCase("attack")) throw new IllegalArgumentException(LawPolicy.NO_COMBAT);
         switch (words[0]) {
             case "join", "leave", "status", "stop", "wait" -> {
                 if (words.length != 1) throw usage(words[0]);

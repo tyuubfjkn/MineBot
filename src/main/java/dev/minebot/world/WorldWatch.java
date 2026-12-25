@@ -92,17 +92,14 @@ public final class WorldWatch {
         return new Observation(body.position(), owner.position(), history.bodyHits, history.ownerHits, history.snapshot);
     }
 
-    public void damage(BotId id, boolean ownerHit) {
-        var slot = sessions.task(id).orElseThrow();
+    void damage(BotId id, boolean ownerHit) {
         var history = histories.computeIfAbsent(id, ignored -> new History());
         if (ownerHit) history.ownerHits++;
         else history.bodyHits++;
-        if (!slot.plan().isEmpty() || slot.pending().isPresent())
-            sessions.guard().interrupt(id, ownerHit ? "you took damage" : "I took damage");
     }
 
     public void forget(BotId id) {
-        sessions.guard().clear(id);
+        sessions.guard().forget(id);
         histories.remove(id);
     }
 

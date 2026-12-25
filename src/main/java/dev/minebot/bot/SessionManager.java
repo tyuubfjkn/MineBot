@@ -125,9 +125,8 @@ public final class SessionManager {
     public void onDamage(ServerPlayer player) {
         requireThread();
         for (var session : List.copyOf(sessions.values())) {
-            if (session.player != player && session.owner != player) continue;
             var id = session.binding.id();
-            if (body(id).isPresent()) watch.damage(id, session.owner == player);
+            if (body(id).isPresent()) guard.damage(id, player);
         }
     }
 

@@ -1,6 +1,7 @@
 package dev.minebot.task;
 
 import dev.minebot.bot.BotId;
+import dev.minebot.survival.LawPolicy;
 import dev.minebot.task.Outcome.State;
 import java.util.List;
 import java.util.Objects;
@@ -49,6 +50,10 @@ public final class TaskSlot {
         requireThread();
         if (pending == null || !pending.equals(ticket) || steps == null || steps.isEmpty() || steps.size() > 3)
             return false;
+        if (!steps.stream().allMatch(LawPolicy::order)) {
+            pending = null;
+            return false;
+        }
         var accepted = List.copyOf(steps);
         if (executing != null) {
             retirePlan(State.CANCELLED, "replaced");
@@ -117,6 +122,7 @@ public final class TaskSlot {
     }
 
     public Optional<Ticket> pending() { requireThread(); return Optional.ofNullable(pending); }
+    public boolean held() { requireThread(); return explicitHold || closed; }
     public List<Step> plan() { requireThread(); return plan; }
     public Outcome outcome() { requireThread(); return outcome; }
 

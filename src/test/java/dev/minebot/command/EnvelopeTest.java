@@ -119,6 +119,17 @@ class EnvelopeTest {
         }
     }
 
+    @Test void ownerAttackIsRejectedLocallyEvenWhileWaiting() throws Exception {
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(profiles);
+            for (var target : List.of("player", "zombie")) {
+                var rejected = assertThrows(IllegalArgumentException.class, () -> AiCommand.route(registry,
+                        owner, "MB-Scout {attack " + target + "}", (id, action) -> fail("Attack changed a task")));
+                assertTrue(rejected.getMessage().contains("attack"));
+            }
+        }
+    }
+
     @Test void emergencyStopReachesOnlyOwnedCompanions() throws Exception {
         try (var profiles = ProfileStore.open(world)) {
             var second = new BotId(UUID.randomUUID());

@@ -3,12 +3,21 @@ package dev.minebot.carpet;
 import carpet.fakes.ServerPlayerInterface;
 import dev.minebot.bot.SurvivalRestore;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.phys.Vec3;
 
 public final class ActionDriver {
     private ActionDriver() {}
 
     public interface DigCancellation {
         void minebot$cancelDig();
+    }
+
+    /** One guarded walking input. Do not cancel vanilla momentum or apply a velocity. */
+    public static void sidestep(ServerPlayer bot, Vec3 delta) {
+        if (!bot.level().getServer().isSameThread()) throw new IllegalStateException("Server thread required");
+        if (!SurvivalRestore.managed(bot)) return;
+        var yaw = (float) Math.toDegrees(Math.atan2(-delta.x, delta.z));
+        ((ServerPlayerInterface) bot).getActionPack().look(yaw, 0).setForward(0.4F);
     }
 
     /** Cancel held inputs without undoing velocity, gravity or completed interactions. */
