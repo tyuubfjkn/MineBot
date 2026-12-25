@@ -19,7 +19,7 @@ MineBot 是面向 Minecraft Java 版的 Fabric 服务端模组。玩家用英文
 | 阶段 | 已验证的范围 | 记录 |
 | --- | --- | --- |
 | P0 角色 | 正版验证和白名单开启，两个无 OP 的观察连接各收到同一角色一次。实测主人下线、占位、存档冲突、保留物品开关及关服重启 | [构建](docs/testing/baseline.md) · [模组组合](docs/testing/dedicated.md) · [角色配置](docs/testing/sessions.md) · [重生](docs/testing/rejoin.md) |
-| P1 指挥 | 已验证点名、越权拦截、中英文昵称、重启后恢复、私密查询和急停 | [第一次上线](docs/testing/first-join.md) · [急停记录](docs/testing/stopping.md) |
+| P1 指挥 | 已验证点名、越权拦截、中英文昵称、重启后恢复、私密查询、急停、危险预警与有限让路 | [第一次上线](docs/testing/first-join.md) · [急停](docs/testing/stopping.md) · [三大定律](docs/testing/laws.md) |
 
 [双客户端验收单](docs/testing/vanilla-clients.md)单独记录原版游戏画面。服务端观察连接无法判断名牌遮挡、皮肤和客户端实际渲染。测试均在本机隔离环境中进行。
 
@@ -36,7 +36,7 @@ MineBot 是面向 Minecraft Java 版的 Fabric 服务端模组。玩家用英文
 
 开发目标为 Minecraft 26.4、Java 25、Fabric Loader 0.20.1、Fabric API 0.169.4+26.4 和 Carpet 26.4.1。保持在线身份验证和白名单，不给角色授予 OP。测试使用全新世界、模拟模型和假凭据。
 
-主枝 `MainBranch` 保存源码、自动化测试、构建文件、示例配置和文档。每次提交聚焦一项可验证的改动。外部贡献者可从主枝建立短期分支，通过拉取请求提交变更。请在报告问题时隐去地址、令牌和真实玩家资料。
+主枝 `MainBranch` 保存源码、自动化测试、构建文件、示例配置和文档。每次提交聚焦一项可验证的改动。外部贡献者可从主枝建立短期分支，通过拉取请求提交变更。[参与开发](CONTRIBUTING.md)中列出了复现步骤、测试命令和隐私注意事项。
 
 仅将已验证的发行包作为 GitHub Release 附件发布。世界、日志、私人配置、密钥和外部模组 JAR 均留在本地。
 
