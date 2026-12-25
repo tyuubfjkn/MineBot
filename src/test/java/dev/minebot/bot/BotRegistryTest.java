@@ -101,6 +101,24 @@ class BotRegistryTest {
         }
     }
 
+    @Test void corruptedSkinStillReservesItsValidAliasAfterUnrelatedSave() throws Exception {
+        Path file = config(row(11, owner, 21, "Scout"), row(12, owner, 22, "Nova"), row(13, owner, 23, "Third"));
+        var dir = Files.createDirectories(root.resolve("minebot"));
+        Files.writeString(dir.resolve("profiles.json"), """
+            {"profiles":[{"id":"%s","alias":"Guide","skin":{}},{"id":"%s","alias":"gUiDe"}]}
+            """.formatted(scout.value(), nova.value()));
+        var third = new BotId(uuid(13));
+        for (int load = 0; load < 2; load++) {
+            try (var store = ProfileStore.open(root)) {
+                var registry = BotRegistry.load(file, "fixture", store, guard);
+                assertThrows(IllegalArgumentException.class, () -> registry.resolve(owner, "Guide"));
+                assertEquals(List.of(third), registry.resolve(owner, "all"));
+                if (load == 0) registry.save(owner, third, "Beacon", null);
+                else assertEquals(List.of(third), registry.resolve(owner, "Beacon"));
+            }
+        }
+    }
+
     @Test void failedReplacementKeepsLastCompleteFileAndStaleTempIsIgnored() throws Exception {
         Path tmp = root.resolve("minebot/profiles.json.tmp");
         var store = ProfileStore.open(root);

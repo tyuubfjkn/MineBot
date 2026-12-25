@@ -66,9 +66,10 @@ public final class ProfileStore implements AutoCloseable {
             if (positions.putIfAbsent(id, index) != null) quarantined.add(id);
             try {
                 String name = optionalString(row, "alias");
-                var profile = new Profile(name == null ? null : BotRegistry.alias(name), optionalString(row, "skin"));
-                current.put(id, profile);
-                indexAlias(id, profile);
+                String alias = name == null ? null : BotRegistry.alias(name);
+                // A corrupt skin cannot release a recognizable name to a different companion.
+                indexAlias(id, alias);
+                current.put(id, new Profile(alias, optionalString(row, "skin")));
             } catch (IllegalArgumentException invalid) {
                 quarantined.add(id);
             }
@@ -125,9 +126,9 @@ public final class ProfileStore implements AutoCloseable {
         return value;
     }
 
-    private void indexAlias(BotId id, Profile profile) {
-        if (profile.alias() != null)
-            aliases.computeIfAbsent(BotRegistry.key(profile.alias()), ignored -> new HashSet<>()).add(id);
+    private void indexAlias(BotId id, String alias) {
+        if (alias != null)
+            aliases.computeIfAbsent(BotRegistry.key(alias), ignored -> new HashSet<>()).add(id);
     }
 
     synchronized boolean aliasAvailable(BotId id, String name) {
@@ -160,7 +161,7 @@ public final class ProfileStore implements AutoCloseable {
             if (ids.isEmpty()) aliases.remove(key);
         }
         current.put(id, next);
-        indexAlias(id, next);
+        indexAlias(id, next.alias());
         tail = tail.thenRunAsync(() -> {
             try {
                 persist(id, next);
