@@ -1,0 +1,123 @@
+package dev.minebot.command;
+
+import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.context.CommandContext;
+import dev.minebot.MineBot;
+import dev.minebot.bot.BotId;
+import dev.minebot.bot.BotRegistry;
+import dev.minebot.bot.SessionManager;
+import dev.minebot.carpet.CarpetBody;
+import dev.minebot.mixin.ListenerConnection;
+import java.text.Normalizer;
+import java.util.Locale;
+import java.util.UUID;
+import java.util.function.BiFunction;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
+import net.minecraft.commands.arguments.StringArgument;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
+
+public final class AiCommand {
+    enum SessionAction { JOIN, LEAVE, STATUS }
+
+    private AiCommand() {}
+
+    public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
+        dispatcher.register(Commands.literal("ai")
+                .executes(ctx -> command(ctx, ""))
+                .then(Commands.argument("tail", StringArgument.greedyString())
+                        .executes(ctx -> command(ctx, StringArgument.getString(ctx, "tail")))));
+    }
+
+    private static int command(CommandContext<CommandSourceStack> context, String tail) {
+        var stack = context.getSource();
+        var player = stack.getPlayer();
+        // withEntity (including execute as) can change the caller entity without changing the sender.
+        // In 26.4 withSource returns the original stack only for the identical underlying CommandSource.
+        if (player == null || stack.withSource(player.commandSource()) != stack
+                || !(context.getInput().equals("ai") || context.getInput().startsWith("ai "))) return 0;
+        return dispatch(player, tail);
+    }
+
+    public static int dispatch(ServerPlayer source, String tail) {
+        var server = source.level().getServer();
+        if (!server.isSameThread() || !server.usesAuthentication() || CarpetBody.fake(source)
+                || server.getPlayerList().getPlayer(source.getUUID()) != source || source.isRemoved()
+                || source.hasDisconnected() || source.connection == null || source.connection.player != source
+                || !source.connection.isAcceptingMessages()) return 0;
+        var connection = ((ListenerConnection) source.connection).minebot$connection();
+        if (connection.isMemoryConnection() || CarpetBody.fakeConnection(connection)) return 0;
+        try {
+            var manager = MineBot.sessions(server).orElseThrow(() -> new IllegalArgumentException(
+                    "Companions are unavailable. Check the server registration."));
+            UUID owner = source.getUUID();
+            String result = route(manager.registry(), owner, tail,
+                    (id, action) -> session(manager, owner, id, action));
+            source.sendSystemMessage(Component.literal(result));
+            return 1;
+        } catch (IllegalArgumentException rejected) {
+            source.sendSystemMessage(Component.literal(rejected.getMessage()));
+            return 0;
+        }
+    }
+
+    private static String session(SessionManager manager, UUID owner, BotId id, SessionAction action) {
+        switch (action) {
+            case JOIN -> manager.join(owner, id);
+            case LEAVE -> manager.leave(owner, id);
+            case STATUS -> { }
+        }
+        var state = manager.state(id);
+        return action == SessionAction.STATUS && state == SessionManager.State.ONLINE
+                ? "online and idle" : state.name().toLowerCase(Locale.ROOT);
+    }
+
+    static String route(BotRegistry registry, UUID owner, String tail,
+                        BiFunction<BotId, SessionAction, String> session) {
+        Envelope envelope = Envelope.parse(tail);
+        var targets = registry.resolve(owner, envelope.selector());
+        String selector = Normalizer.normalize(envelope.selector(), Normalizer.Form.NFKC);
+        if (targets.size() != 1 || selector.contains(",") || selector.equalsIgnoreCase("all"))
+            throw new IllegalArgumentException("Name one companion for this command.");
+        BotId id = targets.getFirst();
+        String message = envelope.message();
+        String[] words = message.split(" +");
+        switch (words[0]) {
+            case "join", "leave", "status" -> {
+                if (words.length != 1) throw usage(words[0]);
+                var action = SessionAction.valueOf(words[0].toUpperCase(Locale.ROOT));
+                return registry.displayName(owner, id) + " is " + session.apply(id, action) + ".";
+            }
+            case "rename", "resetname" -> {
+                boolean rename = words[0].equals("rename");
+                if (words.length != (rename ? 2 : 1)) throw usage(rename ? "rename NewName" : "resetname");
+                registry.rename(owner, id, rename ? words[1] : null);
+                return "Companion name set to " + registry.displayName(owner, id) + ".";
+            }
+            case "mine" -> {
+                if (words.length != 3 || !words[1].equals("iron") || !words[2].matches("[1-8]"))
+                    throw new IllegalArgumentException("Use {mine iron N} with a count from 1 to 8.");
+            }
+            case "bridge" -> {
+                if (words.length != 2 || !words[1].matches("[1-5]"))
+                    throw new IllegalArgumentException("Use {bridge N} with a length from 1 to 5.");
+            }
+            case "skin" -> {
+                boolean query = words.length == 2 && (words[1].equals("list")
+                        || words[1].equals("status") || words[1].equals("reset"));
+                if (!query && !(words.length == 3 && words[1].equals("set")))
+                    throw new IllegalArgumentException("Use {skin list}, {skin status}, {skin reset} or {skin set Name}.");
+            }
+            case "follow", "wait", "resume", "return", "retreat", "stop", "deliver", "confirm" -> {
+                if (words.length != 1) throw usage(words[0]);
+            }
+            default -> throw new IllegalArgumentException("Natural language commands are unavailable.");
+        }
+        throw new IllegalArgumentException("This skill is unavailable.");
+    }
+
+    private static IllegalArgumentException usage(String command) {
+        return new IllegalArgumentException("Use {" + command + "}.");
+    }
+}

@@ -10,6 +10,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.Connection;
 import net.minecraft.network.DisconnectionDetails;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.PacketFlow;
@@ -45,6 +46,8 @@ public final class CarpetBody {
     public static boolean reserved(String name) { return NAMESPACE.matcher(name).matches(); }
 
     public static boolean fake(ServerPlayer player) { return player instanceof EntityPlayerMPFake; }
+
+    public static boolean fakeConnection(Connection connection) { return connection instanceof FakeClientConnection; }
 
     public static boolean matches(ServerPlayer player, Binding binding) {
         return fake(player) && binding.body().equals(player.getUUID())

@@ -2,6 +2,7 @@ package dev.minebot;
 
 import dev.minebot.bot.SessionManager;
 import dev.minebot.bot.SurvivalRestore;
+import dev.minebot.command.AiCommand;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -11,6 +12,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import net.fabricmc.api.ModInitializer;
+import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
@@ -28,6 +30,7 @@ public final class MineBot implements ModInitializer {
 
     @Override
     public void onInitialize() {
+        CommandRegistrationCallback.EVENT.register((dispatcher, context, selection) -> AiCommand.register(dispatcher));
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
             Path config = FabricLoader.getInstance().getConfigDir().resolve("minebot/bots.json");
             Path world = server.getWorldPath(LevelResource.ROOT);

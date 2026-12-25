@@ -116,7 +116,8 @@ public final class BotRegistry {
         String normalized = Normalizer.normalize(name, Normalizer.Form.NFKC);
         if (normalized.isEmpty() || key(normalized).equals("all") || normalized.codePoints().anyMatch(c ->
                 Character.isWhitespace(c) || Character.isSpaceChar(c) || Character.isISOControl(c)
-                        || Character.getType(c) == Character.FORMAT || c == ',' || c == '{' || c == '}'))
+                        || Character.getType(c) == Character.FORMAT || Character.getType(c) == Character.SURROGATE
+                        || c == ',' || c == '{' || c == '}'))
             throw new IllegalArgumentException("Invalid companion alias");
         return normalized;
     }
@@ -168,10 +169,30 @@ public final class BotRegistry {
     }
 
     public synchronized void save(UUID owner, BotId id, String alias, String skin) {
-        Binding b = binding(owner, id);
+        save(binding(owner, id), alias, skin);
+    }
+
+    private void save(Binding b, String alias, String skin) {
         String current = alias == null ? b.name() : alias(alias);
         if (!available(b, current)) throw unavailable();
-        profiles.save(id, alias, skin);
+        profiles.save(b.id(), alias, skin);
+    }
+
+    public synchronized String displayName(UUID owner, BotId id) {
+        Binding b = binding(owner, id);
+        String alias = profiles.get(id).alias();
+        return alias == null ? b.name() : alias;
+    }
+
+    /** A null nickname restores the registered game name. Each edit preserves the other appearance field. */
+    public synchronized void rename(UUID owner, BotId id, String alias) {
+        Binding b = binding(owner, id);
+        save(b, alias, profiles.get(id).skin());
+    }
+
+    public synchronized void setSkin(UUID owner, BotId id, String skin) {
+        Binding b = binding(owner, id);
+        save(b, profiles.get(id).alias(), skin);
     }
 
     private static IllegalArgumentException unavailable() {

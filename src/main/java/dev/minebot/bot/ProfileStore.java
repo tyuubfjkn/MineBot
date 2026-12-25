@@ -150,7 +150,9 @@ public final class ProfileStore implements AutoCloseable {
         Objects.requireNonNull(id.value());
         if (id.value().equals(new UUID(0, 0))) throw new IllegalArgumentException("Invalid companion ID");
         Profile old = get(id);
-        if (skin != null && skin.isBlank()) throw new IllegalArgumentException("Invalid skin");
+        if (skin != null && (skin.isBlank()
+                || skin.codePoints().anyMatch(c -> Character.getType(c) == Character.SURROGATE)))
+            throw new IllegalArgumentException("Invalid skin");
         var next = new Profile(alias == null ? null : BotRegistry.alias(alias), skin);
         if (next.alias() != null && !aliasAvailable(id, next.alias()))
             throw new IllegalArgumentException("Alias in use");

@@ -1,0 +1,146 @@
+package dev.minebot.command;
+
+import dev.minebot.bot.BotId;
+import dev.minebot.bot.BotRegistry;
+import dev.minebot.bot.ProfileStore;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import static org.junit.jupiter.api.Assertions.*;
+
+class EnvelopeTest {
+    @TempDir Path world;
+    final UUID owner = new UUID(0, 1);
+    final UUID friend = new UUID(0, 2);
+    final BotId scout = new BotId(new UUID(0, 11));
+    final BotId nova = new BotId(new UUID(0, 12));
+
+    BotRegistry registry(ProfileStore profiles) throws IOException {
+        var config = Files.writeString(world.resolve("bots.json"), """
+            {"bots":[%s,%s]}
+            """.formatted(row(scout, owner, 21, "MB-Scout"), row(nova, friend, 22, "MB-Nova")));
+        return BotRegistry.load(config, "fixture", profiles, (b, name) -> BotRegistry.Verdict.VERIFIED);
+    }
+
+    String row(BotId id, UUID player, int body, String name) {
+        return """
+            {"world":"fixture","id":"%s","owner":"%s","body":"%s","name":"%s",
+             "camp":{"dimension":"minecraft:overworld","x":0,"y":72,"z":0}}
+            """.formatted(id.value(), player, new UUID(0, body), name);
+    }
+
+    @Test void malformedRenameCannotTurnIntoAQuestionMarkOnDisk() throws Exception {
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(profiles);
+            for (String invalid : List.of("bad\ud800", "bad\udc00")) {
+                assertThrows(IllegalArgumentException.class, () -> registry.save(owner, scout, invalid, "Copper"));
+            }
+            registry.save(friend, nova, "Nova", "Copper");
+        }
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(profiles);
+            assertEquals(List.of(nova), registry.resolve(friend, "Nova"));
+            assertThrows(IllegalArgumentException.class, () -> registry.resolve(owner, "bad?"));
+            assertEquals(List.of(scout), registry.resolve(owner, "MB-Scout"));
+        }
+    }
+
+    @Test void malformedSkinCannotChangeAnExistingProfile() throws Exception {
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(profiles);
+            registry.save(owner, scout, "Scout", "Copper");
+            assertThrows(IllegalArgumentException.class, () -> registry.setSkin(owner, scout, "bad\ud800"));
+            assertEquals(new ProfileStore.Profile("Scout", "Copper"), profiles.get(scout));
+        }
+    }
+
+    @Test void preexistingEscapedSurrogatePreventsRewritingTheWorldProfiles() throws Exception {
+        Path file = Files.createDirectories(world.resolve("minebot")).resolve("profiles.json");
+        String original = """
+            {"profiles":[{"id":"%s","alias":"broken\\ud800"},{"id":"%s","alias":"Nova"}]}
+            """.formatted(scout.value(), nova.value());
+        Files.writeString(file, original);
+        assertThrows(IOException.class, () -> {
+            try (var profiles = ProfileStore.open(world)) {
+                registry(profiles).save(friend, nova, "NewNova", "Copper");
+            }
+        });
+        assertEquals(original, Files.readString(file));
+    }
+
+    @Test void rejectBeforeSnapshot() throws Exception {
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(profiles);
+            registry.save(owner, scout, "Scout", "DefaultSkin");
+            var before = profiles.get(scout);
+            for (var tail : List.of("Scout {}", "{join}", "MB-Scout {leave}", "Missing {join}",
+                    "Scout,MB-Nova {leave}", "Scout,Missing {rename New}", "Scout {leave",
+                    "Scout leave}", "Scout {leave} x", "Scout {{join}}", "Scout {rename}",
+                    "Scout {join extra}", "Scout {mine iron 9}", "Scout {bridge 0}",
+                    "Scout {mine iron 2 extra}", "Scout {skin set}", "Scout {bridge 3\n}",
+                    "Hey Scout, leave", "Scout {rename ＡＬＬ}", "Scout {rename MB-Nova}")) {
+                assertThrows(IllegalArgumentException.class, () -> AiCommand.route(registry, owner,
+                        tail, (id, action) -> fail("Session action for " + tail)), tail);
+            }
+            assertThrows(IllegalArgumentException.class, () -> AiCommand.route(registry, friend,
+                    "Scout {status}", (id, action) -> fail("Leaked status")));
+            assertEquals(before, profiles.get(scout));
+            assertEquals(List.of(scout), registry.resolve(owner, "Scout"));
+        }
+    }
+
+    @Test void unavailableSkillsAndFreeTextRemainDistinct() throws Exception {
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(profiles);
+            for (var message : List.of("stop", "follow", "resume", "mine iron 8", "bridge 5", "skin set Frostfox")) {
+                var unsupported = assertThrows(IllegalArgumentException.class, () -> AiCommand.route(
+                        registry, owner, "MB-Scout {" + message + "}", (id, action) -> fail("Unexpected action")));
+                assertTrue(unsupported.getMessage().contains("skill"), message);
+            }
+            for (var message : List.of("Don't stop", "Stop after mining", "Why did you stop?",
+                    "Mine three blocks from this iron vein, then come back.")) {
+                assertEquals(message, Envelope.parse("MB-Scout {" + message + "}").message());
+                var unavailable = assertThrows(IllegalArgumentException.class, () -> AiCommand.route(
+                        registry, owner, "MB-Scout {" + message + "}", (id, action) -> fail("Unexpected action")));
+                assertTrue(unavailable.getMessage().contains("language"), message);
+            }
+        }
+    }
+
+    @Test void renameResetAndRejoinKeepIdentityAndSkin() throws Exception {
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(profiles);
+            registry.save(owner, scout, null, "Copper");
+            var observed = new ArrayList<AiCommand.SessionAction>();
+            java.util.function.BiFunction<BotId, AiCommand.SessionAction, String> session = (id, action) -> {
+                assertEquals(scout, id);
+                observed.add(action);
+                return "offline";
+            };
+            AiCommand.route(registry, owner, "MB-Scout {rename Scout}", session);
+            AiCommand.route(registry, owner, "Scout {rename MineBot}", session);
+            assertThrows(IllegalArgumentException.class, () -> AiCommand.route(registry, owner, "Scout {status}", session));
+            assertTrue(AiCommand.route(registry, owner, "MineBot {status}", session).contains("offline"));
+            AiCommand.route(registry, owner, "MineBot {join}", session);
+            AiCommand.route(registry, owner, "MineBot {leave}", session);
+            AiCommand.route(registry, owner, "MineBot {rename 小石頭}", session);
+            assertEquals(new ProfileStore.Profile("小石頭", "Copper"), profiles.get(scout));
+            registry.setSkin(owner, scout, "Frostfox");
+            assertEquals(new ProfileStore.Profile("小石頭", "Frostfox"), profiles.get(scout));
+            AiCommand.route(registry, owner, "小石頭 {resetname}", session);
+            AiCommand.route(registry, owner, "MB-Scout {join}", session);
+            assertThrows(IllegalArgumentException.class, () -> registry.rename(friend, scout, "Hijacked"));
+            assertEquals(List.of(AiCommand.SessionAction.STATUS, AiCommand.SessionAction.JOIN,
+                    AiCommand.SessionAction.LEAVE, AiCommand.SessionAction.JOIN), observed);
+        }
+        try (var profiles = ProfileStore.open(world)) {
+            assertEquals(List.of(scout), registry(profiles).resolve(owner, "MB-Scout"));
+            assertEquals(new ProfileStore.Profile(null, "Frostfox"), profiles.get(scout));
+        }
+    }
+}
