@@ -19,11 +19,13 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.gametest.framework.GameTestSequence;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.storage.LevelResource;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 public final class MineIronTest {
@@ -172,7 +174,56 @@ public final class MineIronTest {
                     test.assertValueEqual(bot.getInventory().countItem(Items.RAW_IRON), 3, "Natural pickups");
                 });
         approachAndSilk(test, sequence, owner.player, other.player, bot, slot, feet);
+        overflow(test, sequence, owner, bot, slot, root, 4, true, false);
+        overflow(test, sequence, owner, bot, slot, root, 5, false, false);
+        overflow(test, sequence, owner, bot, slot, root, 6, false, true);
         sequence.thenSucceed();
+    }
+
+    private static void overflow(GameTestHelper test, GameTestSequence sequence, OverheadTest.Viewer owner,
+                                 ServerPlayer bot, TaskSlot slot, BlockPos root, int previous,
+                                 boolean capped, boolean silk) {
+        var level = bot.level();
+        var inventory = bot.getInventory();
+        sequence.thenExecute(() -> {
+            bot.snapTo(Vec3.atBottomCenterOf(root.north(3)), 0, 0);
+            bot.setOnGround(true);
+            for (var item : level.getEntitiesOfClass(ItemEntity.class, new AABB(root).inflate(4))) item.discard();
+            for (int i = 0; i < inventory.getNonEquipmentItems().size(); i++)
+                inventory.setItem(i, new ItemStack(Items.DIRT, 64));
+            inventory.setSelectedSlot(0);
+            var pick = new ItemStack(Items.STONE_PICKAXE);
+            var ench = bot.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
+            if (silk) pick.enchant(ench.getOrThrow(Enchantments.SILK_TOUCH), 1);
+            else if (!capped) pick.enchant(ench.getOrThrow(Enchantments.FORTUNE), 3);
+            inventory.setSelectedItem(pick);
+            inventory.setItem(1, silk ? ItemStack.EMPTY : new ItemStack(Items.RAW_IRON, capped ? 63 : 60));
+            level.setBlockAndUpdate(root, Blocks.IRON_ORE.defaultBlockState());
+            level.setBlockAndUpdate(root.west(), Blocks.DEEPSLATE_IRON_ORE.defaultBlockState());
+            for (int dx = 0; dx <= 1; dx++)
+                level.setBlockAndUpdate(root.west(dx).above(), (capped ? Blocks.STONE : Blocks.AIR).defaultBlockState());
+            owner.literals.clear();
+            owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(root));
+            test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Dig {mine iron 2}"), 1, owner.message);
+        }).thenWaitUntil(() -> test.assertTrue(breaks > previous, slot.status()))
+                .thenExecuteAfter(2, () -> {
+                    var drops = level.getEntitiesOfClass(ItemEntity.class, new AABB(root).inflate(2));
+                    test.assertTrue(!drops.isEmpty(), "No first drop");
+                    if (!capped) drops.forEach(ItemEntity::setNeverPickUp);
+                }).thenExecuteAfter(65, () -> {
+                    test.assertValueEqual(breaks, previous + 1, "Reused space for uncollected drops");
+                    test.assertTrue(level.getBlockState(root.west()).is(Blocks.DEEPSLATE_IRON_ORE), "Second ore lost");
+                    if (capped) {
+                        test.assertValueEqual(inventory.countItem(Items.RAW_IRON), 63, "Forced collection");
+                        test.assertTrue(owner.literals.stream().anyMatch(text -> text.contains("drops")), "No pickup warning");
+                    }
+                    var pause = slot.pause().orElseThrow();
+                    test.assertTrue(pause.gaps().containsKey(Needs.Kind.SPACE), "Missed drops did not reserve space");
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Dig {resume}"), 0, "Reused reserve");
+                    inventory.setItem(2, ItemStack.EMPTY);
+                    test.assertTrue(pause.gaps().isEmpty(), "Extra capacity not recognized");
+                    AiCommand.dispatch(owner.player, "MB-Dig {stop}");
+                });
     }
 
     private static void approachAndSilk(GameTestHelper test, GameTestSequence sequence, ServerPlayer owner,
