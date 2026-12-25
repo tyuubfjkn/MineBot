@@ -6,14 +6,13 @@ import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTestHelper;
-import net.minecraft.network.DisconnectionDetails;
-import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerPlayer;
@@ -35,10 +34,11 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 public final class RestoreTest {
+    private static final int TIMEOUT = 1200;
     private static final BotId ID = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000099"));
 
-    @GameTest(environment = "minebot-gametest:restore", maxTicks = 1200)
-    public void injuredRejoinKeepsInventory(GameTestHelper test) {
+    @GameTest(environment = "minebot-gametest:restore", maxTicks = TIMEOUT)
+    public void injuredRejoinKeepsInventory(GameTestHelper test) throws ReflectiveOperationException {
         var level = test.getLevel();
         var server = level.getServer();
         server.setUsesAuthentication(true);
@@ -49,6 +49,7 @@ public final class RestoreTest {
         test.setBlock(2, 0, 1, Blocks.STONE);
         var profile = new GameProfile(UUID.randomUUID(), "Keeper");
         var owner = new ServerPlayer(server, level, profile, ClientInformation.createDefault());
+        var fixture = new SessionFixture(test, owner);
         owner.snapTo(Vec3.atBottomCenterOf(camp.west()), 0, 0);
         server.getPlayerList().placeNewPlayer(new FakeClientConnection(PacketFlow.SERVERBOUND), owner,
                 CommonListenerCookie.createInitial(profile, false));
@@ -67,14 +68,15 @@ public final class RestoreTest {
                 throw new AssertionError(ex);
             }
         });
-        test.startSequence().thenWaitUntil(() -> test.assertTrue(loaded.isDone(), "Loading"))
-                .thenExecute(() -> run(test, owner, camp, loaded.join().bind(server, Thread::startVirtualThread)));
+        fixture.whenReady(test, loaded, manager -> run(test, owner, camp, manager, fixture));
     }
 
-    private void run(GameTestHelper test, ServerPlayer owner, BlockPos camp, SessionManager manager) {
+    private void run(GameTestHelper test, ServerPlayer owner, BlockPos camp, SessionManager manager,
+                     SessionFixture fixture) {
         var level = owner.level();
         var rules = level.getGameRules();
         boolean original = rules.get(GameRules.KEEP_INVENTORY);
+        fixture.defer(() -> rules.set(GameRules.KEEP_INVENTORY, original, level.getServer()));
         var away = Vec3.atBottomCenterOf(camp.east());
         var sequence = test.startSequence();
         manager.join(owner.getUUID(), ID);
@@ -100,14 +102,18 @@ public final class RestoreTest {
                 });
         for (boolean keep : new boolean[]{true, false}) {
             BlockPos respawn = keep ? camp.north() : camp;
+            var check = new PickaxeCheck(test, camp, keep);
             sequence.thenExecute(() -> {
                 rules.set(GameRules.KEEP_INVENTORY, keep, level.getServer());
                 var bot = manager.body(ID).orElseThrow();
+                test.assertTrue(check.drops().isEmpty(), "Unexpected pickaxe before death");
                 bot.setRespawnPosition(new ServerPlayer.RespawnConfig(
                         LevelData.RespawnData.of(level.dimension(), respawn, 0, 0), true), false);
                 test.assertTrue(bot.connection.hasClientLoaded(), "Fake client did not finish loading");
                 test.assertTrue(bot.hurtServer(level, level.damageSources().genericKill(), Float.MAX_VALUE),
                         "Lethal damage was rejected");
+                check.onDeath();
+                check.assertInventory(bot);
             }).thenWaitUntil(() -> {
                 manager.tick();
                 test.assertValueEqual(manager.state(ID), SessionManager.State.OFFLINE, "Death logout");
@@ -120,18 +126,17 @@ public final class RestoreTest {
                         test.assertValueEqual(manager.state(ID), SessionManager.State.OFFLINE, "Changed keep rule");
                         rules.set(GameRules.KEEP_INVENTORY, keep, level.getServer());
                     });
-            sequence.thenExecute(() -> manager.join(owner.getUUID(), ID))
-                    .thenWaitUntil(() -> test.assertValueEqual(manager.state(ID), SessionManager.State.ONLINE, "Respawn"))
+            // Retry after the 40-tick vanilla pickup delay would have expired.
+            sequence.thenExecuteAfter(65, () -> {
+                check.assertDrops();
+                manager.join(owner.getUUID(), ID);
+            }).thenWaitUntil(() -> test.assertValueEqual(manager.state(ID), SessionManager.State.ONLINE, "Respawn"))
                     .thenExecute(() -> {
                         var bot = manager.body(ID).orElseThrow();
                         test.assertValueEqual(bot.blockPosition(), respawn, "Vanilla respawn point");
                         test.assertValueEqual(bot.getHealth(), bot.getMaxHealth(), "Respawn health");
                         test.assertValueEqual(bot.getFoodData().getFoodLevel(), 20, "Respawn food");
-                        int carried = bot.getInventory().countItem(Items.IRON_PICKAXE);
-                        int dropped = level.getEntitiesOfClass(ItemEntity.class, new AABB(camp).inflate(5)).stream()
-                                .filter(e -> e.getItem().is(Items.IRON_PICKAXE)).mapToInt(e -> e.getItem().getCount()).sum();
-                        test.assertValueEqual(carried, keep ? 1 : 0, "Kept pickaxes");
-                        test.assertValueEqual(carried + dropped, 1, "Total pickaxes after death");
+                        check.assertInventory(bot);
                     });
         }
         var server = level.getServer();
@@ -139,6 +144,10 @@ public final class RestoreTest {
         int originalRadius = rules.get(GameRules.RESPAWN_RADIUS);
         sequence.thenExecute(() -> {
             // With no bed, an obstructed world spawn cannot justify searching or generating another chunk.
+            fixture.defer(() -> {
+                server.setRespawnData(originalSpawn);
+                rules.set(GameRules.RESPAWN_RADIUS, originalRadius, server);
+            });
             server.setRespawnData(LevelData.RespawnData.of(level.dimension(), camp.east(), 0, 0));
             rules.set(GameRules.RESPAWN_RADIUS, 0, server);
             test.setBlock(3, 1, 2, Blocks.STONE);
@@ -152,21 +161,68 @@ public final class RestoreTest {
                 .thenWaitUntil(() -> test.assertTrue(manager.state(ID) != SessionManager.State.JOINING, "World spawn"))
                 .thenExecute(() -> {
                     var status = manager.state(ID);
-                    if (status != SessionManager.State.OFFLINE) manager.stop();
                     test.assertValueEqual(status, SessionManager.State.OFFLINE, "Obstructed world spawn");
                     test.setBlock(3, 1, 2, Blocks.AIR);
                     manager.join(owner.getUUID(), ID);
                 }).thenWaitUntil(() -> test.assertValueEqual(manager.state(ID), SessionManager.State.ONLINE, "No bed"))
                 .thenExecute(() -> {
                     test.assertValueEqual(manager.body(ID).orElseThrow().blockPosition(), camp.east(), "World spawn");
-                    server.setRespawnData(originalSpawn);
-                    rules.set(GameRules.RESPAWN_RADIUS, originalRadius, server);
-                    rules.set(GameRules.KEEP_INVENTORY, original, server);
-                    boundaryBed(test, manager, owner, camp);
+                    boundaryBed(test, manager, owner, camp, fixture);
                 });
     }
 
-    private void boundaryBed(GameTestHelper test, SessionManager manager, ServerPlayer owner, BlockPos camp) {
+    private static final class PickaxeCheck {
+        private final GameTestHelper test;
+        private final AABB area;
+        private final boolean keep;
+        private ItemEntity drop;
+
+        PickaxeCheck(GameTestHelper test, BlockPos camp, boolean keep) {
+            this.test = test;
+            area = new AABB(camp).inflate(5);
+            this.keep = keep;
+        }
+
+        List<ItemEntity> drops() {
+            return test.getLevel().getEntitiesOfClass(ItemEntity.class, area, e -> e.getItem().is(Items.IRON_PICKAXE));
+        }
+
+        void onDeath() {
+            if (!keep) {
+                var fresh = drops();
+                test.assertValueEqual(fresh.size(), 1, "Fresh drop");
+                drop = fresh.getFirst();
+                // Keep this one real drop on its block and out of both players' inventories.
+                drop.setDeltaMovement(Vec3.ZERO);
+                drop.setPickUpDelay(TIMEOUT);
+            }
+        }
+
+        void assertInventory(ServerPlayer bot) {
+            int carried = bot.getInventory().countItem(Items.IRON_PICKAXE);
+            test.assertValueEqual(carried, keep ? 1 : 0, "Kept pickaxes");
+            if (keep) {
+                var pick = bot.getInventory().getItem(0);
+                test.assertTrue(pick.is(Items.IRON_PICKAXE), "Kept pickaxe slot");
+                test.assertValueEqual(pick.getDamageValue(), 47, "Kept damage");
+            }
+            test.assertValueEqual(carried + assertDrops(), 1, "Total pickaxes after death");
+        }
+
+        int assertDrops() {
+            var current = drops();
+            test.assertValueEqual(current.size(), keep ? 0 : 1, "Dropped pickaxes");
+            if (!keep) {
+                test.assertTrue(current.getFirst() == drop, "Original death drop");
+                test.assertValueEqual(drop.getItem().getCount(), 1, "Dropped stack");
+                test.assertValueEqual(drop.getItem().getDamageValue(), 47, "Dropped damage");
+            }
+            return current.stream().mapToInt(entity -> entity.getItem().getCount()).sum();
+        }
+    }
+
+    private void boundaryBed(GameTestHelper test, SessionManager manager, ServerPlayer owner, BlockPos camp,
+                             SessionFixture fixture) {
         var level = owner.level();
         var chunks = level.getChunkSource();
         int z = camp.getZ() >> 4;
@@ -198,12 +254,12 @@ public final class RestoreTest {
                 .thenExecute(() -> {
                     boolean loaded = chunks.getChunkNow(east, z) != null;
                     boolean spawned = level.getServer().getPlayerList().getPlayer(bot.getUUID()) != null;
-                    if (loaded || spawned) manager.stop();
                     test.assertTrue(!loaded, "Bed search loaded the neighbouring chunk");
                     test.assertTrue(!spawned && manager.state(ID) == SessionManager.State.OFFLINE,
                             "Bed search admitted a body beside an unloaded chunk");
                     // Simulate an arriving player's chunk subscription only after observing the refusal.
                     chunks.addTicketWithRadius(TicketType.PLAYER_LOADING, neighbour, 0);
+                    fixture.defer(() -> chunks.removeTicketWithRadius(TicketType.PLAYER_LOADING, neighbour, 0));
                 }).thenWaitUntil(() -> test.assertTrue(chunks.getChunkNow(east, z) != null, "Player chunk loading"))
                 .thenExecute(() -> {
                     chunks.getChunkNow(east, z).setBlockState(head.east().below(),
@@ -211,10 +267,7 @@ public final class RestoreTest {
                     manager.join(owner.getUUID(), ID);
                 }).thenWaitUntil(() -> test.assertValueEqual(manager.state(ID), SessionManager.State.ONLINE, "Bed retry"))
                 .thenExecute(() -> {
-                    chunks.removeTicketWithRadius(TicketType.PLAYER_LOADING, neighbour, 0);
                     test.assertValueEqual(manager.body(ID).orElseThrow().blockPosition(), head.east(), "Bedside");
-                    manager.stop();
-                    owner.connection.onDisconnect(new DisconnectionDetails(Component.literal("Done")));
                 }).thenSucceed();
     }
 }

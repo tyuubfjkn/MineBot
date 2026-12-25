@@ -18,8 +18,6 @@ import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTestHelper;
-import net.minecraft.network.DisconnectionDetails;
-import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
@@ -38,7 +36,7 @@ public final class StopTest {
     private static final List<Step> FOLLOW = List.of(new Step("follow", "owner", 0));
 
     @GameTest(environment = "minebot-gametest:stop", maxTicks = 500)
-    public void stopInputsAndDelayedBreak(GameTestHelper test) {
+    public void stopInputsAndDelayedBreak(GameTestHelper test) throws ReflectiveOperationException {
         var level = test.getLevel();
         var server = level.getServer();
         server.setUsesAuthentication(true);
@@ -50,6 +48,7 @@ public final class StopTest {
         }
         var profile = new GameProfile(UUID.randomUUID(), "Instructor");
         var owner = new ServerPlayer(server, level, profile, ClientInformation.createDefault());
+        var fixture = new SessionFixture(test, owner);
         owner.snapTo(Vec3.atBottomCenterOf(camp.west()), 0, 0);
         server.getPlayerList().placeNewPlayer(new FakeClientConnection(PacketFlow.SERVERBOUND), owner,
                 CommonListenerCookie.createInitial(profile, false));
@@ -70,15 +69,13 @@ public final class StopTest {
                 throw new AssertionError(ex);
             }
         });
-        test.startSequence().thenWaitUntil(() -> test.assertTrue(loaded.isDone(), "Loading"))
-                .thenExecute(() -> {
-                    var manager = loaded.join().bind(server, Thread::startVirtualThread);
-                    manager.join(profile.id(), ID);
-                    test.assertValueEqual(manager.state(ID), SessionManager.State.JOINING, "Joining");
-                    manager.stop(profile.id(), ID);
-                    test.startSequence().thenWaitUntil(() -> test.assertTrue(manager.body(ID).isPresent(), "Joining"))
-                            .thenExecute(() -> exercise(test, owner, camp, manager));
-                });
+        fixture.whenReady(test, loaded, manager -> {
+            manager.join(profile.id(), ID);
+            test.assertValueEqual(manager.state(ID), SessionManager.State.JOINING, "Joining");
+            manager.stop(profile.id(), ID);
+            test.startSequence().thenWaitUntil(() -> test.assertTrue(manager.body(ID).isPresent(), "Joining"))
+                    .thenExecute(() -> exercise(test, owner, camp, manager));
+        });
     }
 
     private static void exercise(GameTestHelper test, ServerPlayer owner, BlockPos camp, SessionManager manager) {
@@ -161,8 +158,6 @@ public final class StopTest {
                     var last = next.begin(UUID.randomUUID());
                     manager.leave(id, ID);
                     test.assertTrue(!next.accept(last, FOLLOW), "Stale result after logout");
-                    owner.connection.onDisconnect(new DisconnectionDetails(Component.literal("Test logout")));
-                    manager.stop();
                     test.assertTrue(level.isEmptyBlock(control), "Unmanaged delayed break was cancelled");
                     test.assertTrue(level.getBlockState(target).is(Blocks.COBBLESTONE), "Delayed break survived stop");
                 }).thenSucceed();
