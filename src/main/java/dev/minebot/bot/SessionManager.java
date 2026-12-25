@@ -3,6 +3,7 @@ package dev.minebot.bot;
 import dev.minebot.bot.BotRegistry.Binding;
 import dev.minebot.carpet.ActionDriver;
 import dev.minebot.carpet.CarpetBody;
+import dev.minebot.display.OverheadStatus;
 import dev.minebot.task.TaskSlot;
 import dev.minebot.world.ActionGuard;
 import dev.minebot.world.WorldWatch;
@@ -84,6 +85,7 @@ public final class SessionManager {
     private final Map<BotId, CompletableFuture<Void>> pending = new HashMap<>();
     private final WorldWatch watch = new WorldWatch(this);
     private final ActionGuard guard = new ActionGuard(this);
+    private final OverheadStatus overhead = new OverheadStatus(this);
     private boolean stopped;
 
     private SessionManager(MinecraftServer server, Prepared data, Executor io) {
@@ -144,8 +146,10 @@ public final class SessionManager {
 
     public void onTransition(ServerPlayer player, String reason) {
         requireThread();
+        overhead.stopTracking(null, player);
         for (var session : List.copyOf(sessions.values())) {
             if (session.state == State.LEAVING || session.owner != player && session.player != player) continue;
+            if (session.player == player) overhead.remove(session.binding.id());
             watch.forget(session.binding.id());
             session.task = session.task.transition(reason);
         }
@@ -206,6 +210,7 @@ public final class SessionManager {
         Session session = sessions.get(id);
         if (session == null || session.state == State.LEAVING) return;
         session.state = State.LEAVING;
+        overhead.remove(id);
         session.task.close();
         // An outstanding admission owns its own cleanup, including reentrant cancellation during placement.
         if (session.player == null) return;
@@ -217,6 +222,7 @@ public final class SessionManager {
         session.task.close();
         var id = session.binding.id();
         if (sessions.remove(id, session)) {
+            overhead.remove(id);
             watch.forget(id);
             pending.put(id, session.restore.finish());
         }
@@ -224,14 +230,28 @@ public final class SessionManager {
 
     public void onLeave(ServerPlayer player) {
         requireThread();
+        overhead.stopTracking(null, player);
         if (!CarpetBody.fake(player)) data.identity.remember(player.nameAndId());
         for (Session session : List.copyOf(sessions.values())) {
             if (session.owner == player) leave(session.binding.id());
             if (session.player == player) {
+                overhead.remove(session.binding.id());
                 session.state = State.LEAVING;
                 session.task.close();
             }
         }
+    }
+
+    public void onStopTracking(ServerPlayer body, ServerPlayer viewer) {
+        requireThread();
+        overhead.stopTracking(body, viewer);
+    }
+
+    public void updateDisplays() {
+        requireThread();
+        for (Session session : sessions.values())
+            if (session.state == State.ONLINE && !session.restore.died())
+                overhead.tick(session.binding.id(), session.player, session.task);
     }
 
     public void tick() {

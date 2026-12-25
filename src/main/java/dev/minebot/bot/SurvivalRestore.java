@@ -80,6 +80,9 @@ public final class SurvivalRestore {
         return LIVE.containsKey(bot);
     }
 
+    // Carpet resets health before the queued disconnect, so isAlive() alone cannot guard displays.
+    boolean died() { return keepOnDeath != null; }
+
     public static void onDeath(ServerPlayer bot) {
         var state = LIVE.get(bot);
         if (state != null) {

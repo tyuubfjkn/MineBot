@@ -18,6 +18,7 @@ import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.networking.v1.EntityTrackingEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -55,6 +56,11 @@ public final class MineBot implements ModInitializer {
                 if (prepared != null) activate(server, prepared);
             }
             sessions(server).ifPresent(SessionManager::tick);
+        });
+        ServerTickEvents.END_SERVER_TICK.register(server -> sessions(server).ifPresent(SessionManager::updateDisplays));
+        EntityTrackingEvents.STOP_TRACKING.register((entity, viewer) -> {
+            if (entity instanceof ServerPlayer body)
+                sessions(viewer.level().getServer()).ifPresent(manager -> manager.onStopTracking(body, viewer));
         });
         ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, base, taken, blocked) -> {
             if (entity instanceof ServerPlayer player && !blocked && taken > 0)

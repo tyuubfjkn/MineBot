@@ -7,8 +7,10 @@ import dev.minebot.bot.BotId;
 import dev.minebot.bot.BotRegistry;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.carpet.CarpetBody;
+import dev.minebot.display.StatusText;
 import dev.minebot.mixin.ListenerConnection;
 import dev.minebot.survival.LawPolicy;
+import dev.minebot.survival.Vitals;
 import java.text.Normalizer;
 import java.util.Locale;
 import java.util.UUID;
@@ -69,7 +71,15 @@ public final class AiCommand {
             case LEAVE -> manager.leave(owner, id);
             case STOP -> manager.stop(owner, id);
             case WAIT -> manager.waitHere(owner, id);
-            case STATUS -> { }
+            case STATUS -> {
+                var bot = manager.body(id).orElse(null);
+                if (bot != null) {
+                    var slot = manager.task(id).orElseThrow();
+                    return "online and " + slot.status() + ". "
+                            + StatusText.details(slot, Vitals.read(bot), manager.guard().alert(id).name())
+                            + " · " + Vitals.equipment(bot);
+                }
+            }
         }
         var state = manager.state(id);
         if (state == SessionManager.State.ONLINE)

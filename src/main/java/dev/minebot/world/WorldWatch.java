@@ -109,7 +109,7 @@ public final class WorldWatch {
     }
 
     /** Include the collision query's neighbouring blocks. Never ask the loader to supply a chunk. */
-    static boolean loaded(ServerLevel level, AABB box) {
+    public static boolean loaded(ServerLevel level, AABB box) {
         if (!level.isInWorldBounds(BlockPos.containing(box.minX, box.minY, box.minZ))
                 || !level.isInWorldBounds(BlockPos.containing(box.maxX, box.maxY, box.maxZ))
                 || !level.getWorldBorder().isWithinBounds(box)) return false;
