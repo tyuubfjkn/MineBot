@@ -1,0 +1,109 @@
+import java.security.MessageDigest
+
+plugins {
+    id 'net.fabricmc.fabric-loom' version "${loom_version}"
+}
+
+repositories {
+    exclusiveContent {
+        forRepository {
+            ivy {
+                name = 'CarpetGitHubRelease'
+                url = 'https://github.com/gnembon/fabric-carpet/releases/download/'
+                patternLayout { artifact 'v26.4.1/[artifact]-[revision].[ext]' }
+                metadataSources { artifact() }
+            }
+        }
+        filter { includeModule 'carpet-release', 'fabric-carpet' }
+    }
+}
+
+configurations {
+    carpetRelease {
+        canBeConsumed = false
+        canBeResolved = true
+        transitive = false
+    }
+}
+
+def verifiedCarpet = layout.buildDirectory.file("dependencies/fabric-carpet-${carpet_version}.jar")
+def carpetChecksum = providers.gradleProperty('carpet_sha256').get()
+def verifyCarpet = tasks.register('verifyCarpet') {
+    inputs.files(configurations.carpetRelease)
+    inputs.property 'sha256', carpetChecksum
+    outputs.file verifiedCarpet
+    doLast {
+        File source = inputs.files.singleFile
+        byte[] content = source.bytes
+        String digest = MessageDigest.getInstance('SHA-256').digest(content).encodeHex().toString()
+        if (digest != carpetChecksum) {
+            throw new GradleException("Carpet SHA-256 mismatch: ${digest}")
+        }
+        File destination = verifiedCarpet.get().asFile
+        destination.parentFile.mkdirs()
+        destination.bytes = content
+    }
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${minecraft_version}"
+    implementation "net.fabricmc:fabric-loader:${loader_version}"
+    implementation "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}"
+    carpetRelease "carpet-release:fabric-carpet:${carpet_version}@jar"
+    implementation files(verifiedCarpet).builtBy(verifyCarpet)
+    testImplementation platform("org.junit:junit-bom:${junit_version}")
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 25
+}
+
+loom {
+    serverOnlyMinecraftJar()
+    mods {
+        minebot { sourceSet sourceSets.main }
+    }
+}
+
+fabricApi {
+    configureTests {
+        createSourceSet = true
+        modId = 'minebot-gametest'
+        enableGameTests = true
+        enableClientGameTests = false
+    }
+}
+
+def testDirectory = layout.buildDirectory.dir("run/gameTest/${UUID.randomUUID()}")
+def reportFile = layout.buildDirectory.file('test-results/gameTest/results.xml')
+loom.runs.gameTest {
+    runDirectory.set(testDirectory)
+    systemProperties.put('fabric-api.gametest.report-file', reportFile.get().asFile.absolutePath)
+}
+tasks.named('runGameTest') {
+    doFirst {
+        File dir = testDirectory.get().asFile
+        dir.mkdirs()
+        new File(dir, 'server.properties').text =
+            'server-ip=127.0.0.1\nserver-port=0\nonline-mode=true\nwhite-list=true\nenforce-whitelist=true\n'
+        reportFile.get().asFile.parentFile.mkdirs()
+    }
+}
+
+test {
+    useJUnitPlatform()
+}
+
+processResources {
+    inputs.property 'version', project.version
+    filesMatching('fabric.mod.json') { expand version: project.version }
+}
+
+jar {
+    archiveFileName = 'minebot.jar'
+    from('LICENSE') { rename { 'LICENSE-minebot' } }
+}

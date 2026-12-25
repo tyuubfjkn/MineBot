@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "minebot-gametest",
+  "version": "1.0.0",
+  "name": "MineBot GameTests",
+  "environment": "server",
+  "entrypoints": {
+    "fabric-gametest": ["dev.minebot.BootTest"]
+  },
+  "depends": {
+    "minebot": "*"
+  }
+}
