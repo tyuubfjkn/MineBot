@@ -23,6 +23,14 @@
 /ai MB-Scout {rename MineBot}
 /ai MineBot {join}
 /ai MineBot {status}
+```
+
+确认状态是 `online` 后，在开阔平地上试试[跟随](navigation.md)。先走出几格，等它靠近，再让它原地等候。跑回去时它会留在原地。想让它只走回来一次，用 `return`。测试结束再下线。
+
+```text
+/ai MineBot {follow}
+/ai MineBot {wait}
+/ai MineBot {return}
 /ai MineBot {leave}
 ```
 

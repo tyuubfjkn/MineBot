@@ -4,7 +4,7 @@
 
 **每次输入 `/ai [BotName] {message}`**。把 `[BotName]` 换成当前名字，不输入方括号。保留英文花括号，里面填写英文口令或一句话。即使只有一个伙伴也要点名。
 
-**当前已接入** `join`、`leave`、`rename`、`resetname`、`status`、`wait`、`stop`、`/ai all {stop}` 和缺料后由主人发出的 [`resume`](testing/supplies.md)。从[示例配置](testing/first-join.md)开始时，第一条可以输入 `/ai MB-Scout {rename MineBot}`。下表也列出开发中的玩法，[项目主页](../README.md)记录实际进度。
+从[示例配置](testing/first-join.md)开始时，第一条可以输入 `/ai MB-Scout {rename MineBot}`。当前已接入上线、改名、查询、[跟随和撤离](testing/navigation.md)、[急停](testing/stopping.md)与[补给续作](testing/supplies.md)。下表也列出开发中的玩法，[项目主页](../README.md)记录实际进度。
 
 普通聊天不会送给模型。名字不存在、没有权限、缺少花括号或内容为空时，服务器只提示用法。固定口令也不调用模型。只有通过检查的自然语言请求才需要推理。
 
