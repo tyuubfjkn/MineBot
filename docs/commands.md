@@ -1,0 +1,59 @@
+# MineBot · 英文指令速查
+
+[入门讲解](MineBot-入门讲解.md) · [设计方案](minebot-v0.3.md)
+
+**每次输入 `/ai [BotName] {message}`**。把 `[BotName]` 换成当前名字，不输入方括号。保留英文花括号，里面填写英文口令或一句话。即使只有一个伙伴也要点名。以下是设计示例，尚未在游戏中启用。
+
+普通聊天不会送给模型。名字不存在、没有权限、缺少花括号或内容为空时，服务器只提示用法。固定口令也不调用模型。只有通过检查的自然语言请求才需要推理。
+
+## 单个伙伴
+
+| 游戏里输入 | 作用 |
+| --- | --- |
+| `/ai MineBot {join}` | 让已绑定的伙伴上线 |
+| `/ai MineBot {leave}` | 结束任务并下线 |
+| `/ai Scout {rename MineBot}` | 如果当前名是 Scout，用它改名为 MineBot，此后用新名字发令 |
+| `/ai MineBot {resetname}` | 恢复角色原来的游戏名 |
+| `/ai MineBot {status}` | 查询当前任务和等待原因。服主可看[模型连接状态](api-key.md)，不会触发付费测试 |
+| `/ai MineBot {follow}` | 持续跟随你 |
+| `/ai MineBot {wait}` | 留在原地等新指令 |
+| `/ai MineBot {resume}` | [补齐所需物资](survival-status.md)后，复核并继续因缺料暂停的步骤。搭桥要重新确认，急停后不可恢复 |
+| `/ai MineBot {return}` | 回到你身边，到达后待命 |
+| `/ai MineBot {retreat}` | 放弃当前任务，跟随你撤离 |
+| `/ai MineBot {stop}` | 急停，清除该伙伴的动作、待处理的模型请求和施工确认 |
+| `/ai MineBot {mine iron 3}` | 从你指向的铁矿脉中最多挖 3 块，数量可选 1–8 |
+| `/ai MineBot {deliver}` | 交付本次采集到且尚未交付的物品 |
+| `/ai MineBot {bridge 5}` | 预览一座 5 格长的圆石直桥，长度可选 1–5 |
+| `/ai MineBot {confirm}` | 在预览后 30 秒内确认搭桥 |
+
+## 皮肤与外观
+
+| 游戏里输入 | 作用 |
+| --- | --- |
+| `/ai MineBot {skin list}` | 显示[服主准备的皮肤库](appearance.md) |
+| `/ai MineBot {skin set Frostfox}` | 选用库中的 Frostfox 示例皮肤 |
+| `/ai MineBot {skin status}` | 查看当前皮肤和加载状态 |
+| `/ai MineBot {skin reset}` | 恢复原本的外观 |
+
+## 多个伙伴
+
+多个名字用英文逗号分隔，逗号两侧不加空格。`all` 代表你有权控制的所有伙伴。以下示例假定你有两名伙伴，分别叫 MineBot 和 Nova。
+
+```text
+/ai MineBot {follow}
+/ai Nova {wait}
+/ai MineBot,Nova {follow}
+/ai all {follow}
+/ai MineBot {stop}
+/ai all {stop}
+```
+
+`/ai MineBot {stop}` 只停指定伙伴。`/ai all {stop}` 停止你有权控制的所有伙伴，无需等模型回复。
+
+## 英文自然语言
+
+```text
+/ai MineBot {Mine three blocks from this iron vein, then come back and give me the drops.}
+/ai MineBot,Nova {MineBot, mine the iron block I'm pointing at. Nova, follow me.}
+/ai MineBot {Why did you stop?}
+```

@@ -1,0 +1,56 @@
+# Development tools, build caches and generated archives
+/.local/
+/.tools/
+/.superpowers/
+/.worktrees/
+.gradle/
+.gradle-local/
+build/
+out/
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+*.zip
+*.class
+*.hprof
+hs_err_pid*
+
+# Local server state and test instances
+run/
+run-*/
+world/
+world_*/
+logs/
+crash-reports/
+backups/
+mods/
+server.properties
+eula.txt
+ops.json
+whitelist.json
+usercache.json
+**/config/minebot/
+*.log
+
+# Credentials and private operator settings
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.jks
+*.token
+api-key
+provider.json
+secrets/
+local.properties
+
+# Editors and operating systems
+.idea/
+.vscode/
+.classpath
+.project
+.settings/
+*.iml
+.DS_Store
+Thumbs.db
+__pycache__/
