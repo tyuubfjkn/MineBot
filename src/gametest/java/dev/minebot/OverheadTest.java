@@ -109,6 +109,7 @@ public final class OverheadTest {
         var owner = new Viewer(test, camp.west(2), "Captain");
         var visitor = new Viewer(test, camp.east(2), "Guest");
         var world = server.getWorldPath(LevelResource.ROOT);
+        var ownerId = owner.player.getUUID();
         var loaded = CompletableFuture.supplyAsync(() -> {
             try {
                 var config = Files.writeString(world.resolve("overhead-test.json"), """
@@ -116,7 +117,7 @@ public final class OverheadTest {
                          "body":"00000000-0000-8000-8000-000000000079","name":"MB-Guide",
                          "camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}}]}
                         """.formatted(world.toAbsolutePath().normalize().getFileName(), ID.value(),
-                                owner.player.getUUID(), camp.getX(), camp.getY(), camp.getZ()));
+                                ownerId, camp.getX(), camp.getY(), camp.getZ()));
                 return SessionManager.prepare(config, world);
             } catch (IOException ex) {
                 throw new AssertionError(ex);

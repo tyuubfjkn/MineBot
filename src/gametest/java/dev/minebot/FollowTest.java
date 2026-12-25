@@ -24,6 +24,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
 
@@ -40,6 +41,8 @@ public final class FollowTest {
         name = "MB-Hiker";
         course.clear();
         var level = test.getLevel();
+        test.assertFalse(level.getGameRules().get(GameRules.SPAWN_MOBS),
+                "Natural mob spawning must be disabled on the navigation course");
         start = test.absolutePos(new BlockPos(1, 18, 2));
         // A suspended road with a wall, an open door, a drop, a one-wide path and a full step.
         for (int x = 0; x <= 100; x++) {
