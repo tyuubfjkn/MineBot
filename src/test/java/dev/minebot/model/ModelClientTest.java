@@ -21,6 +21,8 @@ import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class ModelClientTest {
     private static final UUID ADMIN = UUID.randomUUID();
@@ -217,6 +219,27 @@ class ModelClientTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"date\":[\"2000-01-01\"],\"requests\":2}",
+            "{\"date\":[\"2026-12-31\"],\"requests\":1}",
+            "{\"date\":\"2001-02-29\",\"requests\":1}",
+            "{\"date\":\"2000-01-01\",\"date\":\"2026-12-31\",\"requests\":0}",
+            "{\"date\":\"2000-01-01\",\"requests\":2,\"requests\":0}",
+            "{\"date\":\"2000-01-01\",\"requests\":2147483648}",
+            "{\"date\":\"2000-01-01\",\"requests\":[2]}",
+            "{\"date\":\"2000-01-01\",\"requests\":1e0}",
+            "{\"date\":\"2000-01-01\",\"requests\":-0}"
+    })
+    void malformedUsageNeverDispatchesOrRewrites(String usage) throws Exception {
+        var clock = Clock.fixed(Instant.parse("2026-12-31T23:59:59Z"), ZoneOffset.UTC);
+        var file = Files.writeString(dir.resolve("usage.json"), usage);
+        var original = Files.readAllBytes(file);
+        var budget = new Budget(dir, 2, clock);
+        assertFalse(budget.tryAcquire(PLAYER, UUID.randomUUID(), () -> fail("unexpected dispatch")));
+        assertArrayEquals(original, Files.readAllBytes(file));
+    }
+
     @Test void utcBoundaryRollsForwardButClockRollbackNeverReopens() {
         var id = UUID.randomUUID();
         var clock = Clock.fixed(Instant.parse("2026-12-31T23:59:59Z"), ZoneOffset.ofHours(8));
@@ -263,16 +286,37 @@ class ModelClientTest {
     @Test void malformedAndOversizedRepliesCannotBecomePlans() throws Exception {
         try (var server = new FakeEndpoint(tls)) {
             pair(server.url(), false);
-            try (var client = open(server, POLICY.replace(":2,", ":10,"))) {
+            try (var client = open(server, POLICY.replace(":2,", ":20,"))) {
                 var full = REPLY + " ".repeat(65536 - REPLY.length());
                 server.replies.add(new FakeEndpoint.Reply(200, full, null, null));
                 assertEquals(PLAN, send(client).get(5, TimeUnit.SECONDS));
-                for (var bad : List.of(full + " ", REPLY + "{}", REPLY.replace("{\"choices\"", "{\"choices\":[],\"choices\""),
+                String complete = """
+                        {"error":null,"usage":{"total_tokens":5},"choices":[
+                        {"message":{"content":"hello"},"finish_reason":"stop"},{"finish_reason":"length"}]}""";
+                server.replies.add(new FakeEndpoint.Reply(200, complete, null, null));
+                assertEquals("hello", send(client).get(5, TimeUnit.SECONDS));
+                byte[] malformed = complete.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                malformed[complete.indexOf("hello")] = (byte) 0xff;
+                server.replies.add(new FakeEndpoint.Reply(200, malformed, null, null, 0));
+                fails(send(client), Kind.RESPONSE, false);
+                server.replies.add(new FakeEndpoint.Reply(201, complete, null, null));
+                fails(send(client), Kind.RESPONSE, false);
+                var invalid = List.of(full + " ", REPLY + "{}", REPLY.replace("{\"choices\"", "{\"choices\":[],\"choices\""),
                         REPLY.replace("\"message\"", "\"finish_reason\":\"length\",\"message\""),
-                        "{\"choices\":[{\"message\":{\"content\":42}}]}")) {
+                        complete.replace("\"stop\"", "null"),
+                        complete.replace("\"stop\"", "\"length\",\"finish_reason\":\"stop\""),
+                        complete.replace("\"error\":null", "\"error\":{},\"error\":null"),
+                        complete.replace("\"content\"", "\"content\":null,\"cont\\u0065nt\""),
+                        complete.replace("\"hello\"", "\"  \""),
+                        complete.replace("5", "[".repeat(70) + "]".repeat(70)),
+                        "{\"choices\":[{\"message\":{\"content\":42}}]}",
+                        complete.replace("\"stop\"", "[\"stop\"]"));
+                for (var bad : invalid) {
                     server.replies.add(new FakeEndpoint.Reply(200, bad, null, null));
                     fails(send(client), Kind.RESPONSE, false);
+                    checkStatus(client, "Connection failed");
                 }
+                assertEquals(4 + invalid.size(), server.requests.size());
             }
         }
     }

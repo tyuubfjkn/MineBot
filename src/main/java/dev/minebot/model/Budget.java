@@ -1,7 +1,9 @@
 package dev.minebot.model;
 
 import com.google.gson.JsonObject;
-import dev.minebot.bot.ProfileStore;
+import com.google.gson.Strictness;
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonToken;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -10,7 +12,6 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
-import java.util.Set;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -51,14 +52,7 @@ public final class Budget {
                 int count = 0;
                 if (!Files.notExists(file, NOFOLLOW_LINKS)) {
                     if (!Files.isRegularFile(file, NOFOLLOW_LINKS) || Files.size(file) > 1024) return false;
-                    var old = ProfileStore.readObject(file);
-                    if (!old.keySet().equals(Set.of("date", "requests"))) return false;
-                    var day = LocalDate.parse(old.get("date").getAsString());
-                    var requests = old.getAsJsonPrimitive("requests");
-                    if (!requests.isNumber() || !requests.getAsString().matches("0|[1-9][0-9]{0,9}")) return false;
-                    int previous = Integer.parseInt(requests.getAsString());
-                    if (day.isAfter(today)) return false;
-                    if (day.equals(today)) count = previous;
+                    count = readCount(file, today);
                 }
                 if (count >= limit) return false;
                 var next = new JsonObject();
@@ -72,6 +66,36 @@ public final class Budget {
             }
         } catch (IOException | RuntimeException unavailable) {
             return false;
+        }
+    }
+
+    // Check the original number token before any decimal conversion can normalize -0 or 1e0.
+    private static int readCount(Path file, LocalDate today) throws IOException {
+        try (var reader = new JsonReader(Files.newBufferedReader(file))) {
+            reader.setStrictness(Strictness.STRICT);
+            LocalDate day = null;
+            int requests = -1;
+            reader.beginObject();
+            while (reader.hasNext()) {
+                switch (reader.nextName()) {
+                    case "date" -> {
+                        if (day != null || reader.peek() != JsonToken.STRING) throw new IOException();
+                        String raw = reader.nextString();
+                        day = LocalDate.parse(raw);
+                        if (!day.toString().equals(raw) || day.isAfter(today)) throw new IOException();
+                    }
+                    case "requests" -> {
+                        if (requests != -1 || reader.peek() != JsonToken.NUMBER) throw new IOException();
+                        String raw = reader.nextString();
+                        if (!raw.matches("0|[1-9][0-9]{0,9}")) throw new IOException();
+                        requests = Integer.parseInt(raw);
+                    }
+                    default -> throw new IOException();
+                }
+            }
+            reader.endObject();
+            if (reader.peek() != JsonToken.END_DOCUMENT || day == null || requests < 0) throw new IOException();
+            return day.equals(today) ? requests : 0;
         }
     }
 

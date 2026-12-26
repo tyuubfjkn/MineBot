@@ -3,15 +3,12 @@ package dev.minebot.model;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import dev.minebot.bot.ProfileStore;
+import dev.minebot.protocol.ProviderPair;
 import java.io.IOException;
-import java.net.URI;
-import java.net.http.HttpRequest;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.UUID;
-import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 
 /** A startup snapshot. Only the administrator's matching pair can construct an authenticated request. */
 final class ProviderConfig {
@@ -50,44 +47,8 @@ final class ProviderConfig {
         }
     }
 
-    private final URI endpoint;
-    private final String key;
-    final String model;
-    final boolean verified;
-
-    private ProviderConfig(URI endpoint, String key, String model, boolean verified) {
-        this.endpoint = endpoint;
-        this.key = key;
-        this.model = model;
-        this.verified = verified;
-    }
-
-    static ProviderConfig load(Path directory) throws IOException {
-        var file = directory.resolve("provider.json");
-        var secret = directory.resolve("api-key");
-        if (!directory.isAbsolute() || !Files.isDirectory(directory, NOFOLLOW_LINKS)
-                || !Files.isRegularFile(file, NOFOLLOW_LINKS) || Files.size(file) > 16384
-                || !Files.isRegularFile(secret, NOFOLLOW_LINKS) || Files.size(secret) > 4134)
-            throw new IOException();
-        var json = ProfileStore.readObject(file);
-        if (!json.keySet().equals(Set.of("id", "endpoint", "model", "verified"))) throw new IOException();
-        String id = uuid(text(json.get("id"))).toString();
-        var uri = URI.create(text(json.get("endpoint")));
-        var model = text(json.get("model"));
-        // Match the standalone setup tool. Never complete or rewrite a provider URL.
-        if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getRawUserInfo() != null
-                || uri.getRawQuery() != null || uri.getRawFragment() != null || uri.getPort() == 0
-                || uri.getPort() > 65535 || !uri.toString().matches("[!-~]{1,2048}")
-                || !model.matches("[A-Za-z0-9._:/-]{1,256}")) throw new IOException();
-        var fields = Files.readString(secret).split("\n", -1);
-        if (fields.length != 3 || !fields[0].equals(id) || !fields[1].matches("[!-~]{1,4096}")
-                || !fields[2].isEmpty()) throw new IOException();
-        return new ProviderConfig(uri, fields[1], model, flag(json, "verified"));
-    }
-
-    HttpRequest.Builder request() {
-        return HttpRequest.newBuilder(endpoint).header("Authorization", "Bearer " + key)
-                .header("Content-Type", "application/json");
+    static ProviderPair load(Path directory) throws IOException {
+        return ProviderPair.load(directory);
     }
 
     private static UUID uuid(String raw) {

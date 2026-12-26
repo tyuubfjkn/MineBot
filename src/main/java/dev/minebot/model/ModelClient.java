@@ -2,10 +2,10 @@ package dev.minebot.model;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
-import dev.minebot.bot.ProfileStore;
 import dev.minebot.metrics.RunStats;
+import dev.minebot.protocol.ChatReply;
+import dev.minebot.protocol.ProviderPair;
 import java.io.IOException;
-import java.io.StringReader;
 import java.net.http.*;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
@@ -17,7 +17,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import javax.net.ssl.SSLException;
-import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** One startup snapshot and one reusable HTTP client per server. Never accepts live game objects. */
 public final class ModelClient implements AutoCloseable {
@@ -48,7 +47,7 @@ public final class ModelClient implements AutoCloseable {
             Roles in order:\s""";
     private static final String SUCCESS = "Last request succeeded";
     private final ProviderConfig.Policy policy;
-    private final ProviderConfig provider;
+    private final ProviderPair provider;
     private final HttpClient http;
     private final Budget budget;
     private final LongSupplier millis;
@@ -81,7 +80,7 @@ public final class ModelClient implements AutoCloseable {
         return new ModelClient(policy, null, null, budget, millis);
     }
 
-    ModelClient(ProviderConfig.Policy policy, ProviderConfig provider, HttpClient http,
+    ModelClient(ProviderConfig.Policy policy, ProviderPair provider, HttpClient http,
                 Budget budget, LongSupplier millis) {
         this.policy = policy;
         this.provider = provider;
@@ -275,7 +274,7 @@ public final class ModelClient implements AutoCloseable {
     private static final class LimitedBody implements HttpResponse.BodySubscriber<byte[]> {
         private final HttpResponse.BodySubscriber<byte[]> bytes = HttpResponse.BodySubscribers.ofByteArray();
         private Flow.Subscription upstream;
-        private int remaining = 65536;
+        private int remaining = ChatReply.MAX_BYTES;
         private volatile boolean oversized;
 
         @Override public CompletionStage<byte[]> getBody() { return bytes.getBody(); }
@@ -312,15 +311,7 @@ public final class ModelClient implements AutoCloseable {
     /** The returned content is untrusted plan data. PlanCodec still checks all role and action permissions. */
     private static String decode(byte[] body) {
         try {
-            var text = UTF_8.newDecoder().decode(ByteBuffer.wrap(body)).toString();
-            var doc = ProfileStore.readObject(new StringReader(text));
-            if (doc.has("error") && !doc.get("error").isJsonNull()) throw new Failure(Kind.RESPONSE);
-            var choice = doc.getAsJsonArray("choices").get(0).getAsJsonObject();
-            if (choice.has("finish_reason") && !"stop".equals(choice.get("finish_reason").getAsString()))
-                throw new Failure(Kind.RESPONSE);
-            var content = choice.getAsJsonObject("message").getAsJsonPrimitive("content");
-            if (!content.isString() || content.getAsString().isBlank()) throw new Failure(Kind.RESPONSE);
-            return content.getAsString();
+            return ChatReply.content(body);
         } catch (IOException | RuntimeException malformed) {
             throw new Failure(Kind.RESPONSE);
         }

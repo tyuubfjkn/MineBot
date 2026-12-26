@@ -18,6 +18,7 @@ repositories {
 }
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+sourceSets.main.java.srcDir(rootProject.file('shared/src/main/java'))
 
 dependencies {
     implementation('com.google.code.gson:gson:2.15.0') { transitive = false }

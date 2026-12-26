@@ -1,14 +1,13 @@
 package dev.minebot.admin;
 
-import com.google.gson.JsonObject;
 import com.sun.security.auth.module.UnixSystem;
+import dev.minebot.protocol.ProviderPair;
 
 import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
 import java.net.URI;
-import java.nio.CharBuffer;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -45,15 +44,6 @@ public final class SecretFiles {
         public void close() throws IOException { cleanup.delete(path); }
     }
 
-    static void validateTarget(URI uri, String model) {
-        if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getRawUserInfo() != null
-                || uri.getRawQuery() != null || uri.getRawFragment() != null || uri.getPort() == 0
-                || uri.getPort() > 65535 || !uri.toString().matches("[!-~]{1,2048}")
-                || model == null || !model.matches("[A-Za-z0-9._:/-]{1,256}")) {
-            throw new IllegalArgumentException();
-        }
-    }
-
     static void validateKey(char[] key) {
         if (key == null || key.length == 0 || key.length > 4096) throw new IllegalArgumentException();
         for (char c : key) if (c < '!' || c > '~') throw new IllegalArgumentException();
@@ -65,7 +55,7 @@ public final class SecretFiles {
 
     static void install(Path root, URI endpoint, String model, char[] key, Setup.Probe probe, Cleanup cleanup)
             throws IOException {
-        validateTarget(endpoint, model);
+        ProviderPair.validateTarget(endpoint, model);
         validateKey(key);
         Directory directory = inspect(root);
         boolean committed = false;
@@ -189,16 +179,7 @@ public final class SecretFiles {
                         || (int) Files.getAttribute(path, "unix:nlink") != 1) throw new IOException();
             }
         }
-        var provider = Setup.JSON.fromJson(Files.readString(config), JsonObject.class);
-        var lines = Files.readAllLines(secret);
-        if (lines.size() != 2 || !UUID.fromString(lines.getFirst()).toString().equals(lines.getFirst())
-                || !lines.getFirst().equals(provider.get("id").getAsString())) throw new IOException();
-        var previous = URI.create(provider.get("endpoint").getAsString());
-        validateTarget(previous, provider.get("model").getAsString());
-        validateKey(lines.getLast().toCharArray());
-        if (!previous.equals(endpoint) && lines.getLast().contentEquals(CharBuffer.wrap(key))) {
-            throw new IllegalArgumentException();
-        }
+        ProviderPair.load(root).checkRotation(endpoint, key);
     }
 
     // The key changes first. Readers must reject a pair with unequal IDs until the second rename.

@@ -18,7 +18,10 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 /** Loopback-only, real TLS. The ephemeral issuer is trusted only by this test's client. */
 final class FakeEndpoint implements AutoCloseable {
     record Request(String method, String bearer, String body) {}
-    record Reply(int code, String body, String location, CountDownLatch gate, long declaredLength) {
+    record Reply(int code, byte[] body, String location, CountDownLatch gate, long declaredLength) {
+        Reply(int code, String body, String location, CountDownLatch gate, long declaredLength) {
+            this(code, body.getBytes(UTF_8), location, gate, declaredLength);
+        }
         Reply(int code, String body, String location, CountDownLatch gate) {
             this(code, body, location, gate, 0);
         }
@@ -63,7 +66,7 @@ final class FakeEndpoint implements AutoCloseable {
                     try { reply.gate.await(10, TimeUnit.SECONDS); }
                     catch (InterruptedException ignored) { return; }
                 }
-                exchange.getResponseBody().write(reply.body.getBytes(UTF_8));
+                exchange.getResponseBody().write(reply.body);
             }
         });
         server.start();

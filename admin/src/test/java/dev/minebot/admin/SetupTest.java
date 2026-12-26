@@ -2,6 +2,8 @@ package dev.minebot.admin;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.io.IOException;
 import java.net.URI;
@@ -14,13 +16,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SetupTest {
     private static final String FIRST = "https://one.invalid/v1/chat/completions";
     private static final String NEXT = "https://two.invalid:443/v1/chat/completions";
     private static final String CANARY = "fake-only-canary";
+    private static final String REPLY = """
+            {"choices":[{"message":{"content":"welcome"}}]}""";
     @TempDir Path root;
 
     @Test
@@ -198,6 +204,107 @@ class SetupTest {
         }
         String valid = "{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}";
         assertTrue(Setup.checkReply(200, valid.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @Test
+    void acceptsFirstCompleteChoiceAndOptionalMetadata() throws Exception {
+        String reply = """
+                {"error":null,"usage":{"total_tokens":8},"choices":[
+                  {"finish_reason":"stop","message":{"content":"welcome"}},
+                  {"finish_reason":"length","message":{"content":"other"}}]}""";
+        var terminal = new Terminal(FIRST, "fixture", CANARY, "yes");
+        assertEquals(0, Setup.run(root, terminal, (u, m, key) -> Setup.checkReply(200, reply.getBytes(UTF_8))));
+        assertTrue(activeConfig().getFirst().contains("\"verified\":true"));
+        assertFalse(Setup.checkReply(201, REPLY.getBytes(UTF_8)));
+        assertTrue(Setup.checkReply(200, (REPLY + " ".repeat(65536 - REPLY.length())).getBytes(UTF_8)));
+    }
+
+    static Stream<byte[]> invalidReplies() {
+        byte[] invalidUtf8 = REPLY.getBytes(UTF_8);
+        invalidUtf8[REPLY.indexOf("welcome")] = (byte) 0xff;
+        return Stream.concat(Stream.of(invalidUtf8), Stream.of(
+                REPLY.replace("\"choices\"", "\"error\":\"Authorization: " + CANARY + "\",\"choices\""),
+                REPLY.replace("\"message\"", "\"finish_reason\":\"length\",\"message\""),
+                REPLY.replace("\"message\"", "\"finish_reason\":null,\"message\""),
+                REPLY.replace("\"message\"", "\"finish_reason\":[\"stop\"],\"message\""),
+                REPLY.replace("\"message\"", "\"finish_reason\":\"length\",\"finish_reason\":\"stop\",\"message\""),
+                REPLY.replace("\"choices\"", "\"error\":{},\"error\":null,\"choices\""),
+                REPLY.replace("\"content\"", "\"content\":null,\"cont\\u0065nt\""),
+                REPLY.replace("\"choices\"", "\"usage\":[{\"n\":1,\"n\":2}],\"choices\""),
+                REPLY.replace("\"choices\"", "\"usage\":" + "[".repeat(70) + "]".repeat(70) + ",\"choices\""),
+                REPLY.replace("\"welcome\"", "[\"welcome\"]"), REPLY.replace("welcome", "  "),
+                REPLY + " {}", REPLY + " ".repeat(65537 - REPLY.length()),
+                REPLY.replace("\"choices\"", "/* bad */\"choices\"")
+        ).map(text -> text.getBytes(UTF_8)));
+    }
+
+    @ParameterizedTest(name = "invalid reply {index}")
+    @MethodSource("invalidReplies")
+    void malformedSuccessNeverVerifiesOrReplacesThePair(byte[] reply) throws Exception {
+        SecretFiles.install(root, URI.create(FIRST), "fixture", CANARY.toCharArray());
+        var previous = activeConfig();
+        var terminal = new Terminal(NEXT, "fixture", "new-fake", "yes");
+        assertNotEquals(0, Setup.run(root, terminal, (u, m, key) -> Setup.checkReply(200, reply)));
+        assertTrue(terminal.transcript.contains("Connection failed"));
+        assertFalse(terminal.transcript.contains(CANARY));
+        assertFalse(terminal.transcript.contains("Authorization"));
+        assertFalse(terminal.transcript.contains("new-fake"));
+        assertEquals(previous, activeConfig());
+    }
+
+    static Stream<String> invalidProviders() {
+        return Stream.of(
+                "\"model\":[\"fixture\"],\"verified\":false",
+                "\"model\":12,\"verified\":false",
+                "\"model\":\"fixture\",\"verified\":\"false\"",
+                "\"model\":\"fixture\",\"verified\":null",
+                "\"model\":\"fixture\"",
+                "\"model\":\"fixture\",\"verified\":false,\"unexpected\":true",
+                "\"model\":\"old\",\"model\":\"fixture\",\"verified\":false",
+                "\"model\":\"fixture\",\"verified\":true,\"verified\":false",
+                "\"endpoint\":\"" + NEXT + "\",\"model\":\"fixture\",\"verified\":false");
+    }
+
+    @ParameterizedTest(name = "invalid provider {index}")
+    @MethodSource("invalidProviders")
+    void invalidStoredProviderPreventsProbeAndRotation(String fields) throws Exception {
+        SecretFiles.install(root, URI.create(FIRST), "fixture", CANARY.toCharArray());
+        var id = activeConfig().getLast().lines().findFirst().orElseThrow();
+        Files.writeString(root.resolve("provider.json"), """
+                {"id":"%s","endpoint":"%s",%s}
+                """.formatted(id, FIRST, fields));
+        var previous = activeConfig();
+        rejectBeforeProbe(new Terminal(NEXT, "fixture", "new-fake", "yes"));
+        assertEquals(previous, activeConfig());
+    }
+
+    @Test
+    void rejectsWrappedFieldsAndMatchingNilIdsBeforeProbe() throws Exception {
+        SecretFiles.install(root, URI.create(FIRST), "fixture", CANARY.toCharArray());
+        var pair = activeConfig();
+        var id = pair.getLast().lines().findFirst().orElseThrow();
+        String nil = new UUID(0, 0).toString();
+        for (String value : List.of(id, FIRST, nil)) {
+            String config = value.equals(nil) ? pair.getFirst().replace(id, nil)
+                    : pair.getFirst().replace("\"" + value + "\"", "[\"" + value + "\"]");
+            Files.writeString(root.resolve("provider.json"), config);
+            if (value.equals(nil)) Files.writeString(root.resolve("api-key"), pair.getLast().replace(id, nil));
+            var previous = activeConfig();
+            rejectBeforeProbe(new Terminal(NEXT, "fixture", "new-fake", "yes"));
+            assertEquals(previous, activeConfig());
+        }
+    }
+
+    @Test
+    void storedKeyMustUseTheSameExactLineFormatAsTheClient() throws Exception {
+        SecretFiles.install(root, URI.create(FIRST), "fixture", CANARY.toCharArray());
+        var key = activeConfig().getLast();
+        for (String malformed : List.of(key.stripTrailing(), key.replace("\n", "\r\n"))) {
+            Files.writeString(root.resolve("api-key"), malformed);
+            var previous = activeConfig();
+            rejectBeforeProbe(new Terminal(NEXT, "fixture", "new-fake", "yes"));
+            assertEquals(previous, activeConfig());
+        }
     }
 
     private void assertPrivateIfUnix() throws IOException {

@@ -2,9 +2,10 @@ package dev.minebot.admin;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
-import com.google.gson.JsonObject;
 import com.google.gson.Strictness;
 import com.sun.security.auth.module.UnixSystem;
+import dev.minebot.protocol.ChatReply;
+import dev.minebot.protocol.ProviderPair;
 
 import java.io.IOError;
 import java.io.IOException;
@@ -13,7 +14,6 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse.BodyHandlers;
 import java.net.http.HttpResponse.BodySubscribers;
-import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -22,8 +22,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
-
-import static java.nio.charset.StandardCharsets.UTF_8;
 
 public final class Setup {
     static final Gson JSON = new GsonBuilder().setStrictness(Strictness.STRICT).create();
@@ -79,7 +77,7 @@ public final class Setup {
             }
             URI endpoint = URI.create(io.readLine("HTTPS endpoint: "));
             String model = io.readLine("Model: ");
-            SecretFiles.validateTarget(endpoint, model);
+            ProviderPair.validateTarget(endpoint, model);
             io.print("Target: " + endpoint);
             key = io.readSecret();
             SecretFiles.validateKey(key);
@@ -138,7 +136,7 @@ public final class Setup {
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .connectTimeout(Duration.ofSeconds(5)).build();
         var future = client.<byte[]>sendAsync(request, info -> {
-            if (info.statusCode() == 200) return BodyHandlers.limiting(BodyHandlers.ofByteArray(), 65536).apply(info);
+            if (info.statusCode() == 200) return BodyHandlers.limiting(BodyHandlers.ofByteArray(), ChatReply.MAX_BYTES).apply(info);
             // Preserve the status even if an error body stalls or exceeds the normal size limit.
             return BodySubscribers.mapping(BodySubscribers.ofInputStream(), stream -> {
                 try { stream.close(); } catch (IOException ignored) {}
@@ -160,10 +158,12 @@ public final class Setup {
             case 401, 403 -> throw new ProbeFailure("Authentication failed");
             case 429 -> throw new ProbeFailure("Rate limited");
             case 200 -> {
-                var document = JSON.fromJson(UTF_8.newDecoder().decode(ByteBuffer.wrap(body)).toString(), JsonObject.class);
-                var content = document.getAsJsonArray("choices").get(0).getAsJsonObject()
-                        .getAsJsonObject("message").getAsJsonPrimitive("content");
-                yield content.isString() && !content.getAsString().isBlank();
+                try {
+                    ChatReply.content(body);
+                    yield true;
+                } catch (IOException | RuntimeException malformed) {
+                    yield false;
+                }
             }
             default -> false;
         };
