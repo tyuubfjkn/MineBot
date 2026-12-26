@@ -25,6 +25,22 @@ public final class IntentInput {
     private static final Pattern LENGTH = Pattern.compile("(?:bridge|(?:build|make|preview|plan) a bridge) "
             + NUMBER + " blocks?(?: long| here)?");
 
+    // A time expression might be an alias or a restriction on the order. Recognize families of
+    // calendar words and recurring units, without treating every name ending in "ly" as an adverb.
+    private static final Pattern TIME_WORD = Pattern.compile("""
+            (?:each|every|per|last|next|this|bi|semi|tri)?
+            (?:
+                (?:mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)s?
+              | (?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?
+                  |sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:s|[0-9]{1,2}(?:st|nd|rd|th)?)?
+              | (?:second|minute|hour|day|night|week|fortnight|month|quarter|year|decade|weekday|weekend)(?:s|ly)?
+              | (?:morning|afternoon|evening|noon|midnight|dawn|dusk|sunset|sunrise|daybreak|nightfall
+                  |spring|summer|autumn|fall|winter|season)s?
+              | daily|annually|seasonally
+              | [0-9]+(?:st|nd|rd|th|am|pm|utc|[smhdwy]|(?:sec|min|hr|hour|day|week|month|year)s?)
+            )
+            """, Pattern.COMMENTS);
+
     private final transient String message;
     private final transient Map<String, String> roles;
     private final transient Map<String, List<Step>> permissions;
@@ -91,9 +107,9 @@ public final class IntentInput {
     private static boolean ambiguousName(String prefix) {
         // A matching alias alone is insufficient evidence that a qualifier was a vocative.
         // Check whole words, including punctuation-separated forms, without matching e.g. "No" in "Nova".
-        if (prefix.matches("[0-9]{1,2}(?::[0-9]{2}(?:am|pm)?|am|pm)")) return true;
+        if (prefix.replace(".", "").matches("[0-9]+(?:[:/-][0-9]+)*(?:am|pm|utc|z)?")) return true;
         for (String word : prefix.replace('’', '\'').split("[^\\p{L}\\p{N}']+")) {
-            if (word.endsWith("n't")) return true;
+            if (word.endsWith("n't") || TIME_WORD.matcher(word).matches()) return true;
             switch (word) {
                 case "no", "not", "never", "dont", "avoid", "wait", "stop", "cancel", "why", "what", "how",
                         "if", "unless", "when", "whenever", "otherwise", "else", "only", "once", "provided",
@@ -101,10 +117,11 @@ public final class IntentInput {
                         "maybe", "perhaps", "possibly", "probably", "hopefully", "potentially", "optionally",
                         "might", "may", "could", "would", "should", "unsure", "uncertain", "tentatively",
                         "until", "till", "after", "before", "then", "next", "later", "soon", "afterward",
-                        "afterwards", "eventually", "finally", "shortly", "meanwhile", "someday", "sometime",
-                        "today", "tonight", "tomorrow", "yesterday", "morning", "afternoon", "evening",
-                        "night", "noon", "midnight", "daily", "weekly", "weekend", "monday", "tuesday",
-                        "wednesday", "thursday", "friday", "saturday", "sunday" -> { return true; }
+                        "afterwards", "eventually", "finally", "shortly", "meanwhile", "subsequently",
+                        "today", "tonight", "tomorrow", "yesterday", "someday", "sometime", "sometimes",
+                        "twice", "thrice", "again", "always", "often", "usually", "rarely", "seldom",
+                        "frequently", "infrequently", "regularly", "periodically", "occasionally", "repeatedly",
+                        "continuously", "constantly", "intermittently", "sporadically" -> { return true; }
             }
         }
         return false;

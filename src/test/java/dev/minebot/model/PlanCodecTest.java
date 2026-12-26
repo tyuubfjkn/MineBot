@@ -136,7 +136,8 @@ class PlanCodecTest {
         String mine = step("mine_iron", "pointed", 1);
         String follow = step("follow", "owner", 0);
         String reply = "{\"plans\":{\"b2\":[" + follow + "],\"b1\":[" + mine + "]}}";
-        for (String alias : List.of("MineBot", "小矿工", "Nova-2", "b2", "Noah", "Ifrit", "Sooner")) {
+        for (String alias : List.of("MineBot", "小矿工", "Nova-2", "b2", "Noah", "Ifrit", "Sooner", "Molly",
+                "Frost", "Milo", "诺瓦", "Mina", "Nova2", "MB-Smith")) {
             String body = alias + ", mine the iron block I'm pointing at. Nova, follow me.";
             var request = IntentInput.from(new Envelope(alias + ",Nova", body), SNAPSHOT);
             assertEquals(body, request.message());
@@ -226,12 +227,30 @@ class PlanCodecTest {
     }
 
     @Test void ambiguousAliasesCannotTurnQualifiersIntoImmediateOrders() {
+        assertQualifierNeedsClarification(List.of("Tomorrow", "Otherwise", "Perhaps", "Don't", "DON’T", "No",
+                "Not", "Never", "If", "Unless", "Avoid", "Wait", "Stop", "Later", "Soon", "MONDAY", "Tonight",
+                "Someday", "Next-week", "Afterwards", "Whenever", "Once", "Provided", "Assuming", "Only-if",
+                "Possibly", "Probably", "Hopefully", "Might", "Maybe!", "Ｔｏｍｏｒｒｏｗ", "4pm", "19:30"));
+    }
+
+    @Test void recurringTimesCannotGrantImmediateOrders() {
+        assertQualifierNeedsClarification(List.of("Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays",
+                "Saturdays", "Sundays", "Weekends", "Weekdays", "Mornings", "Afternoons", "Evenings", "Nights",
+                "Hourly", "Daily", "Weekly", "Monthly", "Yearly", "Nightly", "Fortnightly", "Quarterly",
+                "Annually", "Biweekly", "Twice", "Often", "Sometimes", "Frequently", "Regularly", "EveryHour",
+                "Seasonally", "Winters", "Spring", "Every-summer", "Autumn", "NextFall"));
+    }
+
+    @Test void dateAndTimePrefixesCannotGrantImmediateOrders() {
+        assertQualifierNeedsClarification(List.of("2027-03-27", "12/25", "Monday", "Fri", "September", "Jan2",
+                "3rd", "June-15th", "11:30pm", "5am", "18:15:30", "8p.m.", "10min", "Noon", "Midnight",
+                "Sunset", "Daybreak", "Nightfall", "Eventually", "Subsequently", "Later-on"));
+    }
+
+    private void assertQualifierNeedsClarification(List<String> names) {
         var both = Map.of("b1", new BotId(UUID.randomUUID()), "b2", SCOUT);
         String reply = "{\"plans\":{\"b1\":[%s],\"b2\":[%s]}}".formatted(step("follow", "owner", 0), MINE);
-        for (String name : List.of("Tomorrow", "Otherwise", "Perhaps", "Don't", "DON’T", "No", "Not", "Never",
-                "If", "Unless", "Avoid", "Wait", "Stop", "Later", "Soon", "MONDAY", "Tonight", "Someday", "Next-week",
-                "Afterwards", "Whenever", "Once", "Provided", "Assuming", "Only-if", "Possibly", "Probably",
-                "Hopefully", "Might", "Maybe!", "Ｔｏｍｏｒｒｏｗ", "4pm", "19:30")) {
+        for (String name : names) {
             String body = name + ", mine three iron ore blocks.";
             var request = IntentInput.from(new Envelope(name, body), SNAPSHOT);
             assertTrue(request.requiresClarification(), name);
