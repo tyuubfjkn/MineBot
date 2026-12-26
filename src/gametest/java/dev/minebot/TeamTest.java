@@ -111,6 +111,17 @@ public final class TeamTest {
         command("TeamNova {bridge 1}", 0);
         test.assertTrue(nova.pending().filter(ticket::equals).isPresent(), "Lost unaffected role");
         command("TeamMiner {stop}", 1);
+        // Nova still occupies the only model slot. A new order for Miner must fail in this call.
+        command("TeamMiner {follow}", 1);
+        var running = miner.active().orElseThrow();
+        int received = owner.messages;
+        command("TeamMiner {come back to me}", 0);
+        test.assertTrue(owner.message.contains("Service busy.") && !owner.message.contains("pending"), owner.message);
+        test.assertTrue(miner.isCurrent(running) && miner.pending().isEmpty(), miner.status());
+        test.assertValueEqual(nova.pending().orElseThrow(), ticket, "Busy admission displaced Nova");
+        sessions.requests().tick();
+        test.assertValueEqual(owner.messages, received + 1, "Duplicate busy receipt");
+        command("TeamMiner {stop}", 1);
         test.assertValueEqual(attempts.size(), 1, "Extra submissions");
         test.assertTrue(attempts.getFirst().complete(PLAN), "Cancelled both roles");
         test.startSequence().thenExecuteAfter(2, () -> {

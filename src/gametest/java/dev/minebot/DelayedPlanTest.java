@@ -6,6 +6,7 @@ import dev.minebot.bot.SessionManager;
 import dev.minebot.command.AiCommand;
 import dev.minebot.fixtures.EnglishCases;
 import dev.minebot.model.IntentInput;
+import dev.minebot.model.RetryFixture;
 import dev.minebot.task.Step;
 import dev.minebot.task.TaskSlot;
 import java.io.IOException;
@@ -50,6 +51,8 @@ public final class DelayedPlanTest {
     public static CompletableFuture<String> submit(IntentInput input) {
         for (var name : input.roles().values())
             if (input.modelMessage().contains(name)) throw new AssertionError("Unmasked alias");
+        if (attempts.stream().anyMatch(attempt -> !attempt.isDone()))
+            return CompletableFuture.failedFuture(RetryFixture.busy());
         var result = new CompletableFuture<String>();
         attempts.add(result);
         return result;

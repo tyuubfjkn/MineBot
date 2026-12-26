@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Future;
 import java.util.function.LongSupplier;
 import net.minecraft.network.chat.Component;
 
@@ -168,6 +169,15 @@ public final class PendingRequests {
         pending.put(request.id, request);
         stats.requestStarted();
         request.send();
+        if (request.attempt.state() == Future.State.FAILED
+                && request.attempt.exceptionNow() instanceof ModelClient.Failure failure
+                && failure.kind() == ModelClient.Kind.BUSY) {
+            // The command owns the single receipt. The last discard settles this shared request.
+            var reason = ownerReason(failure);
+            request.invalidated = true;
+            tickets.forEach((bot, ticket) -> access.task(bot).reject(ticket, reason));
+            throw new IllegalArgumentException(reason + FALLBACK);
+        }
     }
 
     private static IllegalArgumentException unavailable() {

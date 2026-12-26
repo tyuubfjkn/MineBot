@@ -7,4 +7,8 @@ public final class RetryFixture {
     public static RuntimeException disconnected() {
         return new ModelClient.Failure(ModelClient.Kind.CONNECTION);
     }
+
+    public static RuntimeException busy() {
+        return new ModelClient.Failure(ModelClient.Kind.BUSY);
+    }
 }

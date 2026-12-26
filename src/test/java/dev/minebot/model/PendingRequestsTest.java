@@ -31,6 +31,7 @@ class PendingRequestsTest implements PendingRequests.Access {
     private final PendingRequests requests = new PendingRequests(this, this::millis, stats);
     private TaskSlot slot = new TaskSlot(ID, () -> {}, t -> {}, stats);
     private UUID authority = OWNER;
+    private CompletableFuture<String> immediate;
     private boolean original = true;
     private long now;
 
@@ -46,7 +47,7 @@ class PendingRequestsTest implements PendingRequests.Access {
     @Override public CompletionStage<String> submit(UUID owner, UUID request, IntentInput input) {
         assertEquals(OWNER, owner);
         assertSame(this.input, input);
-        var reply = new CompletableFuture<String>();
+        var reply = immediate != null ? immediate : new CompletableFuture<String>();
         sent.add(new Attempt(request, now + 60_000, reply));
         return reply;
     }
@@ -69,6 +70,42 @@ class PendingRequestsTest implements PendingRequests.Access {
         var attempt = sent.getLast();
         if (now >= attempt.deadline) attempt.reply.completeExceptionally(new ModelClient.Failure(Kind.TIMEOUT));
         requests.tick();
+    }
+
+    @Test void immediateBusyRejectsOnceWithoutLeavingAnOrderOrASecondNotice() {
+        immediate = CompletableFuture.failedFuture(new ModelClient.Failure(Kind.BUSY));
+        var rejected = assertThrows(IllegalArgumentException.class, this::order);
+        assertTrue(rejected.getMessage().contains("Service busy."));
+        assertTrue(slot.pending().isEmpty());
+        assertEquals(" · Service busy.", requests.status(slot));
+        var failed = new RunStats.Counts(1, 0, 1, 0, 0, 0, 0);
+        assertEquals(failed, stats.snapshot().requests());
+        assertEquals(failed, stats.snapshot().orders());
+        requests.tick();
+        requests.finish(sent.getFirst().request(), FOLLOW);
+        slot.stop();
+        assertEquals(failed, stats.snapshot().requests());
+        assertEquals(failed, stats.snapshot().orders());
+        assertTrue(notices.isEmpty());
+        assertTrue(installed.isEmpty());
+        assertEquals(1, sent.size());
+    }
+
+    @Test void otherImmediateCompletionsStillWaitForTheServerTick() {
+        immediate = CompletableFuture.completedFuture(FOLLOW);
+        var follow = order();
+        assertEquals(follow, slot.pending().orElseThrow());
+        assertTrue(installed.isEmpty());
+        requests.tick();
+        assertTrue(slot.isCurrent(follow));
+        immediate = CompletableFuture.failedFuture(new ModelClient.Failure(Kind.BUDGET));
+        var second = order();
+        assertEquals(second, slot.pending().orElseThrow());
+        assertTrue(notices.isEmpty());
+        requests.tick();
+        assertTrue(slot.isCurrent(follow));
+        assertTrue(slot.pending().isEmpty());
+        assertEquals(" · Request allowance unavailable.", requests.status(slot));
     }
 
     @Test void acceptSlowOnce() {
