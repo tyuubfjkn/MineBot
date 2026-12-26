@@ -35,9 +35,9 @@
 | 游戏里输入 | 作用 |
 | --- | --- |
 | `/ai MineBot {skin list}` | 显示[服主准备的皮肤库](appearance.md) |
-| `/ai MineBot {skin set Frostfox}` | 选用库中的 Frostfox 示例皮肤 |
-| `/ai MineBot {skin status}` | 查看当前皮肤和加载状态 |
-| `/ai MineBot {skin reset}` | 恢复原本的外观 |
+| `/ai MineBot {skin set Frostfox}` | 在线时检查目录中的 Frostfox 并保存选择 |
+| `/ai MineBot {skin status}` | 查看下次上线使用的外观和检查进度 |
+| `/ai MineBot {skin reset}` | 清除选择，下次上线使用默认外观 |
 
 ## 多个伙伴
 
