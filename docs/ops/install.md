@@ -1,0 +1,76 @@
+# 在本机空白测试服安装 MineBot
+
+**这是开发版。** 先用一个全新的 Fabric 专用服务端、一名正版玩家 A 和一名伙伴。第一次只试跟随和急停，不需要 API Key、管理工具或施工区。不要使用正式服、已有世界或单人游戏目录。
+
+## 1. 准备文件
+
+在普通用户终端运行 `java -version`，确认这次启动使用 Java 25。[从源码构建并核对 SHA-256](release-checklist.md) 后，按下表准备文件。将启动器保存为 `fabric-server-launch.jar`，方便按下面的命令启动。完整版本与校验值见[依赖清单](../../THIRD_PARTY_NOTICES.md)。
+
+| 文件 | 在哪里使用 |
+| --- | --- |
+| [Fabric 专用服务端启动器](https://fabricmc.net/use/server/) 2.0.1，选择 Minecraft Java 26.4、Loader 0.20.1 | 单独新建一个空目录，启动器放在这一层。下文称它为测试服目录 |
+| [Fabric API 0.169.4+26.4](https://github.com/FabricMC/fabric-api/releases/tag/0.169.4%2B26.4)、[Carpet 26.4.1+v261219](https://github.com/gnembon/fabric-carpet/releases/tag/v26.4.1) | 在测试服目录新建 `mods`，每种只放一个对应版本的 JAR |
+| `build/libs/minebot.jar` | 复制到 `mods/minebot.jar`。不要复制整个 `build`、测试模组或开发用的世界 |
+| `admin/build/distributions/minebot-admin.zip` | 可选的 Linux 服主工具，留在测试服目录外。不要将它或其中的 JAR 放进 `mods` |
+
+客户端用 Java 版 26.4 的“多人游戏”。先不装其他模组，双端画面按[原版客户端检查表](../testing/vanilla-clients.md)另验。
+
+## 2. 只允许本机的白名单玩家进入
+
+第一次开服前，在启动器旁新建纯文本 `server.properties`。确认文件没有多出的 `.txt` 后缀。下面用 `25565` 作为游戏端口示例，如已占用，选一个空闲端口，连接时也改成同一个数。
+
+```properties
+server-ip=127.0.0.1
+server-port=25565
+online-mode=true
+white-list=true
+enforce-whitelist=true
+enable-rcon=false
+enable-query=false
+gamemode=survival
+level-name=world
+```
+
+在**测试服目录**打开终端，运行下方命令。首次可能需要下载游戏和运行库。只在亲自阅读并同意 [Minecraft EULA](https://www.minecraft.net/eula) 后，才按启动器提示在本目录的 `eula.txt` 中确认并重新启动。保持正版验证和白名单，任何人都不授予 OP。
+
+```sh
+java -jar fabric-server-launch.jar nogui
+```
+
+等到 `Done`，核对日志中的监听地址为 `127.0.0.1`，加载列表含 `fabric-api`、`carpet` 和 `minebot`。地址、依赖或世界不对就先在**服务端控制台**输入 `stop`，等进程退出后检查目录和版本。
+
+1. 在服务端控制台输入 `whitelist add 玩家名`，把“玩家名”换成 A 的正版名字，再输入 `whitelist list` 检查。需要旁观者 B 时才单独加 B。**只加真人**，不要把 `MB-Scout`、昵称或角色 UUID 加入白名单或 OP 名单。
+2. A 在本机连接 `127.0.0.1:25565`，在主世界找一块安全平地。记录无人占用、脚下有实心地面、上方留有两格空气的位置。地面方块在 Y=70 时，营地 Y 填 71。A 离开营地几格再退出游戏。
+3. 控制台依次输入 `save-all flush`、`stop`。等保存完成、进程退出，再从本目录 `whitelist.json` 找到 A 的 `uuid`。保留一份停服后的空世界、配置和模组清单，供[回退演练](rollback.md)对照。
+
+## 3. 登记一个伙伴
+
+在测试服目录新建 `config/minebot`。把下面的文件保存为 UTF-8。不要修改项目源码中的样例。
+
+- `bots.json` 用[完整的单角色配置](../testing/sessions.md#配置)，注册名保留 `MB-Scout`。把 `owner` 换成 A 的 UUID，`world` 填世界目录末级名称，这里为 `world`。用[首次上线说明](../testing/first-join.md)中的 PowerShell 命令为新角色生成一对独立的 `id`、`body`，填好营地坐标。以后重登不要重新生成。随包的 [bots.json](../../src/main/resources/examples/bots.json) 中 `bots` 为空，`exampleOnly` 里的 `MB-Fixture` 不会上线。
+- `policy.json` 复制[默认配置](../../src/main/resources/examples/policy.json)。保持 `enableAI` 为 `false`，玩家、允许世界、施工区等名单均为空。暂时不建 `skins.json`，可使用默认外观。
+
+## 4. 看它跟上来，再喊停
+
+按第 2 步启动，A 进服后走到营地附近，留出伙伴站立的位置。在**游戏聊天框**逐行发送，保留英文花括号。
+
+```text
+/ai MB-Scout {status}
+/ai MB-Scout {join}
+/ai MB-Scout {status}
+```
+
+第一次应看到 `offline`。上线需要一点时间，若仍在加入就稍等，再查一次 `status`。看到 `online` 后输入 `/ai MB-Scout {follow}`，沿平地走几格。它跟来时输入 `/ai MB-Scout {stop}`，再走几格，确认不再跟随。测试结束输入 `/ai MB-Scout {leave}`，再查 `status` 确认离线。紧急时用 `/ai all {stop}` 停下你名下的所有伙伴。
+
+| 遇到的情况 | 怎么检查 |
+| --- | --- |
+| 没有 `/ai`，或日志提示 `MineBot disabled` | 检查是否启动了正确的 Fabric 实例。停服后核对 `mods`、`bots.json` 的位置、JSON 格式及该世界的档案 |
+| 不认识名字或拒绝指令 | 确认由 A 在游戏里发令，`owner` 对应 A，`bots` 数组里确有该伙伴。改名后要用新昵称 |
+| 拒绝上线 | 靠近营地或上次离线位置让区块加载，移开占位者。若涉及身份冲突、旧档或保存失败，按[重登说明](../testing/rejoin.md)排查，保留原文件 |
+| 能跟随，不能挖矿或搭桥 | 空施工区会拒绝改方块。需要时按[施工区说明](../testing/work-zone.md)只开放小块空地。同一世界所有已绑定伙伴共用范围，`allowedPlayers` 只限制模型请求 |
+
+## 以后再试
+
+[英文口令](../commands.md) · [改名和重登](../testing/first-join.md) · [采铁和交货](../testing/offline-trip.md) · [皮肤选择](../appearance.md) · [回退](rollback.md)
+
+需要自然语言时再读[设置工具](setup.md)和[密钥说明](../api-key.md)。同一 Linux 系统上的实例可能共用 `/etc/minebot`。即使向导显示 `Configured, unverified`，一旦游戏策略放行也可能发送收费请求。练习只用[普通用户临时目录](setup.md#无特权演练)、假输入和本机模拟端点，跳过联网测试。

@@ -81,11 +81,17 @@ fabricApi {
 
 def testDirectory = layout.buildDirectory.dir("run/gameTest/${UUID.randomUUID()}")
 def reportFile = layout.buildDirectory.file('test-results/gameTest/results.xml')
+def clearGameTestReport = tasks.register('clearGameTestReport', Delete) {
+    delete reportFile
+}
+// Even a failed dependency check must not leave a previous passing report behind.
+verifyCarpet.configure { mustRunAfter clearGameTestReport }
 loom.runs.gameTest {
     runDirectory.set(testDirectory)
     systemProperties.put('fabric-api.gametest.report-file', reportFile.get().asFile.absolutePath)
 }
 tasks.named('runGameTest') {
+    dependsOn clearGameTestReport
     doFirst {
         File dir = testDirectory.get().asFile
         dir.mkdirs()
@@ -93,10 +99,6 @@ tasks.named('runGameTest') {
             'server-ip=127.0.0.1\nserver-port=0\nonline-mode=true\nwhite-list=true\nenforce-whitelist=true\n'
         reportFile.get().asFile.parentFile.mkdirs()
     }
-}
-
-test {
-    useJUnitPlatform()
 }
 
 processResources {
@@ -107,4 +109,27 @@ processResources {
 jar {
     archiveFileName = 'minebot.jar'
     from('LICENSE') { rename { 'LICENSE-minebot' } }
+}
+
+def distributionInputs = { task ->
+    task.dependsOn tasks.named('jar'), ':admin:distZip'
+    task.inputs.files(tasks.named('jar'), project(':admin').layout.buildDirectory.file('distributions/minebot-admin.zip'))
+    task.systemProperty 'minebot.version', project.version
+}
+
+test {
+    useJUnitPlatform()
+    distributionInputs(delegate)
+}
+
+def verifyDistribution = tasks.register('verifyDistribution', JavaExec) {
+    group = 'verification'
+    description = 'Check both release archives against production classes, resources and licenses.'
+    distributionInputs(delegate)
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'dev.minebot.release.DistributionVerifier'
+}
+
+tasks.named('check') {
+    dependsOn verifyDistribution
 }
