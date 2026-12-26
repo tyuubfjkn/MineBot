@@ -1,5 +1,6 @@
 package dev.minebot.skill;
 
+import dev.minebot.MineBot;
 import dev.minebot.bot.SurvivalRestore;
 import dev.minebot.carpet.ActionDriver;
 import dev.minebot.task.Ticket;
@@ -76,7 +77,7 @@ public final class MiningDrops {
             drops.ledger.freeze();
         } else {
             drops.ledger.spawn(harvest.ticket(), drop.getUUID(), kind, count);
-            ((Carrier) drop).minebot$receipt(new Receipt(drops, harvest.ticket(), drop.getUUID(), kind, count));
+            ((Carrier) drop).minebot$receipt(new Receipt(drops, harvest.ticket(), harvest.pos(), drop.getUUID(), kind, count));
         }
         return added;
     }
@@ -111,14 +112,16 @@ public final class MiningDrops {
     public static final class Receipt {
         private final MiningDrops drops;
         private final Ticket ticket;
+        private final BlockPos source;
         private final UUID id;
         private final Item kind;
         private int remaining;
         private int collected;
 
-        private Receipt(MiningDrops drops, Ticket ticket, UUID id, Item kind, int count) {
+        private Receipt(MiningDrops drops, Ticket ticket, BlockPos source, UUID id, Item kind, int count) {
             this.drops = drops;
             this.ticket = ticket;
+            this.source = source.immutable();
             this.id = id;
             this.kind = kind;
             remaining = count;
@@ -132,7 +135,16 @@ public final class MiningDrops {
                 mixed();
                 return vanilla.getAsBoolean();
             }
-            boolean own = player instanceof ServerPlayer bot && ticket.bot().equals(SurvivalRestore.managedId(bot));
+            var picker = player instanceof ServerPlayer bot ? SurvivalRestore.managedId(bot) : null;
+            boolean own = ticket.bot().equals(picker);
+            // A nearby companion can be stationary and still receive a vanilla playerTouch.
+            // Defer only this attributed stack while its original miner holds the exact live claim.
+            if (!own && picker != null && !drops.ledger.frozen() && player instanceof ServerPlayer bot) {
+                var sessions = MineBot.sessions(bot.level().getServer()).orElse(null);
+                if (sessions != null && sessions.reservations().owns(ticket, source)
+                        && sessions.body(ticket.bot()).filter(miner -> miner.level() == bot.level()).isPresent())
+                    return false;
+            }
             int before = own ? held(player.getInventory(), kind) : 0;
             boolean accepted = vanilla.getAsBoolean();
             int taken = remaining - stack.getCount();

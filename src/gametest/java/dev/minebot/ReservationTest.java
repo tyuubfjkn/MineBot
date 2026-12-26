@@ -5,6 +5,7 @@ import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.command.AiCommand;
 import dev.minebot.nav.FollowTask;
+import dev.minebot.skill.MiningDrops;
 import dev.minebot.task.Outcome.State;
 import dev.minebot.task.Step;
 import dev.minebot.team.Reservations;
@@ -17,11 +18,13 @@ import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.storage.LevelResource;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 public final class ReservationTest {
@@ -175,6 +178,101 @@ public final class ReservationTest {
                     test.assertValueEqual(sessions.reservations().size(), 0, "Group claims leaked");
                     level.removeBlock(ore.east(2), false);
                     level.removeBlock(ore.south(), false);
+                    resumeBesideMate(sessions, camp, ore);
+                });
+    }
+
+    private void resumeBesideMate(SessionManager sessions, BlockPos camp, BlockPos ore) {
+        var lead = sessions.body(MINER).orElseThrow();
+        var mate = sessions.body(NOVA).orElseThrow();
+        var first = sessions.task(MINER).orElseThrow();
+        var second = sessions.task(NOVA).orElseThrow();
+        var level = test.getLevel();
+        lead.getInventory().clearContent();
+        mate.getInventory().clearContent();
+        lead.getInventory().setItem(12, new ItemStack(Items.RAW_IRON, 5));
+        mate.getInventory().setItem(12, new ItemStack(Items.RAW_IRON, 6));
+        mate.getInventory().setItem(0, new ItemStack(Items.IRON_PICKAXE));
+        // Four blocks away is within mining reach but beyond pickup range when the delay expires.
+        lead.snapTo(Vec3.atBottomCenterOf(camp.north()), 0, 0);
+        mate.snapTo(Vec3.atBottomCenterOf(camp.east(2)), 0, 0);
+        for (int dx = -1; dx <= 1; dx++) level.setBlockAndUpdate(ore.east(dx), Blocks.IRON_ORE.defaultBlockState());
+        var sequence = test.startSequence().thenExecuteAfter(5, () -> {
+            owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore));
+            command("MB-Lead,MB-Mate {mine iron 3}", 1);
+        }).thenWaitUntil(() -> test.assertTrue(first.pause().isPresent() && second.active().isEmpty(),
+                first.status() + " " + second.status()))
+                .thenExecute(() -> {
+                    test.assertValueEqual(mate.getInventory().countItem(Items.RAW_IRON), 7, "Mate's own pickup");
+                    lead.getInventory().setItem(0, new ItemStack(Items.IRON_PICKAXE));
+                    command("MB-Lead {resume}", 1);
+                }).thenWaitUntil(() -> test.assertValueEqual(first.outcome().completed(), 1, first.status()))
+                .thenExecute(() -> {
+                    // Keep one actual drop within natural reach of both actors, without changing pickup delay.
+                    var drop = level.getEntitiesOfClass(ItemEntity.class, new AABB(ore).inflate(1)).getFirst();
+                    test.assertTrue(((MiningDrops.Carrier) drop).minebot$receipt() != null, "Unattributed drop");
+                    drop.setPos(Vec3.atBottomCenterOf(ore).add(0.47, 0.12, 0));
+                    drop.setDeltaMovement(Vec3.ZERO);
+                }).thenWaitUntil(() -> test.assertTrue(first.active().isEmpty(), first.status()))
+                .thenExecute(() -> {
+                    test.assertValueEqual(first.outcome().completed(), 2, first.status());
+                    test.assertValueEqual(lead.getInventory().countItem(Items.RAW_IRON), 7, "Resumed miner's pickups");
+                    test.assertValueEqual(mate.getInventory().countItem(Items.RAW_IRON), 7, "Mate stole another pickup");
+                    lead.snapTo(Vec3.atBottomCenterOf(camp.west(3)), 0, 0);
+                    mate.snapTo(Vec3.atBottomCenterOf(camp.east(3)), 0, 0);
+                    owner.player.snapTo(Vec3.atBottomCenterOf(camp), 0, 0);
+                }).thenExecuteAfter(5, () -> command("all {deliver}", 1))
+                .thenExecuteAfter(2, () -> {
+                    test.assertValueEqual(first.outcome().completed(), 2, "Lead's verified throw");
+                    test.assertValueEqual(second.outcome().completed(), 1, "Mate's verified throw");
+                    test.assertValueEqual(lead.getInventory().countItem(Items.RAW_IRON), 5, "Lead stock");
+                    test.assertValueEqual(mate.getInventory().countItem(Items.RAW_IRON), 6, "Mate stock");
+                    command("all {deliver}", 0);
+                    int thrown = level.getEntitiesOfClass(ItemEntity.class, new AABB(camp).inflate(5)).stream()
+                            .filter(item -> item.getItem().is(Items.RAW_IRON)).mapToInt(item -> item.getItem().getCount()).sum();
+                    test.assertValueEqual(thrown, 3, "Wrong quantity tossed");
+                });
+        sequence.thenWaitUntil(() -> {
+            // Embedded viewers have no network tick. Run vanilla collection, with its pickup delay.
+            owner.player.doTick();
+            test.assertValueEqual(owner.player.getInventory().countItem(Items.RAW_IRON), 3, "Two genuine deliveries");
+        });
+        for (boolean human : List.of(true, false)) {
+            sequence.thenExecute(() -> {
+                lead.snapTo(Vec3.atBottomCenterOf(camp.north()), 0, 0);
+                mate.snapTo(Vec3.atBottomCenterOf(camp.east(2)), 0, 0);
+                owner.player.snapTo(Vec3.atBottomCenterOf(camp.west(2)), 0, 0);
+                level.setBlockAndUpdate(ore, Blocks.IRON_ORE.defaultBlockState());
+            }).thenExecuteAfter(4, () -> {
+                owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore));
+                command("MB-Lead {mine iron 1}", 1);
+            }).thenWaitUntil(() -> test.assertValueEqual(first.outcome().completed(), 1, first.status()))
+                    .thenExecute(() -> {
+                        if (!human) command("MB-Lead {stop}", 1);
+                        var recipient = human ? owner.player : mate;
+                        recipient.snapTo(Vec3.atBottomCenterOf(ore), 0, 0);
+                    }).thenWaitUntil(() -> {
+                        if (human) owner.player.doTick();
+                        var recipient = human ? owner.player : mate;
+                        test.assertValueEqual(recipient.getInventory().countItem(Items.RAW_IRON), human ? 4 : 7,
+                                human ? "Player blocked by an active claim" : "Stopped claim prevented pickup");
+                    }).thenExecute(() -> {
+                        if (human) test.assertTrue(first.active().isPresent(), "Player only collected after retirement");
+                        command("all {stop}", 1);
+                        test.assertValueEqual(lead.getInventory().countItem(Items.RAW_IRON), 5, "Unverified pickup");
+                        command("all {deliver}", 0);
+                    });
+        }
+        sequence.thenExecuteAfter(4, () -> sameDirection(sessions, camp));
+    }
+
+    private void sameDirection(SessionManager sessions, BlockPos camp) {
+        var lead = sessions.body(MINER).orElseThrow();
+        var mate = sessions.body(NOVA).orElseThrow();
+        var first = sessions.task(MINER).orElseThrow();
+        var second = sessions.task(NOVA).orElseThrow();
+        var level = test.getLevel();
+        test.startSequence().thenExecute(() -> {
                     lead.snapTo(Vec3.atBottomCenterOf(camp), 0, 0);
                     mate.snapTo(Vec3.atBottomCenterOf(camp.east(2)), 0, 0);
                     owner.player.snapTo(Vec3.atBottomCenterOf(camp.south(12)), 180, 0);
