@@ -58,6 +58,13 @@
 
 名单里的同一个名字只算一次。有空项、陌生名字或别人的伙伴时，整条指令都会被拒绝。可一起下达 `follow`、`return`、`retreat`、`wait`、`stop`、`status`、`deliver` 和 `leave`。上线、改名、恢复原名、皮肤管理、缺料续作和确认搭桥时只点名一位。这样可以明确谁要上线、换肤或动用背包。
 
+| 多人施工口令 | 谁动手 |
+| --- | --- |
+| `/ai MineBot,Nova {mine iron 3}` | 最多一共挖 3 块。矿足够时，MineBot 负责 2 块，Nova 负责 1 块。停下一位不会增加另一位的份额 |
+| `/ai MineBot,Nova {bridge 3}` | 只有名单第一位 MineBot 预览一座三格桥。看过位置和材料后，单独输入 `/ai MineBot {confirm}` |
+
+给两人留出收取矿物和投掷物品的空间。详见[两名伙伴分矿、搭桥和让路](testing/reservations.md)。
+
 ## 英文自然语言
 
 服主先[配置模型和用量](api-key.md)。想验证连接，先试 `/ai MineBot {Please follow me.}`。第一次用一句话采铁，请参照[站位和拾取说明](testing/english.md)。多人分工时，把两个名字都写在花括号前，再在里面用英文分别说清要做的事。先把准星对准被允许开采的铁矿。
