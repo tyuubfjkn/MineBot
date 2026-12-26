@@ -4,8 +4,8 @@ import dev.minebot.survival.Needs.Kind;
 import java.util.Collections;
 import java.util.Map;
 import java.util.UUID;
-import java.util.function.BooleanSupplier;
 import java.util.function.IntFunction;
+import java.util.function.Supplier;
 
 /** One blocked step. All callbacks run on the server thread and must read current, local evidence. */
 public final class SupplyPause {
@@ -14,17 +14,18 @@ public final class SupplyPause {
     private final Ticket ticket;
     private final int remaining;
     private final IntFunction<Map<Kind, Integer>> inventory;
-    private final BooleanSupplier valid;
+    private final Supplier<String> invalidation;
+    private String cancellation;
     private boolean notified;
 
     SupplyPause(TaskSlot slot, UUID owner, Ticket ticket, int remaining,
-                IntFunction<Map<Kind, Integer>> inventory, BooleanSupplier valid) {
+                IntFunction<Map<Kind, Integer>> inventory, Supplier<String> invalidation) {
         this.slot = slot;
         this.owner = owner;
         this.ticket = ticket;
         this.remaining = remaining;
         this.inventory = inventory;
-        this.valid = valid;
+        this.invalidation = invalidation;
     }
 
     public Ticket ticket() { return ticket; }
@@ -37,11 +38,16 @@ public final class SupplyPause {
 
     public boolean recheck() {
         if (!current()) return false;
-        boolean safe = valid.getAsBoolean();
+        String reason = invalidation.get();
         if (!current()) return false;
-        if (!safe) slot.interrupt("the original task is no longer safe or valid");
-        return safe;
+        if (reason == null) return true;
+        cancellation = reason;
+        slot.interrupt(reason);
+        return false;
     }
+
+    /** Only the caller that observed the invalidation reports its terminal receipt. */
+    public String cancellation() { return cancellation; }
 
     /** Only a fresh request for this step earns another Ready. Both maps are from the same check. */
     public boolean notifyReady(Map<Kind, Integer> taskGaps, Map<Kind, Integer> requests) {

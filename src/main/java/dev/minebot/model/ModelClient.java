@@ -8,6 +8,7 @@ import dev.minebot.protocol.ProviderPair;
 import java.io.IOException;
 import java.net.http.*;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
@@ -38,13 +39,7 @@ public final class ModelClient implements AutoCloseable {
         }
     }
 
-    private static final String INSTRUCTIONS = """
-            Translate the user order into JSON only. Return {"plans":{"b1":[{"action":"follow","target":"owner","count":0}]}}
-            with one array of 1-3 ordered steps for EACH supplied role. Only include action, target, count.
-            For owner use follow, retreat, return_to_owner or deliver. For self use stop, wait, explain (questions)
-            or clarify (unclear or unsupported). Count is 0 except for target pointed with action mine_iron
-            (1-8 blocks) or bridge_preview (1-5 blocks). Never invent orders, quantities, coordinates or commands.
-            Roles in order:\s""";
+    private static final String INSTRUCTIONS = instructions();
     private static final String SUCCESS = "Last request succeeded";
     private final ProviderConfig.Policy policy;
     private final ProviderPair provider;
@@ -56,6 +51,16 @@ public final class ModelClient implements AutoCloseable {
     private volatile String status;
     private volatile boolean closed;
 
+    private static String instructions() {
+        try (var resource = ModelClient.class.getResourceAsStream("/prompts/intent-en.txt")) {
+            if (resource == null) return null;
+            var prompt = new String(resource.readAllBytes(), StandardCharsets.UTF_8).replace("\r\n", "\n").stripTrailing();
+            return prompt.isEmpty() ? null : prompt + " ";
+        } catch (IOException unavailable) {
+            return null;
+        }
+    }
+
     /** Worker-only startup. Restart to adopt a new policy, endpoint or credential pair. */
     public static ModelClient open(Path policyFile, Path dataDir) {
         return open(policyFile, dataDir, () -> Path.of(System.getProperty("minebot.providerDir", "/etc/minebot")),
@@ -66,7 +71,7 @@ public final class ModelClient implements AutoCloseable {
         var policy = ProviderConfig.Policy.load(file);
         var budget = new Budget(data, policy.daily(), Clock.systemUTC());
         LongSupplier millis = () -> System.nanoTime() / 1_000_000;
-        if (!policy.players().isEmpty()) {
+        if (INSTRUCTIONS != null && !policy.players().isEmpty()) {
             try {
                 var provider = ProviderConfig.load(directory.get());
                 var http = builder.get().version(HttpClient.Version.HTTP_1_1)

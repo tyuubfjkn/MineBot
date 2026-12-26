@@ -7,6 +7,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
@@ -20,13 +21,16 @@ import net.minecraft.world.phys.Vec3;
 
 /** Server thread only. Only positions() may be copied into a worker request. */
 public final class TargetLock implements AutoCloseable {
+    private static final Observation.Risk OBSTRUCTED =
+            new Observation.Risk("the original target was obstructed", Set.of(), null);
     private final SessionManager sessions;
     private final Ticket issued;
     private final ServerLevel level;
     private final Map<BlockPos, Long> generations = new LinkedHashMap<>();
     private List<BlockPos> positions = List.of();
     private boolean bridge;
-    private boolean occupiedAtIssue;
+    private boolean bridgeOccupiedAtIssue;
+    private final Map<BlockPos, Observation.Risk> miningRisksAtIssue = new LinkedHashMap<>();
     private int requested;
     private Vec3 rayStart, rayEnd;
 
@@ -81,9 +85,13 @@ public final class TargetLock implements AutoCloseable {
 
     private void finishCapture() {
         positions = List.copyOf(generations.keySet());
-        // A player can vacate before the first monitor tick. Defer rejection to that ticket's
-        // pending check so a shared request keeps its other roles and fixed commands keep live warnings.
-        occupiedAtIssue = !positions.isEmpty() && occupied(sessions.body(issued.bot()).orElseThrow(), 0);
+        if (positions.isEmpty()) return;
+        var bot = sessions.body(issued.bot()).orElseThrow();
+        if (bridge) bridgeOccupiedAtIssue = occupied(bot, 0);
+        else for (var pos : positions) {
+            var risk = ActionGuard.changeRisk(bot, pos, false);
+            if (!risk.warning().isEmpty()) miningRisksAtIssue.put(pos, risk);
+        }
     }
 
     /** Every finished cell must have exactly the single observed placement, all others zero writes. */
@@ -131,15 +139,29 @@ public final class TargetLock implements AutoCloseable {
     public List<BlockPos> positions() { return positions; }
 
     /** Preserve the first sample and keep watching the original ray even after the owner turns away. */
-    boolean obstructed(ServerPlayer bot, ServerPlayer owner) {
-        if (occupiedAtIssue || occupied(bot, 0)) return true;
-        if (bridge) return false;
+    Observation.Risk obstruction(ServerPlayer bot, ServerPlayer owner) {
+        if (bridge) return bridgeOccupiedAtIssue || occupied(bot, 0) ? OBSTRUCTED : null;
+        var risk = miningRisk(bot, 0);
+        if (risk != null) return risk;
         var area = new AABB(rayStart, rayEnd).inflate(1);
-        return !WorldWatch.loaded(level, area) || !level.getEntitiesOfClass(ServerPlayer.class, area, player -> {
+        boolean blocked = !WorldWatch.loaded(level, area) || !level.getEntitiesOfClass(ServerPlayer.class, area, player -> {
             if (player == owner || player == bot || !player.isAlive() || player.isSpectator()) return false;
             var box = player.getBoundingBox().inflate(player.getPickRadius());
             return box.contains(rayStart) || box.contains(rayEnd) || box.clip(rayStart, rayEnd).isPresent();
         }).isEmpty();
+        return blocked ? OBSTRUCTED : null;
+    }
+
+    /** Each worker keeps only its own initial evidence. Always resample unfinished cells at use. */
+    Observation.Risk miningRisk(ServerPlayer bot, int completed) {
+        for (int i = completed; i < positions.size(); i++) {
+            var pos = positions.get(i);
+            var current = ActionGuard.changeRisk(bot, pos, false);
+            if (!current.warning().isEmpty()) return current;
+            var original = miningRisksAtIssue.get(pos);
+            if (original != null) return original;
+        }
+        return null;
     }
 
     /** At most eight ore cells or five remaining placements. The lip is never a destination. */
@@ -162,6 +184,7 @@ public final class TargetLock implements AutoCloseable {
                 || !ticket.equals(sessions.task(ticket.bot()).flatMap(slot -> slot.pending()).orElse(null))) return false;
         positions = List.copyOf(positions.subList(start, end));
         generations.keySet().retainAll(positions);
+        miningRisksAtIssue.keySet().retainAll(positions);
         requested = positions.size();
         return true;
     }

@@ -36,6 +36,8 @@ public final class ProfileStore implements AutoCloseable {
     private CompletableFuture<Void> tail = CompletableFuture.completedFuture(null);
     private final Map<BotId, CompletionStage<Void>> receipts = new HashMap<>();
     private volatile CompletionException writeFailure;
+    private boolean tickBound;
+    private boolean routingFailed;
     private boolean closed;
 
     /** Blocking startup IO. One active writer is allowed per save directory across processes. */
@@ -128,8 +130,19 @@ public final class ProfileStore implements AutoCloseable {
         return ids == null || ids.size() == 1 && ids.contains(id);
     }
 
+    /** Bind at session activation and publish writer failure once per START_SERVER_TICK. The failed
+     * receipt is immediate, but a worker cannot revoke the second lookup in a server callback. */
+    synchronized void beginTick() {
+        tickBound = true;
+        routingFailed = failed();
+    }
+
+    private boolean failed() {
+        return writeFailed() || tail.isCompletedExceptionally();
+    }
+
     synchronized boolean disabled(BotId id) {
-        return closed || writeFailed() || tail.isCompletedExceptionally() || quarantined.contains(id);
+        return closed || (tickBound ? routingFailed : failed()) || quarantined.contains(id);
     }
 
     public boolean writeFailed() { return writeFailure != null; }
@@ -162,6 +175,7 @@ public final class ProfileStore implements AutoCloseable {
     }
 
     private CompletionStage<Void> save(BotId id, String alias, String skin, Texture texture) {
+        if (failed()) throw new IllegalArgumentException("Companion profiles are disabled. Contact the server owner.");
         Objects.requireNonNull(id.value());
         if (id.value().equals(new UUID(0, 0))) throw new IllegalArgumentException("Invalid companion ID");
         Profile old = get(id);

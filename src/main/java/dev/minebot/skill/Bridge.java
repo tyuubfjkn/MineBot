@@ -4,6 +4,7 @@ import dev.minebot.bot.SessionManager;
 import dev.minebot.carpet.ActionDriver;
 import dev.minebot.nav.FollowTask;
 import dev.minebot.survival.LawPolicy;
+import dev.minebot.survival.Needs;
 import dev.minebot.task.Outcome;
 import dev.minebot.task.Outcome.State;
 import dev.minebot.task.Ticket;
@@ -164,7 +165,13 @@ public final class Bridge {
         // contact, without asking ordinary navigation to walk from an unsupported cell.
         atEdge = atEdge && stance(bot, line.get(completed));
         steps = 0;
-        if (!sessions.pauseForSupplies(t, completed, () -> site(t, bot), () -> 0))
+        var slot = sessions.task(t.bot()).orElseThrow();
+        var owner = sessions.owner(t.bot()).orElseThrow();
+        if (!slot.pauseWithReason(t, owner.getUUID(), completed, left -> Needs.bridge(left, stock(bot)), () -> {
+            if (site(t, bot)) return null;
+            var cause = target.occupied(bot, completed) ? "the bridge site is occupied" : "the bridge site changed or is unsafe";
+            return cause + ". Placed " + completed + " of " + (line.size() - 1) + ".";
+        }))
             end(t, State.BLOCKED, "Bridge supplies unavailable");
         return true;
     }

@@ -396,6 +396,9 @@ public final class Runner {
         if (job.drops != null) job.drops.verify(sessions.body(id).orElseThrow());
         var ticket = slot.active().orElse(null);
         if (job.phase == Phase.IDLE || ticket == null || slot.pause().isPresent()) return slot.outcome();
+        // Mining can follow a return. Do not lose a transient obstruction while the first step runs.
+        if (job.target != null && job.mining == null && slot.plan().stream().anyMatch(s -> s.action().equals("mine_iron"))
+                && !sessions.guard().allowRemaining(ticket, job.target, 0)) return slot.outcome();
         if (job.phase == Phase.NEXT) {
             try {
                 tell(id, start(slot, ticket, job));

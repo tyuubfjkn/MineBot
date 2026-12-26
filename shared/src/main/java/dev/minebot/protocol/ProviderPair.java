@@ -8,6 +8,8 @@ import java.net.http.HttpRequest;
 import java.nio.CharBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.GroupPrincipal;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
@@ -33,6 +35,13 @@ public final class ProviderPair {
                 || !Files.isRegularFile(file, NOFOLLOW_LINKS) || Files.size(file) > 16384
                 || !Files.isRegularFile(secret, NOFOLLOW_LINKS) || Files.size(secret) > 4134)
             throw new IOException();
+        if (directory.normalize().equals(directory.getFileSystem().getPath("/etc/minebot"))) {
+            if (!directory.getFileSystem().supportedFileAttributeViews().contains("unix")
+                    || !directory.equals(directory.toRealPath())) throw new IOException();
+            for (var path : new Path[]{directory, file, secret})
+                requireSystemMetadata(Files.readAttributes(path, "unix:uid,group,mode,nlink", NOFOLLOW_LINKS),
+                        path.equals(directory));
+        }
         var json = StrictJson.readObject(Files.newBufferedReader(file));
         if (!json.keySet().equals(Set.of("id", "endpoint", "model", "verified"))
                 || !(json.get("verified") instanceof JsonPrimitive verified) || !verified.isBoolean())
@@ -47,6 +56,14 @@ public final class ProviderPair {
         if (fields.length != 3 || !fields[0].equals(id.toString()) || !fields[1].matches("[!-~]{1,4096}")
                 || !fields[2].isEmpty()) throw new IOException();
         return new ProviderPair(uri, fields[1], model, verified.getAsBoolean());
+    }
+
+    /** Match the wizard's root-owned system installation. Private rehearsals use a separate path. */
+    static void requireSystemMetadata(Map<String, Object> attrs, boolean directory) throws IOException {
+        if (!Integer.valueOf(0).equals(attrs.get("uid"))
+                || !(attrs.get("group") instanceof GroupPrincipal group) || !group.getName().equals("minebot")
+                || !(attrs.get("mode") instanceof Integer mode) || (mode & 07777) != (directory ? 0750 : 0640)
+                || !directory && !Integer.valueOf(1).equals(attrs.get("nlink"))) throw new IOException();
     }
 
     private static String text(JsonObject json, String field) throws IOException {

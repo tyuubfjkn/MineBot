@@ -129,7 +129,7 @@ public final class TripTest {
         var warnings = new ArrayList<String>();
         interruptedMining(seq, false, warnings);
         interruptedMining(seq, true, warnings);
-        cancelledPause(seq, warnings);
+        for (var cause : List.of("ore", "fall", "footing", "unverified")) cancelledPause(seq, cause, warnings);
         seq.thenExecute(() -> test.assertTrue(warnings.isEmpty(), warnings.toString()));
         uncertainToss(seq);
         trip(seq);
@@ -216,7 +216,7 @@ public final class TripTest {
                 || s.contains("item")), "Leaked private progress");
     }
 
-    private void cancelledPause(GameTestSequence seq, List<String> warnings) {
+    private void cancelledPause(GameTestSequence seq, String cause, List<String> warnings) {
         seq.thenExecute(() -> {
             prepare(3);
             var pick = bot.getMainHandItem();
@@ -227,11 +227,33 @@ public final class TripTest {
                     test.assertValueEqual(slot.outcome().completed(), 1, "Broken tool");
                     owner.literals.clear();
                     visitor.literals.clear();
-                    bot.level().removeBlock(ore.east(), false);
-                    bot.level().setBlockAndUpdate(ore.east(), Blocks.IRON_ORE.defaultBlockState());
+                    switch (cause) {
+                        case "ore" -> {
+                            bot.level().removeBlock(ore.east(), false);
+                            bot.level().setBlockAndUpdate(ore.east(), Blocks.IRON_ORE.defaultBlockState());
+                        }
+                        case "fall" -> bot.level().setBlockAndUpdate(ore.west().above(), Blocks.SAND.defaultBlockState());
+                        default -> {
+                            if (cause.equals("unverified")) bot.getInventory().clearContent();
+                            visitor.player.snapTo(Vec3.atBottomCenterOf(ore.east().above()), 0, 0);
+                        }
+                    }
                 }).thenExecuteAfter(8, () -> {
                     test.assertTrue(slot.active().isEmpty(), "Stale supply pause");
-                    checkNotice("ore", warnings);
+                    visitor.player.snapTo(Vec3.atBottomCenterOf(ore.south(4).west(5)), 0, 0);
+                    bot.level().removeBlock(ore.west().above(), false);
+                    bot.getInventory().setSelectedItem(new ItemStack(Items.IRON_PICKAXE));
+                }).thenExecuteAfter(8, () -> {
+                    if (cause.equals("unverified")) {
+                        if (owner.literals.size() != 1 || !owner.message.contains("Mined 1 of 3")
+                                || !owner.message.contains("unverified") || owner.message.contains("Collected"))
+                            warnings.add("uncertain -> " + owner.literals);
+                        test.assertFalse(visitor.literals.stream().anyMatch(text -> text.contains("unverified")),
+                                "Disclosed item history");
+                    } else checkNotice(cause, warnings);
+                    test.assertTrue(slot.active().isEmpty() && slot.pause().isEmpty()
+                            && bot.getMainHandItem().getDamageValue() == 0 && bot.level().getBlockState(ore.east()).is(Blocks.IRON_ORE)
+                            && bot.level().getBlockState(ore.west()).is(Blocks.IRON_ORE), "Resumed on clearance");
                     command("resume", 0);
                 });
     }

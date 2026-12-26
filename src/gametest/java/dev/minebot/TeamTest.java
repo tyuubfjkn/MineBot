@@ -10,6 +10,7 @@ import dev.minebot.task.Step;
 import dev.minebot.team.Dispatcher;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -17,6 +18,8 @@ import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
@@ -80,7 +83,67 @@ public final class TeamTest {
                             command("all {stop}", 1);
                         })
                         .thenWaitUntil(() -> test.assertTrue(sessions.body(NOVA).isPresent(), "Joining TeamNova"))
-                        .thenExecuteAfter(3, () -> exercise(sessions, guest, ore)));
+                        .thenExecuteAfter(3, () -> fixedOrders(sessions, guest, ore)));
+    }
+
+    private void fixedOrders(SessionManager sessions, Viewer guest, BlockPos ore) {
+        var level = test.getLevel();
+        var lead = sessions.body(MINER).orElseThrow();
+        var mate = sessions.body(NOVA).orElseThrow();
+        var home = guest.player.position();
+        var first = sessions.task(MINER).orElseThrow();
+        var second = sessions.task(NOVA).orElseThrow();
+        var leadPick = new ItemStack(Items.STONE_PICKAXE);
+        var matePick = new ItemStack(Items.STONE_PICKAXE);
+        lead.getInventory().setSelectedItem(leadPick);
+        mate.getInventory().setSelectedItem(matePick);
+        level.setBlockAndUpdate(ore.east(), Blocks.IRON_ORE.defaultBlockState());
+        var failures = new ArrayList<String>();
+        owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore));
+        guest.player.snapTo(Vec3.atBottomCenterOf(ore.above()), 0, 0);
+        command("MB-Team {mine iron 1}", 1);
+        owner.literals.clear();
+        guest.player.snapTo(home, 0, 0);
+        test.startSequence().thenExecuteAfter(2, () -> {
+            if (first.active().isPresent() || owner.literals.size() != 1 || !owner.literals.getFirst().contains("footing"))
+                failures.add("single issuance " + first.status() + " " + owner.literals);
+            command("all {stop}", 1);
+            guest.player.snapTo(Vec3.atBottomCenterOf(ore.east().above()), 0, 0);
+            command("MB-Team,MB-Nova {mine iron 2}", 1);
+            owner.literals.clear();
+            guest.player.snapTo(home, 0, 0);
+        }).thenExecuteAfter(2, () -> {
+            if (first.active().isEmpty() || second.active().isPresent() || owner.literals.size() != 1
+                    || !owner.literals.getFirst().contains("MB-Nova") || !owner.literals.getFirst().contains("footing"))
+                failures.add("assigned shares " + first.status() + ", " + second.status() + " " + owner.literals);
+            command("all {stop}", 1);
+        }).thenExecuteAfter(12, () -> {
+            command("MB-Team {mine iron 2}", 1);
+        }).thenWaitUntil(() -> test.assertTrue(lead.isSwinging(), first.status()))
+                .thenExecute(() -> {
+                    owner.literals.clear();
+                    guest.literals.clear();
+                    guest.player.snapTo(Vec3.atBottomCenterOf(ore.east().above()), 0, 0);
+                }).thenExecuteAfter(2, () -> {
+                    guest.player.snapTo(home, 0, 0);
+                    if (first.active().isPresent() || owner.literals.size() != 1
+                            || !owner.literals.getFirst().contains("Mined 0 of 2")
+                            || !owner.literals.getFirst().contains("Collected 0"))
+                        failures.add("later ore " + owner.literals);
+                    if (guest.literals.size() != 1 || !guest.literals.getFirst().contains("footing")
+                            || guest.literals.getFirst().contains("Mined"))
+                        failures.add("visitor warning " + guest.literals);
+                }).thenExecuteAfter(45, () -> {
+                    test.assertTrue(failures.isEmpty(), "Fixed orders " + failures);
+                    test.assertTrue(first.active().isEmpty() && second.active().isEmpty()
+                            && level.getBlockState(ore).is(Blocks.IRON_ORE) && level.getBlockState(ore.east()).is(Blocks.IRON_ORE)
+                            && leadPick.getDamageValue() == 0 && matePick.getDamageValue() == 0
+                            && lead.getInventory().countItem(Items.RAW_IRON) + mate.getInventory().countItem(Items.RAW_IRON) == 0
+                            && sessions.reservations().size() == 0, "Revived a revoked mining order");
+                    level.removeBlock(ore.east(), false);
+                    command("all {stop}", 1);
+                    exercise(sessions, guest, ore);
+                });
     }
 
     private void command(String order, int expected) {
@@ -212,6 +275,17 @@ public final class TeamTest {
             test.assertTrue(current.held() && current.active().isEmpty(), "Offline model role swallowed stop");
             test.assertTrue(owner.message.contains("offline") && owner.message.contains("stopped"), owner.message);
             test.assertValueEqual(attempts.size(), 7, "Billed offline group");
+            owner.literals.clear();
+            guest.literals.clear();
+            owner.fixture.failProfileWrite(test, () -> command("TeamNova {rename NewNova}", 1));
+        }).thenWaitUntil(() -> test.assertTrue(sessions.state(NOVA) == SessionManager.State.OFFLINE
+                && owner.literals.stream().anyMatch(s -> s.contains("could not be saved")), "Profile failure retirement"))
+                .thenExecuteAfter(3, () -> {
+            test.assertTrue(owner.literals.size() == 2 && owner.literals.getFirst().contains("Saving profile")
+                    && owner.literals.getLast().contains("Profiles are disabled")
+                    && !owner.literals.getLast().contains("profiles.json"), "Write receipts " + owner.literals);
+            test.assertTrue(guest.literals.isEmpty(), "Disclosed a profile failure");
+            command("NewNova {join}", 0);
         }).thenSucceed();
     }
 }

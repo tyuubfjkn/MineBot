@@ -232,6 +232,20 @@ public final class PlayerProtectionTest {
             test.assertTrue(bot.zza == 0 && bot.blockPosition().equals(camp), "Escaped into danger");
             test.assertValueEqual(owner.inbox.size(), 1, "No safe landing alert");
             test.setBlock(2, 1, 3, Blocks.AIR);
+            // The only exit changes after the monitor but before Carpet consumes the input.
+            var failures = new ArrayList<String>();
+            var here = bot.position();
+            manager.guard().tick(ID);
+            test.setBlock(2, 0, 3, Blocks.AIR);
+            bot.level().tickNonPassenger(bot);
+            if (bot.zza != 0 || !bot.position().equals(here)) failures.add("lost destination floor");
+            test.setBlock(2, 0, 3, Blocks.IRON_ORE);
+            manager.guard().tick(ID);
+            visitor.snapTo(Vec3.atBottomCenterOf(camp.south()), 0, 0);
+            bot.level().tickNonPassenger(bot);
+            if (bot.zza != 0 || !bot.position().equals(here)) failures.add("occupied destination");
+            visitor.snapTo(Vec3.atBottomCenterOf(camp.east()), 0, 0);
+            test.assertTrue(failures.isEmpty(), "Stale escape input after " + failures);
         }).thenExecuteAfter(3, () -> {
             test.assertTrue(bot.zza > 0 && bot.getZ() > camp.getZ() + 0.5
                     && bot.getZ() < camp.getZ() + 1, "Expected controlled walking");

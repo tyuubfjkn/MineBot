@@ -7,7 +7,6 @@ import dev.minebot.task.Outcome;
 import dev.minebot.task.Outcome.State;
 import dev.minebot.task.TaskSlot;
 import dev.minebot.task.Ticket;
-import dev.minebot.world.ActionGuard;
 import dev.minebot.world.TargetLock;
 import dev.minebot.world.WorldWatch;
 import java.util.HashSet;
@@ -55,6 +54,7 @@ public final class MineIron {
         var bot = sessions.body(t.bot()).orElseThrow();
         var owner = sessions.owner(t.bot()).orElseThrow();
         int done = slot.outcome().completed();
+        if (!sessions.guard().allowRemaining(t, target, done)) return slot.outcome();
         if (pickup != null) {
             var walked = movement.walkTo(t, owner, pickup);
             if (walked.state() == State.BLOCKED) return finish(slot, t, State.BLOCKED, "Cannot reach the drops");
@@ -66,7 +66,6 @@ public final class MineIron {
         var pos = target.positions().get(done);
         if (!target.valid(t, pos) || !remainingValid(target, done + 1, limit))
             return finish(slot, t, State.BLOCKED, "The original ore changed or is protected");
-        if (!sessions.guard().allowMiningSite(t, pos)) return slot.outcome();
         var ore = bot.level().getBlockState(pos);
         var choice = MiningTool.choose(bot, ore, drops.ledger.reserved());
         if (!choice.gaps().isEmpty()) return pause(slot, t, bot, owner, target, pos, done);
@@ -98,6 +97,7 @@ public final class MineIron {
         }
         var driver = new ActionDriver(t, bot, pos, () -> sessions.reservations().owns(t, pos)
                 && target.valid(t, pos) && remainingValid(target, done + 1, limit)
+                && sessions.guard().allowRemaining(t, target, done)
                 && sessions.guard().allowEffect(t, pos, pos, "break")
                 && sessions.guard().safeToResume(t.bot())
                 && ItemStack.matches(tool, bot.getMainHandItem())
@@ -140,18 +140,13 @@ public final class MineIron {
         stance = null;
         var ore = bot.level().getBlockState(pos);
         int limit = slot.plan().getFirst().count();
-        slot.pauseForSupplies(t, owner.getUUID(), done, left -> MiningTool.choose(bot, ore, drops.ledger.reserved()).gaps(),
+        slot.pauseWithReason(t, owner.getUUID(), done, left -> MiningTool.choose(bot, ore, drops.ledger.reserved()).gaps(),
                 () -> {
-                    if (!remainingValid(target, done, limit)) {
-                        if (slot.active().filter(t::equals).isPresent() && sessions.owner(t.bot()).orElse(null) == owner) {
-                            String message = "Original ore changed or is protected." + progress(slot);
-                            slot.interrupt(message);
-                            tell(t, owner, message);
-                        }
-                        return false;
-                    }
-                    return sessions.guard().safeToResume(t.bot()) && !ActionGuard.unstable(bot, pos)
-                            && !target.occupied(bot, done);
+                    if (!remainingValid(target, done, limit))
+                        return "the original ore changed or is protected." + progress(slot);
+                    var cause = sessions.guard().miningHazard(t.bot(), target, done);
+                    if (cause == null && !sessions.guard().safeToResume(t.bot())) cause = "it is unsafe to mine";
+                    return cause == null ? null : cause + "." + progress(slot);
                 });
         return slot.outcome();
     }

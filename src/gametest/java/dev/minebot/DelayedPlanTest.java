@@ -18,10 +18,12 @@ import java.util.concurrent.CompletableFuture;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.SpeleothemBlock;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
 
@@ -262,6 +264,13 @@ public final class DelayedPlanTest {
             test.assertTrue(slot.isCurrent(original) && slot.pending().isEmpty(),
                     "Revived a temporarily occupied ore " + slot.status());
             test.assertTrue(test.getLevel().getBlockState(ore).is(Blocks.IRON_ORE), "Dug the occupied ore");
+            command("mine the iron block I'm pointing at.", 1);
+            test.getLevel().setBlockAndUpdate(ore.below(), Blocks.POINTED_DRIPSTONE.defaultBlockState()
+                    .setValue(SpeleothemBlock.TIP_DIRECTION, Direction.DOWN));
+        }).thenExecuteAfter(2, () -> {
+            test.getLevel().setBlockAndUpdate(ore.below(), Blocks.STONE.defaultBlockState());
+            test.assertTrue(slot.isCurrent(original) && slot.pending().isEmpty() && attempts.getLast().isCancelled(),
+                    "Kept an order after a spike was attached to the ore during inference");
             command("mine the iron block I'm pointing at.", 1);
             owner.player.setYRot(180);
             guest.player.snapTo(Vec3.atBottomCenterOf(ore.east(2)), 0, 0);

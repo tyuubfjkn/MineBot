@@ -185,6 +185,7 @@ public final class BridgeTest {
             return InteractionResult.PASS;
         });
         course.shaft();
+        course.occupiedWhilePaused();
         course.pauseAndResume();
         course.loseLastStackAtEdge();
         for (int length : new int[]{1, 2, 4, 5}) course.complete(length);
@@ -311,6 +312,34 @@ public final class BridgeTest {
             complete(1);
             sequence.thenExecute(() ->
                     other.player.snapTo(Vec3.atBottomCenterOf(lip.above().west(6).north(2)), 0, 0));
+        }
+
+        private void occupiedWhilePaused() {
+            var slot = manager.task(ID).orElseThrow();
+            sequence.thenExecute(() -> {
+                setup(5);
+                command(test, owner, "confirm", 1);
+            }).thenWaitUntil(() -> test.assertValueEqual(slot.outcome().completed(), 2, slot.status()))
+                    .thenExecute(() -> bot.getInventory().setSelectedItem(new ItemStack(Items.COBBLESTONE)))
+                    .thenExecuteAfter(8, () -> {
+                        check(2, 1);
+                        test.assertTrue(slot.pause().isPresent(), "No partial bridge pause");
+                        owner.literals.clear();
+                        other.literals.clear();
+                        other.player.snapTo(Vec3.atBottomCenterOf(lip.east(4).above()), 0, 0);
+                        other.player.setOnGround(true);
+                        other.player.setDeltaMovement(Vec3.ZERO);
+                        manager.tick();
+                        other.player.snapTo(Vec3.atBottomCenterOf(lip.above().west(6).north(2)), 0, 0);
+                    }).thenExecuteAfter(8, () -> {
+                        check(2, 1);
+                        test.assertTrue(slot.active().isEmpty() && slot.pause().isEmpty(), "Retained a blocked bridge");
+                        test.assertTrue(owner.literals.size() == 1 && owner.message.contains("Placed 2 of 5")
+                                && owner.message.contains("occupied"), "Passive bridge notice " + owner.literals);
+                        test.assertFalse(other.literals.stream().anyMatch(text -> text.contains("Placed")), "Leaked progress");
+                        command(test, owner, "resume", 0);
+                        command(test, owner, "confirm", 0);
+                    });
         }
 
         private void pauseAndResume() {

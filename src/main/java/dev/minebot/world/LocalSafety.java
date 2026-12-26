@@ -6,12 +6,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.entity.item.FallingBlockEntity;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CampfireBlock;
+import net.minecraft.world.level.block.SpeleothemBlock;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
@@ -19,14 +21,21 @@ import net.minecraft.world.phys.Vec3;
 final class LocalSafety {
     private static final int RANGE = 8;
     static final int COLUMN = 4;
+    static final int SPIKE_COLUMN = 8;
     private record Incident(UUID victim, String danger) {}
     private final Map<Incident, Integer> incidents = new HashMap<>();
     private static final String HEAT = "fire or hot footing";
     private static final String FALL = "a dangerous drop";
 
     static boolean visible(ServerPlayer bot, ServerPlayer player) {
+        return bot.distanceToSqr(player) <= RANGE * RANGE && inSight(bot, player);
+    }
+
+    /** A specific falling-block column can reach beyond the ordinary eight-block monitor. */
+    static boolean inSight(ServerPlayer bot, ServerPlayer player) {
         return player != bot && bot.level() == player.level() && player.isAlive() && !player.isSpectator()
-                && !player.isInvisible() && !CarpetBody.fake(player) && bot.distanceToSqr(player) <= RANGE * RANGE
+                && !player.isInvisible() && !CarpetBody.fake(player)
+                && bot.distanceToSqr(player) <= (RANGE + SPIKE_COLUMN) * (RANGE + SPIKE_COLUMN)
                 && WorldWatch.loaded(bot.level(), new AABB(bot.getEyePosition(), player.getEyePosition()))
                 && bot.hasLineOfSight(player);
     }
@@ -81,9 +90,23 @@ final class LocalSafety {
         var box = player.getBoundingBox().expandTowards(motion(player));
         if (!workArea(pos, placing).intersects(box)) return false;
         if (new AABB(pos).intersects(box) || placing && box.minY >= pos.getY() + 1) return true;
-        int direction = placing ? -1 : 1;
+        return openColumn(player, pos, box, placing ? -1 : 1, COLUMN);
+    }
+
+    static boolean hanging(ServerPlayer bot, BlockPos support) {
+        var below = bot.level().getBlockState(support.below());
+        return below.getBlock() instanceof SpeleothemBlock
+                && below.getValue(SpeleothemBlock.TIP_DIRECTION) == Direction.DOWN;
+    }
+
+    static boolean belowSpike(ServerPlayer player, BlockPos pos, AABB box) {
+        return new AABB(pos).expandTowards(0, -SPIKE_COLUMN, 0).intersects(box)
+                && openColumn(player, pos, box, -1, SPIKE_COLUMN);
+    }
+
+    private static boolean openColumn(ServerPlayer player, BlockPos pos, AABB box, int direction, int limit) {
         var level = player.level();
-        for (int offset = 1; offset <= COLUMN; offset++) {
+        for (int offset = 1; offset <= limit; offset++) {
             var between = pos.above(direction * offset);
             var slice = new AABB(between);
             if (slice.intersects(box)) return true;

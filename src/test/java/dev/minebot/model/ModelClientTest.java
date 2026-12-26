@@ -7,11 +7,14 @@ import dev.minebot.command.Envelope;
 import dev.minebot.model.ModelClient.Kind;
 import dev.minebot.world.Observation;
 import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -153,6 +156,16 @@ class ModelClientTest {
             assertEquals(173, body.get("max_tokens").getAsInt());
             var messages = body.getAsJsonArray("messages");
             assertEquals("system", messages.get(0).getAsJsonObject().get("role").getAsString());
+            var instructions = messages.get(0).getAsJsonObject().get("content").getAsString();
+            // Pin the measured two-role system message, including whitespace and masked role order.
+            assertEquals("a537913c64a1f679f7afc73f0037a763e2a46327938c3ca2f3007576c485e59f",
+                    HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                            .digest(instructions.getBytes(StandardCharsets.UTF_8))));
+            try (var resource = ModelClient.class.getResourceAsStream("/prompts/intent-en.txt")) {
+                assertNotNull(resource);
+                assertEquals(new String(resource.readAllBytes(), StandardCharsets.UTF_8).replace("\r\n", "\n").stripTrailing()
+                        + " b1, b2", instructions);
+            }
             assertEquals("b1, follow me. b2, wait here.", messages.get(1).getAsJsonObject().get("content").getAsString());
             for (var hidden : List.of(CANARY, "Blue", "Lime", "10002", "10003", PLAYER.toString(), ADMIN.toString()))
                 assertFalse(req.body().contains(hidden));

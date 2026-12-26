@@ -10,6 +10,8 @@ import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.ProfileStore;
 import dev.minebot.bot.SessionManager;
+import dev.minebot.carpet.ActionDriver;
+import dev.minebot.task.Step;
 import java.io.IOException;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.Files;
@@ -33,6 +35,7 @@ import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.storage.LevelResource;
+import net.minecraft.world.phys.Vec3;
 
 public final class SessionTest {
     private static final UUID OWNER = UUID.fromString("00000000-0000-4000-8000-000000000001");
@@ -214,6 +217,75 @@ public final class SessionTest {
                         test.assertTrue(server.getPlayerList().getPlayer(GUEST) == guest, "Wrong removal");
                         assertOfflineDenied(test, server);
                     }).thenSucceed();
+        });
+    }
+
+    @GameTest(environment = "minebot-gametest:profile_failure", maxTicks = 400)
+    public void profileFailureBetweenActorChecks(GameTestHelper test) throws ReflectiveOperationException {
+        var server = test.getLevel().getServer();
+        server.setUsesAuthentication(true);
+        server.setUsingWhitelist(true);
+        server.setEnforceWhitelist(true);
+        var camp = test.absolutePos(new BlockPos(2, 1, 2)).immutable();
+        for (int x = 1; x <= 4; x++)
+            for (int z = 1; z <= 3; z++) test.setBlock(x, 0, z, Blocks.STONE);
+        var a = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000018"));
+        var b = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000019"));
+        var owner = connect(server, OWNER, "TestOwner", camp.west());
+        var fixture = new SessionFixture(test, owner);
+        var world = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
+        var loaded = CompletableFuture.supplyAsync(() -> {
+            try {
+                var config = Files.writeString(world.resolve("profile-failure-test.json"), """
+                        {"bots":[%s,%s]}
+                        """.formatted(row(world, a, UUID.fromString("00000000-0000-8000-8000-000000000018"), "MB-Alpha", camp),
+                                row(world, b, UUID.fromString("00000000-0000-8000-8000-000000000019"), "MB-Beta", camp.east(2))));
+                return SessionFixture.prepareSession(config, world);
+            } catch (IOException failure) {
+                throw new AssertionError(failure);
+            }
+        });
+        // Drive this manager's boundaries explicitly. The world continues ticking while the worker runs.
+        fixture.whenReady(test, loaded, manager -> {
+            manager.join(OWNER, a);
+            test.startSequence().thenWaitUntil(() -> test.assertTrue(manager.body(a).isPresent(), "Joining first"))
+                    .thenExecute(() -> manager.join(OWNER, b))
+                    .thenWaitUntil(() -> test.assertTrue(manager.body(b).isPresent(), "Joining second"))
+                    .thenExecuteAfter(4, () -> {
+                        var alpha = manager.body(a).orElseThrow();
+                        var beta = manager.body(b).orElseThrow();
+                        var first = manager.task(a).orElseThrow();
+                        var second = manager.task(b).orElseThrow();
+                        var follow = new Step("follow", "owner", 0);
+                        manager.runner().issue(OWNER, a, follow);
+                        manager.runner().issue(OWNER, b, follow);
+                        var ticket = first.active().orElseThrow();
+                        var other = second.active().orElseThrow();
+                        test.assertTrue(manager.guard().allow(ticket, camp.south(), "move"), "Safe input refused");
+                        ActionDriver.walk(alpha, new Vec3(0, 0, 1), 0.4f, false);
+                        var done = fixture.failProfileWrite(test, () -> manager.registry().rename(OWNER, a, "Alpha"));
+                        test.startSequence().thenWaitUntil(() -> test.assertTrue(done.isDone(), "Profile writer"))
+                                .thenExecute(() -> {
+                                    test.assertFalse(done.isCompletedExceptionally(), "Write fixture error");
+                                    test.assertTrue(manager.body(a).orElse(null) == alpha && manager.body(b).orElse(null) == beta,
+                                            "Profile worker changed actor authorization between server boundaries");
+                                    denied(test, () -> manager.registry().rename(OWNER, b, "AnotherName"));
+                                    manager.guard().tick(a);
+                                    manager.guard().beforeInput(a, alpha);
+                                    manager.onDamage(beta);
+                                    manager.updateDisplays();
+                                    manager.tick();
+                                    manager.endTick();
+                                    denied(test, () -> manager.registry().resolve(OWNER, "all"));
+                                    test.assertTrue(!first.isCurrent(ticket) && !second.isCurrent(other) && alpha.zza == 0
+                                            && beta.zza == 0 && manager.reservations().size() == 0, "Stale work survived failure");
+                                    test.assertTrue(manager.state(a) == SessionManager.State.OFFLINE
+                                            && manager.state(b) == SessionManager.State.OFFLINE && count(server, alpha.getUUID()) == 0
+                                            && count(server, beta.getUUID()) == 0, "Failed profile left a live body");
+                                    manager.tick();
+                                    manager.endTick();
+                                }).thenSucceed();
+                    });
         });
     }
 

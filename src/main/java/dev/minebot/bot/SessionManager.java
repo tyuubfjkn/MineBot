@@ -71,6 +71,7 @@ public final class SessionManager {
                 throw new IllegalArgumentException("Wrong or already bound world");
             bound = true;
             identity.attach(server);
+            profiles.beginTick();
             return new SessionManager(server, this, io);
         }
 
@@ -248,6 +249,8 @@ public final class SessionManager {
         var pause = task(id).flatMap(TaskSlot::pause).orElseThrow(() ->
                 new IllegalArgumentException("No task is paused for supplies."));
         if (!pause.resume(owner, pause.ticket())) {
+            if (pause.cancellation() != null)
+                throw new IllegalArgumentException(registry().displayName(owner, id) + " stopped because " + pause.cancellation());
             var gaps = pause.gaps();
             if (!gaps.isEmpty()) throw new IllegalArgumentException(Needs.describe(gaps));
             throw new IllegalArgumentException("The original task is no longer safe or valid.");
@@ -259,10 +262,13 @@ public final class SessionManager {
 
     private void checkNeeds(Session session) {
         if (!session.player.isAlive() || session.restore.died()) return;
-        var pause = session.task.pause().filter(SupplyPause::recheck);
+        var before = session.task.pause();
+        var pause = before.filter(SupplyPause::recheck);
         var gaps = pause.map(SupplyPause::gaps).orElse(Map.of());
         var id = session.binding.id();
         if (!authorized(session) || session.state != State.ONLINE) return;
+        before.map(SupplyPause::cancellation).ifPresent(reason -> session.owner.sendSystemMessage(Component.literal(
+                registry().displayName(session.binding.owner(), id) + " stopped because " + reason)));
         var all = Needs.observe(session.player, Vitals.read(session.player), gaps);
         var requests = session.needs.requests(all);
         boolean ready = pause.isPresent() && gaps.isEmpty();
@@ -397,6 +403,7 @@ public final class SessionManager {
         requireThread();
         tickStart = System.nanoTime();
         ticking = true;
+        data.profiles.beginTick();
         var stats = stats();
         int searches = 0;
         reservations.beginTick();

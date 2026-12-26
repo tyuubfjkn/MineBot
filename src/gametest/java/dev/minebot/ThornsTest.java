@@ -27,6 +27,7 @@ import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.enchantment.EnchantmentHelper;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
@@ -145,6 +146,29 @@ public final class ThornsTest {
         test.assertTrue(mob.getHealth() < hp, "Mob victim protected");
         mob.discard();
         test.assertTrue(failures.isEmpty(), "Damage regressions " + failures);
+        frostWalker(test, manager, bot, visitor, neutral);
         test.succeed();
+    }
+
+    private static void frostWalker(GameTestHelper test, SessionManager manager, ServerPlayer bot,
+                                    ServerPlayer visitor, ServerPlayer neutral) {
+        var level = bot.level();
+        var water = bot.blockPosition().south().below();
+        test.assertFalse(manager.workZone().permits(ID, water), "Water must be outside the work zone");
+        for (var player : List.of(visitor, neutral, bot)) {
+            level.setBlockAndUpdate(water, Blocks.WATER.defaultBlockState());
+            var boots = new ItemStack(Items.IRON_BOOTS);
+            boots.enchant(player.registryAccess().lookupOrThrow(Registries.ENCHANTMENT)
+                    .getOrThrow(Enchantments.FROST_WALKER), 2);
+            player.setItemSlot(EquipmentSlot.FEET, boots);
+            player.setOnGround(true);
+            test.assertTrue(level.getBlockState(player.blockPosition().below()).is(Blocks.STONE),
+                    "Frost Walker needs a dry bank");
+            EnchantmentHelper.runLocationChangedEffects(level, player);
+            test.assertTrue(level.getBlockState(water).is(player == bot ? Blocks.WATER : Blocks.FROSTED_ICE),
+                    "Unexpected Frost Walker write for " + player.getScoreboardName());
+            test.assertTrue(player.getItemBySlot(EquipmentSlot.FEET) == boots
+                    && !hurt(test, player, player.damageSources().hotFloor()), "Lost heat immunity or equipment");
+        }
     }
 }

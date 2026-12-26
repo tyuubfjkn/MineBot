@@ -1,10 +1,12 @@
 package dev.minebot;
 
 import dev.minebot.bot.BotId;
+import dev.minebot.bot.ProfileStore;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.bot.SurvivalRestore;
 import java.io.IOException;
 import java.nio.channels.OverlappingFileLockException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collection;
 import java.util.Map;
@@ -93,6 +95,54 @@ final class SessionFixture implements GameTestListener {
 
     void runAdmission(Runnable check) {
         await("Session admission", CompletableFuture.runAsync(check, Thread::startVirtualThread));
+    }
+
+    /** Hold just the profile writer until the command has returned, then fail its real temp-file open.
+     * Remove our own empty marker before this shared GameTest world can run the next fixture. */
+    CompletableFuture<Void> failProfileWrite(GameTestHelper test, Runnable command) {
+        try {
+            var data = SessionManager.class.getDeclaredField("data");
+            var store = SessionManager.Prepared.class.getDeclaredField("profiles");
+            var writer = ProfileStore.class.getDeclaredField("writer");
+            data.setAccessible(true);
+            store.setAccessible(true);
+            writer.setAccessible(true);
+            var profiles = (ProfileStore) store.get(data.get(manager));
+            var server = test.getLevel().getServer();
+            var marker = server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)
+                    .resolve("minebot/profiles.json.tmp");
+            var gate = new CompletableFuture<Boolean>();
+            var blocked = CompletableFuture.runAsync(() -> {
+                if (!gate.join()) return;
+                try {
+                    Files.createDirectory(marker);
+                } catch (IOException failure) {
+                    throw new AssertionError(failure);
+                }
+            }, (Executor) writer.get(profiles));
+            try {
+                command.run();
+                var write = profiles.flush();
+                test.assertFalse(write.isDone(), "Expected a queued write");
+                var done = write.<Void>handleAsync((ignored, failure) -> {
+                    blocked.join();
+                    try {
+                        Files.delete(marker);
+                    } catch (IOException cleanup) {
+                        throw new AssertionError(cleanup);
+                    }
+                    if (failure == null || !profiles.writeFailed()) throw new AssertionError("Expected a failed save");
+                    return null;
+                });
+                gate.complete(true);
+                await("Profile failure", done);
+                return done;
+            } finally {
+                gate.complete(false);
+            }
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
+        }
     }
 
     void whenReady(GameTestHelper test, CompletableFuture<SessionManager.Prepared> loading,

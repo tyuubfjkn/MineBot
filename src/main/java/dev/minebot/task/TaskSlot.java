@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
+import java.util.function.Supplier;
 
 /** One online lifetime. Call only on its server thread, including when applying worker results. */
 public final class TaskSlot {
@@ -271,6 +272,13 @@ public final class TaskSlot {
     /** A skill supplies confirmed progress and a live check pinned to its original target. */
     public boolean pauseForSupplies(Ticket ticket, UUID owner, int completed,
                                     IntFunction<Map<Kind, Integer>> inventory, BooleanSupplier valid) {
+        return pauseWithReason(ticket, owner, completed, inventory,
+                () -> valid.getAsBoolean() ? null : "the original task is no longer safe or valid");
+    }
+
+    /** A non-null failure captures the cause and verified progress before release discards the skill. */
+    public boolean pauseWithReason(Ticket ticket, UUID owner, int completed,
+                                   IntFunction<Map<Kind, Integer>> inventory, Supplier<String> invalidation) {
         if (!isCurrent(ticket) || owner == null || pending != null || completed < outcome.completed()) return false;
         var step = plan.getFirst();
         if (!List.of("mine_iron", "bridge", "deliver").contains(step.action()) || completed >= step.count())
@@ -278,7 +286,7 @@ public final class TaskSlot {
         int left = step.count() - completed;
         if (inventory.apply(left).isEmpty() || !isCurrent(ticket)) return false;
         relinquish.accept(ticket);
-        pause = new SupplyPause(this, owner, ticket, left, inventory, Objects.requireNonNull(valid));
+        pause = new SupplyPause(this, owner, ticket, left, inventory, Objects.requireNonNull(invalidation));
         outcome = new Outcome(State.BLOCKED, "MISSING_SUPPLIES", completed);
         release.run();
         return pause != null && ticket.equals(executing) && pause.recheck();
