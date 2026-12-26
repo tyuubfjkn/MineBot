@@ -129,11 +129,40 @@ public final class ResupplyTest {
             test.assertValueEqual(slot.outcome().state(), State.AWAIT_CONFIRM, "Skipped bridge preview");
             var ticket = slot.begin(UUID.randomUUID());
             test.assertTrue(slot.accept(ticket, List.of(new Step("mine_iron", "ore", 3))), "Setup mining");
-            inv.setItem(0, new ItemStack(Items.WOODEN_PICKAXE));
-            test.assertTrue(manager.pauseForSupplies(ticket, 1, () -> true, () -> 0), "Wood pick accepted");
+            inv.setItem(0, new ItemStack(Items.STONE_PICKAXE));
+            for (int i = 1; i < 36; i++) inv.setItem(i, new ItemStack(Items.DIRT, 64));
+            test.assertTrue(manager.pauseForSupplies(ticket, 1, () -> true, () -> 0), "Ignored full inventory");
+            checkRepeatedReady(test, manager, owner, visitor);
+        });
+    }
+
+    private static void checkRepeatedReady(GameTestHelper test, SessionManager manager, Viewer owner, Viewer visitor) {
+        var slot = manager.task(ID).orElseThrow();
+        var inv = manager.body(ID).orElseThrow().getInventory();
+        int before = owner.literals.size(), other = visitor.literals.size();
+        // Space was already requested while idle. The first refill still merits a Ready prompt.
+        test.startSequence().thenExecuteAfter(6, () -> {
+            test.assertValueEqual(owner.literals.size(), before, "Repeated space request during cooldown");
+            inv.setItem(1, ItemStack.EMPTY);
         }).thenExecuteAfter(6, () -> {
+            test.assertValueEqual(owner.literals.size() - before, 1, "Missing first mining Ready");
+            test.assertTrue(owner.literals.getLast().contains("/ai MB-Pack {resume}"), "Missing resume prompt");
+            inv.setItem(0, new ItemStack(Items.WOODEN_PICKAXE));
+        }).thenExecuteAfter(6, () -> {
+            test.assertValueEqual(owner.literals.size() - before, 2, "Expected new mining request");
             test.assertTrue(owner.literals.getLast().contains("stone pickaxe"), "Missing tool request");
             inv.setItem(0, new ItemStack(Items.STONE_PICKAXE));
+        }).thenExecuteAfter(12, () -> {
+            test.assertTrue(visitor.text.endsWith("Ready"), "Missing second overhead Ready");
+            test.assertValueEqual(owner.literals.size() - before, 3, "Expected one more private Ready");
+            test.assertTrue(owner.literals.getLast().contains("/ai MB-Pack {resume}"), "Missing second resume prompt");
+            inv.setItem(0, ItemStack.EMPTY);
+        }).thenExecuteAfter(6, () -> {
+            inv.setItem(0, new ItemStack(Items.STONE_PICKAXE));
+        }).thenExecuteAfter(6, () -> {
+            test.assertValueEqual(owner.literals.size() - before, 3, "Repeated prompt during cooldown");
+            test.assertValueEqual(visitor.literals.size(), other, "Leaked mining prompts");
+            test.assertValueEqual(slot.outcome().state(), State.BLOCKED, "Mining auto-started");
             test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Pack {resume}"), 1, "Stone pick refused");
             test.assertValueEqual(slot.outcome().completed(), 1, "Progress lost");
             test.assertValueEqual(slot.outcome().state(), State.RUNNING, "Did not resume");

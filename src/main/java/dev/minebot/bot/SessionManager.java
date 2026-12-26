@@ -256,14 +256,15 @@ public final class SessionManager {
         var id = session.binding.id();
         if (!authorized(session) || session.state != State.ONLINE) return;
         var all = Needs.observe(session.player, Vitals.read(session.player), gaps);
-        String requests = session.needs.requests(all);
+        var requests = session.needs.requests(all);
         boolean ready = pause.isPresent() && gaps.isEmpty();
         session.notice = Needs.notice(all, pause.isPresent(), ready);
-        boolean notify = ready && pause.get().notifyReady();
+        boolean notify = pause.isPresent() && pause.get().notifyReady(gaps, requests);
         if (requests.isEmpty() && !notify) return;
         String name = registry().displayName(session.binding.owner(), id);
         String prompt = notify ? "Ready. Use /ai " + name + " {resume}." : "";
-        session.owner.sendSystemMessage(Component.literal(name + " · " + (requests + " " + prompt).trim()));
+        String message = (Needs.describe(requests) + " " + prompt).trim();
+        session.owner.sendSystemMessage(Component.literal(name + " · " + message));
     }
 
     public void onTransition(ServerPlayer player, String reason) {

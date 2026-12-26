@@ -1,6 +1,7 @@
 package dev.minebot.task;
 
 import dev.minebot.survival.Needs.Kind;
+import java.util.Collections;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
@@ -42,8 +43,14 @@ public final class SupplyPause {
         return safe;
     }
 
-    public boolean notifyReady() {
-        if (notified || !current() || !gaps().isEmpty()) return false;
+    /** Only a fresh request for this step earns another Ready. Both maps are from the same check. */
+    public boolean notifyReady(Map<Kind, Integer> taskGaps, Map<Kind, Integer> requests) {
+        if (!current()) return false;
+        if (!taskGaps.isEmpty()) {
+            if (!Collections.disjoint(taskGaps.keySet(), requests.keySet())) notified = false;
+            return false;
+        }
+        if (notified) return false;
         notified = true;
         return true;
     }

@@ -95,7 +95,7 @@ public final class Needs {
     }
 
     /** Only rising edges can notify. A deadline alone never sends a reminder. */
-    public String requests(Map<Kind, Integer> gaps) {
+    public Map<Kind, Integer> requests(Map<Kind, Integer> gaps) {
         long now = millis.getAsLong();
         unresolved.retainAll(gaps.keySet());
         var fresh = new EnumMap<Kind, Integer>(Kind.class);
@@ -105,7 +105,7 @@ public final class Needs {
             sent.put(kind, now);
             fresh.put(kind, count);
         });
-        return describe(fresh);
+        return fresh;
     }
 
     public static String describe(Map<Kind, Integer> gaps) {

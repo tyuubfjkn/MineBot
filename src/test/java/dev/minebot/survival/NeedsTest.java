@@ -6,6 +6,7 @@ import dev.minebot.survival.Needs.Kind;
 import dev.minebot.task.Outcome.State;
 import dev.minebot.task.Step;
 import dev.minebot.task.TaskSlot;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -42,7 +43,7 @@ class NeedsTest {
         assertEquals(3, paused.gaps().get(Kind.COBBLESTONE));
         int requests = 0;
         for (int tick = 0; tick <= 1_201; tick++) {
-            var request = needs.requests(paused.gaps());
+            var request = Needs.describe(needs.requests(paused.gaps()));
             if (!request.isEmpty()) {
                 assertTrue(request.contains("3 more cobblestone"), request);
                 requests++;
@@ -67,6 +68,40 @@ class NeedsTest {
         assertFalse(slot.isCurrent(ticket));
     }
 
+    @Test void onlyNewTaskRequestsEarnAnotherReadyForTheSamePause() {
+        var ticket = slot.begin(UUID.randomUUID());
+        var gaps = new EnumMap<Kind, Integer>(Kind.class);
+        gaps.put(Kind.PICKAXE, 1);
+        assertTrue(slot.accept(ticket, List.of(new Step("mine_iron", "ore", 2))));
+        assertTrue(slot.pauseForSupplies(ticket, owner, 0, left -> gaps, () -> true));
+        var pause = slot.pause().orElseThrow();
+        assertFalse(pause.notifyReady(gaps, needs.requests(gaps)));
+        gaps.clear();
+        assertTrue(pause.notifyReady(gaps, needs.requests(gaps)));
+        assertFalse(pause.notifyReady(gaps, needs.requests(gaps)));
+
+        now.set(59_999);
+        gaps.put(Kind.PICKAXE, 1);
+        var foodOnly = needs.requests(Map.of(Kind.PICKAXE, 1, Kind.FOOD, 1));
+        assertEquals(Map.of(Kind.FOOD, 1), foodOnly);
+        assertFalse(pause.notifyReady(gaps, foodOnly));
+        gaps.clear();
+        assertFalse(pause.notifyReady(gaps, needs.requests(gaps)), "Food request reset mining Ready during cooldown");
+
+        now.set(60_000);
+        gaps.put(Kind.PICKAXE, 1);
+        gaps.put(Kind.SPACE, 1);
+        var combined = needs.requests(gaps);
+        assertEquals(Map.of(Kind.PICKAXE, 1, Kind.SPACE, 1), combined);
+        assertFalse(pause.notifyReady(gaps, combined));
+        gaps.remove(Kind.PICKAXE);
+        assertFalse(pause.notifyReady(gaps, needs.requests(gaps)), "Partial refill");
+        gaps.clear();
+        assertTrue(pause.notifyReady(gaps, needs.requests(gaps)), "Second refill after a fresh request");
+        assertFalse(pause.notifyReady(gaps, needs.requests(gaps)));
+        assertEquals(State.BLOCKED, slot.outcome().state());
+    }
+
     @Test void recoveryAndCooldownBothRequiredPerGapAndCompanion() {
         var low = Map.of(Kind.FOOD, 1);
         assertFalse(needs.requests(low).isEmpty());
@@ -74,7 +109,7 @@ class NeedsTest {
         assertTrue(needs.requests(Map.of()).isEmpty());
         now.set(59_999);
         assertTrue(needs.requests(low).isEmpty());
-        assertTrue(needs.requests(Map.of(Kind.FOOD, 1, Kind.HEALTH, 1)).contains("health"));
+        assertEquals(Map.of(Kind.HEALTH, 1), needs.requests(Map.of(Kind.FOOD, 1, Kind.HEALTH, 1)));
         needs.requests(Map.of());
         now.set(60_000);
         assertFalse(needs.requests(low).isEmpty());
@@ -128,6 +163,7 @@ class NeedsTest {
             var paused = slot.pause().orElseThrow();
             revoke.run();
             equipped[0] = true;
+            assertFalse(paused.notifyReady(Map.of(), Map.of()));
             assertFalse(paused.resume(owner, ticket));
             assertFalse(slot.isCurrent(ticket));
             assertTrue(slot.pause().isEmpty());
