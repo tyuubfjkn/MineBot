@@ -25,7 +25,7 @@ class EnvelopeTest {
     private static String route(BotRegistry registry, UUID owner, String tail,
                                 java.util.function.BiFunction<BotId, AiCommand.SessionAction, String> session) {
         return AiCommand.route(registry, owner, tail, session, (id, step) -> fail("Unexpected skill " + step),
-                (id, input) -> fail("Unexpected model order"));
+                (id, input) -> fail("Unexpected model order"), (id, words) -> fail("Unexpected skin"));
     }
 
     @Test void onlyExactBoundMiningOrdersCanDispatch() throws Exception {
@@ -38,7 +38,7 @@ class EnvelopeTest {
                     assertEquals(scout, id);
                     received.add(step);
                     return "ok";
-                }, (id, input) -> fail("Unexpected model order"));
+                }, (id, input) -> fail("Unexpected model order"), (id, words) -> fail("Unexpected skin"));
                 assertEquals(new Step("mine_iron", "pointed", count), received.getLast());
                 assertThrows(IllegalArgumentException.class, () -> route(registry, friend, tail,
                         (id, action) -> fail("Unauthorized mining")));
@@ -132,11 +132,6 @@ class EnvelopeTest {
                         registry, owner, "MB-Scout {" + message + "}", (id, action) -> fail("Unexpected action")));
                 assertTrue(invalid.getMessage().contains(message.startsWith("bridge") ? "1 to 5" : "1 to 8"));
             }
-            for (var message : List.of("skin list", "skin set Frostfox")) {
-                var unsupported = assertThrows(IllegalArgumentException.class, () -> route(
-                        registry, owner, "MB-Scout {" + message + "}", (id, action) -> fail("Unexpected action")));
-                assertTrue(unsupported.getMessage().contains("skill"), message);
-            }
             for (var message : List.of("Don't stop", "Stop after mining")) {
                 assertEquals(message, Envelope.parse("MB-Scout {" + message + "}").message());
                 var unavailable = assertThrows(IllegalArgumentException.class, () -> route(
@@ -147,7 +142,7 @@ class EnvelopeTest {
                     "mine three blocks from this iron vein, then come back.", "follow me", "Please follow me.")) {
                 var result = AiCommand.route(registry, owner, "MB-Scout {" + message + "}",
                         (id, action) -> fail("Unexpected action"), (id, step) -> fail("Unexpected skill"),
-                        (id, input) -> input.message());
+                        (id, input) -> input.message(), (id, words) -> fail("Unexpected skin"));
                 assertEquals(message, result);
             }
         }
@@ -163,10 +158,10 @@ class EnvelopeTest {
                     assertEquals(scout, id);
                     observed.add(step);
                     return "accepted";
-                }, (id, input) -> fail("Unexpected model order"));
+                }, (id, input) -> fail("Unexpected model order"), (id, words) -> fail("Unexpected skin"));
                 assertThrows(IllegalArgumentException.class, () -> AiCommand.route(registry, friend, tail,
                         (id, action) -> fail("Wrong owner"), (id, step) -> fail("Wrong owner"),
-                        (id, input) -> fail("Wrong owner")));
+                        (id, input) -> fail("Wrong owner"), (id, words) -> fail("Wrong owner")));
             }
             assertEquals(6, observed.size());
             for (int i = 1; i <= 5; i++) assertEquals(new Step("bridge", "pointed", i), observed.get(i - 1));
@@ -308,4 +303,34 @@ class EnvelopeTest {
             assertEquals(new ProfileStore.Profile(null, "Frostfox"), profiles.get(scout));
         }
     }
+
+    @Test void skinOrdersAreLocalAndOwnerOnly() throws Exception {
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(profiles);
+            var llmCalls = new java.util.concurrent.atomic.AtomicInteger();
+            var routed = new ArrayList<String>();
+            java.util.function.BiFunction<UUID, String, String> run = (user, tail) ->
+                    AiCommand.route(registry, user, tail, (id, action) -> fail("Unexpected action"),
+                            (id, step) -> fail("Unexpected skill"), (id, input) -> {
+                                llmCalls.incrementAndGet();
+                                return "model";
+                            }, (id, words) -> {
+                                assertEquals(scout, id);
+                                routed.add(String.join(" ", words));
+                                return "ok";
+                            });
+            var orders = List.of("skin list", "skin status", "skin set Frostfox", "skin reset");
+            for (String message : orders) {
+                run.apply(owner, "MB-Scout {" + message + "}");
+                assertThrows(IllegalArgumentException.class, () -> run.apply(friend, "MB-Scout {" + message + "}"));
+                assertThrows(IllegalArgumentException.class, () -> run.apply(owner, "all {" + message + "}"));
+            }
+            for (var wrong : List.of("skin", "skin set", "skin reset all", "skin set https://example.invalid",
+                    "skin set " + "a".repeat(17), "skin set Frostfox please follow me"))
+                assertThrows(IllegalArgumentException.class, () -> run.apply(owner, "MB-Scout {" + wrong + "}"));
+            assertEquals(orders, routed);
+            assertEquals(0, llmCalls.get());
+        }
+    }
+
 }

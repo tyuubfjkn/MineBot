@@ -16,7 +16,11 @@ import static java.nio.file.StandardOpenOption.*;
 
 /** Per-save display metadata. Only vanilla owns the contents of a player's body. */
 public final class ProfileStore implements AutoCloseable {
-    public record Profile(String alias, String skin) {}
+    /** Untrusted on disk. SkinService verifies this against the current catalogue and authlib. */
+    public record Texture(UUID source, String value, String signature) {}
+    public record Profile(String alias, String skin, Texture texture) {
+        public Profile(String alias, String skin) { this(alias, skin, null); }
+    }
     private static final Profile DEFAULT = new Profile(null, null);
     private final Map<BotId, Profile> current = new HashMap<>();
     private final Map<String, Set<BotId>> aliases = new HashMap<>();
@@ -69,11 +73,24 @@ public final class ProfileStore implements AutoCloseable {
                 String alias = name == null ? null : BotRegistry.alias(name);
                 // A corrupt skin cannot release a recognizable name to a different companion.
                 indexAlias(id, alias);
-                current.put(id, new Profile(alias, optionalString(row, "skin")));
+                current.put(id, appearance(row, alias));
             } catch (IllegalArgumentException invalid) {
                 quarantined.add(id);
             }
         }
+    }
+
+    private static Profile appearance(JsonObject row, String alias) {
+        String skin = BotRegistry.string(row, "skin");
+        if (skin == null || skin.isBlank()) return new Profile(alias, null);
+        if (row.get("texture") instanceof JsonObject cached) {
+            var source = BotRegistry.parseUuid(BotRegistry.string(cached, "source"));
+            String value = BotRegistry.string(cached, "value");
+            String signature = BotRegistry.string(cached, "signature");
+            if (source != null && value != null && signature != null)
+                return new Profile(alias, skin, new Texture(source, value, signature));
+        }
+        return new Profile(alias, skin);
     }
 
     static JsonArray readRows(Path file, String field) throws IOException {
@@ -157,13 +174,25 @@ public final class ProfileStore implements AutoCloseable {
 
     /** Queue an already authorized appearance change. Command paths must authorize through BotRegistry. */
     public synchronized void save(BotId id, String alias, String skin) {
+        var old = get(id);
+        save(id, alias, skin, Objects.equals(skin, old.skin()) ? old.texture() : null);
+    }
+
+    /** Commit a selection and its original signed property together, keeping the latest nickname. */
+    public synchronized void saveTexture(BotId id, String skin, Texture texture) {
+        if ((skin == null) != (texture == null)) throw new IllegalArgumentException("Incomplete texture");
+        save(id, get(id).alias(), skin, texture);
+    }
+
+    private void save(BotId id, String alias, String skin, Texture texture) {
         Objects.requireNonNull(id.value());
         if (id.value().equals(new UUID(0, 0))) throw new IllegalArgumentException("Invalid companion ID");
         Profile old = get(id);
         if (skin != null && (skin.isBlank()
                 || skin.codePoints().anyMatch(c -> Character.getType(c) == Character.SURROGATE)))
             throw new IllegalArgumentException("Invalid skin");
-        var next = new Profile(alias == null ? null : BotRegistry.alias(alias), skin);
+        var next = new Profile(alias == null ? null : BotRegistry.alias(alias), skin, texture);
+        if (next.equals(old)) return;
         if (next.alias() != null && !aliasAvailable(id, next.alias()))
             throw new IllegalArgumentException("Alias in use");
         if (old.alias() != null) {
@@ -188,6 +217,13 @@ public final class ProfileStore implements AutoCloseable {
         row.addProperty("id", id.value().toString());
         row.addProperty("alias", next.alias());
         row.addProperty("skin", next.skin());
+        if (next.texture() != null) {
+            var cached = new JsonObject();
+            cached.addProperty("source", next.texture().source().toString());
+            cached.addProperty("value", next.texture().value());
+            cached.addProperty("signature", next.texture().signature());
+            row.add("texture", cached);
+        }
         Integer position = positions.putIfAbsent(id, rows.size());
         if (position == null) rows.add(row);
         else rows.set(position, row);

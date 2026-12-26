@@ -1,0 +1,276 @@
+package dev.minebot.skin;
+
+import com.google.common.collect.ImmutableMultimap;
+import com.mojang.authlib.*;
+import com.mojang.authlib.minecraft.*;
+import com.mojang.authlib.properties.*;
+import com.mojang.authlib.services.ProfileResult;
+import com.mojang.authlib.services.response.NameAndId;
+import dev.minebot.bot.*;
+import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.io.TempDir;
+import static org.junit.jupiter.api.Assertions.*;
+
+class SkinServiceTest {
+    @TempDir Path world;
+    final BotId scout = new BotId(new UUID(0, 11));
+    final UUID owner = new UUID(0, 1);
+    final UUID fox = new UUID(0, 31);
+    final UUID copper = new UUID(0, 32);
+    final Thread server = Thread.currentThread();
+    final BlockingQueue<Runnable> queue = new LinkedBlockingQueue<>();
+    final CountDownLatch start = new CountDownLatch(1), release = new CountDownLatch(1);
+    final AtomicInteger queries = new AtomicInteger();
+    Object session = new Object();
+    static final String URL = "http://textures.minecraft.net/texture/" + "a".repeat(64);
+    static final String CATALOG = """
+            {"skins":[{"name":"Frostfox","player":"ExampleFox"},{"name":"Copper","player":"ExampleCopper"}]}
+            """;
+    volatile boolean offline;
+    volatile SignatureState state = SignatureState.SIGNED;
+    volatile Property replacement;
+
+    @BeforeEach void configure() throws Exception {
+        Files.writeString(world.resolve("skins.json"), CATALOG);
+    }
+
+    @AfterEach void unblock() { release.countDown(); }
+
+    Property texture(UUID id, String name) {
+        String json = """
+                {"profileId":"%s","profileName":"%s","textures":{"SKIN":{"url":"%s"}}}
+                """.formatted(id.toString().replace("-", ""), name, URL);
+        return new Property("textures", Base64.getEncoder().encodeToString(json.getBytes(StandardCharsets.UTF_8)), "c2ln");
+    }
+
+    SkinService service(ProfileStore profiles) {
+        var repository = (GameProfileRepository) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{GameProfileRepository.class}, (proxy, method, args) -> {
+                    assertNotSame(server, Thread.currentThread());
+                    assertEquals("findProfileByName", method.getName());
+                    queries.incrementAndGet();
+                    if (offline) throw new IllegalStateException("private diagnostic");
+                    String name = (String) args[0];
+                    if ("ExampleFox".equals(name)) {
+                        start.countDown();
+                        release.await(5, TimeUnit.SECONDS);
+                        return Optional.of(new NameAndId(fox, name));
+                    }
+                    assertEquals("ExampleCopper", name);
+                    return Optional.of(new NameAndId(copper, name));
+                });
+        var auth = (SessionService) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{SessionService.class}, (proxy, method, args) -> {
+                    assertNotSame(server, Thread.currentThread());
+                    return switch (method.getName()) {
+                        case "fetchProfile" -> {
+                            assertEquals(true, args[1]);
+                            UUID id = (UUID) args[0];
+                            String name = id.equals(fox) ? "ExampleFox" : "ExampleCopper";
+                            var p = replacement == null ? texture(id, name) : replacement;
+                            yield new ProfileResult(new GameProfile(id, name,
+                                    new PropertyMap(ImmutableMultimap.of("textures", p))));
+                        }
+                        case "getPackedTextures" -> ((GameProfile) args[0]).properties().get("textures").iterator().next();
+                        case "unpackTextures" -> new MinecraftProfileTextures(
+                                new MinecraftProfileTexture(URL, Map.of()), null, null, state);
+                        default -> fail(method.getName());
+                    };
+                });
+        return new SkinService(profiles, SkinCatalog.load(world.resolve("skins.json")), id -> {
+            assertSame(server, Thread.currentThread());
+            return session;
+        }, queue::add, repository, auth, () -> now);
+    }
+
+    <T> T finish(CompletionStage<T> result) throws Exception {
+        var stage = result.toCompletableFuture();
+        while (!stage.isDone()) drainOne();
+        return stage.resultNow();
+    }
+
+    void drainOne() throws Exception {
+        var task = queue.poll(3, TimeUnit.SECONDS);
+        assertNotNull(task, "Missing server callback");
+        task.run();
+    }
+
+    @Test void ignoreLateTexture() throws Exception {
+        var file = Files.writeString(world.resolve("bots.json"), """
+            {"bots":[{"id":"%s","owner":"%s","name":"MB-Scout","world":"w","body":"%s",
+              "camp":{"dimension":"minecraft:overworld","x":0,"y":80,"z":0}}]}
+            """.formatted(scout.value(), owner, new UUID(0, 21)));
+        try (var profiles = ProfileStore.open(world); var skins = service(profiles)) {
+            var registry = BotRegistry.load(file, "w", profiles, (binding, name) -> BotRegistry.Verdict.VERIFIED);
+            var first = skins.select(scout, "Frostfox");
+            assertTrue(start.await(2, TimeUnit.SECONDS));
+            var next = skins.select(scout, "copper");
+            registry.rename(owner, scout, "Guide");
+            assertTrue(finish(next));
+            release.countDown();
+            drainOne();
+            assertFalse(finish(first));
+            assertEquals("Copper", profiles.get(scout).skin());
+            registry.rename(owner, scout, "Beacon");
+            assertEquals(texture(copper, "ExampleCopper"), skins.texture(scout).orElseThrow());
+        }
+        offline = true;
+        try (var profiles = ProfileStore.open(world); var skins = service(profiles)) {
+            var registry = BotRegistry.load(file, "w", profiles, (binding, name) -> BotRegistry.Verdict.VERIFIED);
+            assertEquals(List.of(scout), registry.resolve(owner, "Beacon"));
+            assertEquals(new UUID(0, 21), registry.binding(owner, scout).body());
+            assertEquals("Copper", profiles.get(scout).skin());
+            assertEquals(texture(copper, "ExampleCopper"), finish(skins.restore(scout)).orElseThrow());
+            assertEquals(2, queries.get(), "Cache restore may not resolve a player");
+            assertFalse(finish(skins.select(scout, "Frostfox")));
+            assertTrue(skins.status(scout).contains("Copper"));
+            assertFalse(skins.status(scout).contains("private diagnostic"));
+            assertEquals(texture(copper, "ExampleCopper"), skins.texture(scout).orElseThrow());
+        }
+    }
+
+    @Test void signaturesAndSourceMustMatchBeforeSavingOrRestoring() throws Exception {
+        try (var profiles = ProfileStore.open(world); var skins = service(profiles)) {
+            for (var bad : List.of(SignatureState.UNSIGNED, SignatureState.INVALID)) {
+                state = bad;
+                assertFalse(finish(skins.select(scout, "Copper")));
+            }
+            state = SignatureState.SIGNED;
+            for (Property p : List.of(texture(fox, "ExampleCopper"), texture(copper, "ExampleFox"),
+                    new Property("textures", "bad"), new Property("textures", "A".repeat(20000), "sig"),
+                    new Property("textures", "not-base64", "sig"))) {
+                replacement = p;
+                assertFalse(finish(skins.select(scout, "Copper")));
+                assertNull(profiles.get(scout).skin());
+            }
+            replacement = null;
+            assertTrue(finish(skins.select(scout, "Copper")));
+        }
+        state = SignatureState.INVALID;
+        try (var profiles = ProfileStore.open(world); var skins = service(profiles)) {
+            assertTrue(finish(skins.restore(scout)).isEmpty());
+            assertTrue(skins.texture(scout).isEmpty());
+        }
+        state = SignatureState.SIGNED;
+        Files.writeString(world.resolve("skins.json"), CATALOG.replace("ExampleCopper", "OtherName"));
+        try (var profiles = ProfileStore.open(world); var skins = service(profiles)) {
+            assertTrue(finish(skins.restore(scout)).isEmpty());
+            assertTrue(skins.texture(scout).isEmpty());
+        }
+    }
+
+    @Test void offlineResetInvalidatesOutstandingLookupsAndSurvivesReopen() throws Exception {
+        try (var profiles = ProfileStore.open(world); var skins = service(profiles)) {
+            assertTrue(finish(skins.select(scout, "Copper")));
+            var old = skins.select(scout, "Frostfox");
+            assertTrue(start.await(2, TimeUnit.SECONDS));
+            session = null;
+            skins.reset(scout);
+            assertThrows(IllegalArgumentException.class, () -> skins.select(scout, "Copper"));
+            release.countDown();
+            drainOne();
+            assertFalse(finish(old));
+            assertTrue(skins.texture(scout).isEmpty());
+        }
+        try (var profiles = ProfileStore.open(world); var skins = service(profiles)) {
+            assertNull(profiles.get(scout).skin());
+            assertTrue(finish(skins.restore(scout)).isEmpty());
+        }
+    }
+
+    @Test void repeatedSelectionAndResetStayLocalToOneCompanion() throws Exception {
+        var nova = new BotId(new UUID(0, 12));
+        try (var profiles = ProfileStore.open(world); var skins = service(profiles)) {
+            release.countDown();
+            assertTrue(finish(skins.select(nova, "Frostfox")));
+            assertTrue(finish(skins.select(scout, "Copper")));
+            assertTrue(finish(skins.select(scout, "Copper")));
+            assertEquals(texture(copper, "ExampleCopper"), skins.texture(scout).orElseThrow());
+            skins.reset(scout);
+            assertEquals(texture(fox, "ExampleFox"), skins.texture(nova).orElseThrow());
+        }
+        try (var profiles = ProfileStore.open(world); var skins = service(profiles)) {
+            var verification = skins.restore(nova);
+            skins.reset(nova);
+            drainOne();
+            assertTrue(finish(verification).isEmpty());
+            assertTrue(skins.texture(nova).isEmpty());
+        }
+    }
+
+    long now;
+
+    @Test void cacheRecoversAfterKeyServiceReturnsWithoutPlayerLookup() throws Exception {
+        try (var profiles = ProfileStore.open(world); var skins = service(profiles)) {
+            assertTrue(finish(skins.select(scout, "Copper")));
+        }
+        offline = true;
+        state = SignatureState.INVALID;
+        try (var profiles = ProfileStore.open(world); var skins = service(profiles)) {
+            assertTrue(finish(skins.restore(scout)).isEmpty());
+            state = SignatureState.SIGNED;
+            assertTrue(finish(skins.restore(scout)).isEmpty());
+            now += 5001;
+            assertTrue(skins.texture(scout).isEmpty());
+            assertEquals(texture(copper, "ExampleCopper"), finish(skins.restore(scout)).orElseThrow());
+            assertEquals(1, queries.get());
+        }
+    }
+
+    @Test void shutdownCanDiscardBlockedLookupWithoutWaitingForNetwork() throws Exception {
+        try (var profiles = ProfileStore.open(world)) {
+            var skins = service(profiles);
+            var old = skins.select(scout, "Frostfox");
+            assertTrue(start.await(2, TimeUnit.SECONDS));
+            assertTimeout(java.time.Duration.ofSeconds(1), skins::close);
+            assertFalse(old.toCompletableFuture().resultNow());
+            assertNull(profiles.get(scout).skin());
+        }
+    }
+
+    @Test void lateLookupDoesNotCrossSessions() throws Exception {
+        try (var profiles = ProfileStore.open(world); var skins = service(profiles)) {
+            var old = skins.select(scout, "Frostfox");
+            assertTrue(start.await(2, TimeUnit.SECONDS));
+            session = new Object();
+            release.countDown();
+            assertFalse(finish(old));
+            assertNull(profiles.get(scout).skin());
+        }
+    }
+
+    @Test void strictCatalogAndMalformedInputNeverResolvePlayers() throws Exception {
+        try (var profiles = ProfileStore.open(world); var skins = service(profiles)) {
+            assertEquals(List.of("Frostfox", "Copper"), skins.list());
+            for (var bad : List.of("ExampleFox", "unknown", "https://example.invalid", "x".repeat(10000)))
+                assertThrows(IllegalArgumentException.class, () -> skins.select(scout, bad));
+            assertEquals(0, queries.get());
+        }
+        for (String invalid : List.of(CATALOG.replace("Copper\"", "FROSTFOX\""),
+                CATALOG.replace("ExampleFox", "http://a"), CATALOG.replace("ExampleFox", "a".repeat(17)),
+                CATALOG.replace("\"name\"", "\"name\":\"x\",\"name\""), " ".repeat(17_000) + CATALOG,
+                CATALOG.replace("\"name\"", "\"url\":\"x\",\"name\""))) {
+            Files.writeString(world.resolve("skins.json"), invalid);
+            try (var profiles = ProfileStore.open(world); var skins = service(profiles)) {
+                assertTrue(skins.list().isEmpty());
+            }
+        }
+    }
+
+    @Test void malformedOptionalCacheDoesNotQuarantineValidAlias() throws Exception {
+        Files.writeString(Files.createDirectories(world.resolve("minebot")).resolve("profiles.json"), """
+            {"profiles":[{"id":"%s","alias":"Guide","skin":"Copper","texture":{"source":"bad","value":[]}}]}
+            """.formatted(scout.value()));
+        try (var profiles = ProfileStore.open(world); var skins = service(profiles)) {
+            assertEquals("Guide", profiles.get(scout).alias());
+            assertTrue(finish(skins.restore(scout)).isEmpty());
+            assertTrue(skins.texture(scout).isEmpty());
+        }
+    }
+}

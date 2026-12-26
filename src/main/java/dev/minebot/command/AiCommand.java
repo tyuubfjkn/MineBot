@@ -11,6 +11,8 @@ import dev.minebot.display.StatusText;
 import dev.minebot.mixin.ListenerConnection;
 import dev.minebot.model.IntentInput;
 import dev.minebot.skill.Deliver;
+import dev.minebot.skin.SkinCatalog;
+import dev.minebot.skin.SkinService;
 import dev.minebot.survival.LawPolicy;
 import dev.minebot.survival.Needs;
 import dev.minebot.survival.Vitals;
@@ -66,7 +68,8 @@ public final class AiCommand {
                     (id, step) -> step.action().equals("confirm")
                             ? manager.runner().confirm(owner, id)
                             : manager.runner().issue(owner, id, step),
-                    (id, input) -> natural(manager, owner, id, input));
+                    (id, input) -> natural(manager, owner, id, input),
+                    (id, words) -> skin(manager.skins(), id, words));
             source.sendSystemMessage(Component.literal(result));
             return 1;
         } catch (IllegalArgumentException rejected) {
@@ -152,9 +155,27 @@ public final class AiCommand {
                 ? "Still following you." : "Waiting here while I check the order.");
     }
 
+    private static String skin(SkinService skins, BotId id, String[] words) {
+        return switch (words[1]) {
+            case "list" -> {
+                var names = skins.list();
+                yield names.isEmpty() ? "No custom skins configured." : "Available skins · " + String.join(", ", names);
+            }
+            case "set" -> {
+                skins.select(id, words[2]);
+                yield "Checking skin for next join. Use {skin status} for the result.";
+            }
+            case "reset" -> {
+                skins.reset(id);
+                yield "Default skin for next join.";
+            }
+            default -> skins.status(id);
+        };
+    }
+
     static String route(BotRegistry registry, UUID owner, String tail,
                         BiFunction<BotId, SessionAction, String> session, BiFunction<BotId, Step, String> skill,
-                        BiFunction<BotId, IntentInput, String> natural) {
+                        BiFunction<BotId, IntentInput, String> natural, BiFunction<BotId, String[], String> skin) {
         Envelope envelope = Envelope.parse(tail);
         var targets = registry.resolve(owner, envelope.selector());
         String selector = Normalizer.normalize(envelope.selector(), Normalizer.Form.NFKC);
@@ -168,6 +189,14 @@ public final class AiCommand {
         String message = envelope.message();
         String[] words = message.split(" +");
         if (words[0].equalsIgnoreCase("attack")) throw new IllegalArgumentException(LawPolicy.NO_COMBAT);
+        if (words[0].equalsIgnoreCase("skin")) {
+            boolean query = words.length == 2 && (words[1].equals("list")
+                    || words[1].equals("status") || words[1].equals("reset"));
+            boolean set = words.length == 3 && words[1].equals("set") && SkinCatalog.valid(words[2]);
+            if (!words[0].equals("skin") || !query && !set)
+                throw new IllegalArgumentException("Use {skin list}, {skin status}, {skin reset} or {skin set Name}.");
+            return registry.displayName(owner, id) + " · " + skin.apply(id, words);
+        }
         // A full sentence can start with a fixed verb. Only a complete authorized phrase may
         // leave local routing. Misspellings and malformed arguments still get the specific usage.
         if (words.length > 1 || !words[0].matches("[a-z]+")) {
@@ -199,12 +228,6 @@ public final class AiCommand {
                 return registry.displayName(owner, id) + " · " + skill.apply(id,
                         new Step("bridge", "pointed", Integer.parseInt(words[1])));
             }
-            case "skin" -> {
-                boolean query = words.length == 2 && (words[1].equals("list")
-                        || words[1].equals("status") || words[1].equals("reset"));
-                if (!query && !(words.length == 3 && words[1].equals("set")))
-                    throw new IllegalArgumentException("Use {skin list}, {skin status}, {skin reset} or {skin set Name}.");
-            }
             case "deliver" -> {
                 if (words.length != 1) throw usage("deliver");
                 return registry.displayName(owner, id) + " · " + skill.apply(id, new Step("deliver", "owner", 0));
@@ -215,7 +238,6 @@ public final class AiCommand {
             }
             default -> throw new IllegalArgumentException("Unclear natural language order. Try {follow} or {stop}.");
         }
-        throw new IllegalArgumentException("This skill is unavailable.");
     }
 
     private static IllegalArgumentException usage(String command) {

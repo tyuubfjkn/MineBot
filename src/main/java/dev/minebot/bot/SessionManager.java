@@ -7,6 +7,8 @@ import dev.minebot.display.OverheadStatus;
 import dev.minebot.model.ModelClient;
 import dev.minebot.model.PendingRequests;
 import dev.minebot.skill.Bridge;
+import dev.minebot.skin.SkinCatalog;
+import dev.minebot.skin.SkinService;
 import dev.minebot.survival.Needs;
 import dev.minebot.survival.Vitals;
 import dev.minebot.task.Runner;
@@ -41,6 +43,7 @@ public final class SessionManager {
         private final BodyIdentity identity;
         private final BotRegistry registry;
         private final WorkPolicy policy;
+        private final SkinCatalog catalog;
         private final ModelClient model;
         private boolean bound;
 
@@ -52,6 +55,7 @@ public final class SessionManager {
                 var key = world.getFileName().toString();
                 registry = BotRegistry.load(config, key, profiles, identity);
                 policy = WorkPolicy.load(config.resolveSibling("policy.json"), key);
+                catalog = SkinCatalog.load(config.resolveSibling("skins.json"));
                 model = ModelClient.open(config.resolveSibling("policy.json"), data);
             } catch (IOException | RuntimeException ex) {
                 profiles.close();
@@ -117,6 +121,7 @@ public final class SessionManager {
     private final PendingRequests requests = new PendingRequests(this);
     private final WorldWatch watch = new WorldWatch(this);
     private final WorkZone workZone;
+    private final SkinService skins;
     private final ActionGuard guard = new ActionGuard(this);
     private final OverheadStatus overhead = new OverheadStatus(this);
     private boolean stopped;
@@ -125,6 +130,10 @@ public final class SessionManager {
         this.server = server;
         this.data = data;
         this.workZone = new WorkZone(this, data.policy);
+        this.skins = new SkinService(data.profiles, data.catalog,
+                id -> body(id).isPresent() ? sessions.get(id) : null, server,
+                server.services().profileRepository(), server.services().sessionService(),
+                () -> System.nanoTime() / 1_000_000);
         this.io = io;
     }
 
@@ -134,6 +143,7 @@ public final class SessionManager {
 
     public BotRegistry registry() { requireThread(); return data.registry; }
     public ModelClient model() { requireThread(); return data.model; }
+    public SkinService skins() { requireThread(); return skins; }
     public PendingRequests requests() { requireThread(); return requests; }
     public Runner runner() { requireThread(); return runner; }
     public WorldWatch watch() { requireThread(); return watch; }
@@ -368,6 +378,7 @@ public final class SessionManager {
         requireThread();
         if (stopped) return;
         stopped = true;
+        skins.close();
         data.model.close();
         for (Session session : List.copyOf(sessions.values())) {
             // A crash also calls stopServer, but without halt() clearing the running flag.
