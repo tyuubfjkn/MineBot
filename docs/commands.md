@@ -56,7 +56,7 @@
 
 ## 英文自然语言
 
-服主先[配置模型和用量](api-key.md)。下面的单伙伴示例可以在模型启用后试用。两个伙伴同时分工还需要多人调度功能。想马上得到回应，可以先试 `/ai MineBot {follow}`。想验证模型连接，再试 `/ai MineBot {Please follow me.}`。
+服主先[配置模型和用量](api-key.md)。想验证连接，先试 `/ai MineBot {Please follow me.}`。第一次用一句话采铁，请参照[站位和拾取说明](testing/english.md)。两个伙伴同时分工还需要多人调度功能。
 
 ```text
 /ai MineBot {Mine three blocks from this iron vein, then come back and give me the drops.}
