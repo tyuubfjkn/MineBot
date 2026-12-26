@@ -10,8 +10,10 @@ import dev.minebot.task.TaskSlot;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BiConsumer;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
@@ -241,41 +243,100 @@ public final class MineIronTest {
         var pick = new ItemStack(Items.STONE_PICKAXE);
         var spike = Blocks.POINTED_DRIPSTONE.defaultBlockState()
                 .setValue(SpeleothemBlock.TIP_DIRECTION, Direction.DOWN);
+        var home = bot.position();
         var visitorHome = other.player.position();
         var failures = new ArrayList<String>();
         Runnable issue = () -> {
             owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore));
+            other.literals.clear();
             test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Dig {mine iron 1}"), 1, owner.message);
             owner.literals.clear();
-            other.literals.clear();
         };
-        Runnable check = () -> {
-            if (slot.active().isPresent() || slot.pause().isPresent()) failures.add("live mining ticket");
+        BiConsumer<String, Boolean> check = (name, warn) -> {
+            if (slot.active().isPresent() || slot.pause().isPresent()) failures.add(name + " live mining ticket");
             if (owner.literals.size() != 1 || !owner.literals.getFirst().contains("fall")
                     || !owner.literals.getFirst().contains("Mined 0"))
-                failures.add("owner warnings " + owner.literals);
-            if (other.literals.size() != 1 || !other.literals.getFirst().contains("fall")
-                    || other.literals.getFirst().contains("Mined") || other.literals.getFirst().contains("Collected"))
-                failures.add("visitor warnings " + other.literals);
+                failures.add(name + " owner warnings " + owner.literals);
+            if (!other.literals.equals(warn ? List.of("Watch out! a hanging spike could fall.") : List.of()))
+                failures.add(name + " visitor warnings " + other.literals);
+            test.assertTrue(level.getBlockState(ore).is(Blocks.IRON_ORE), name + " removed ore");
+            test.assertTrue(breaks == 0 && pick.getDamageValue() == 0 && bot.getHealth() == 20
+                    && owner.player.getHealth() == 20 && other.player.getHealth() == 20, name + " damage");
         };
         sequence.thenExecute(() -> {
             bot.getInventory().setSelectedItem(pick);
             for (int i = 0; i < 3; i++)
-                for (int dy = 1; dy <= 8; dy++) level.removeBlock(ore.north(i).below(dy), false);
-            level.setBlockAndUpdate(ore.below(9), Blocks.STONE.defaultBlockState());
+                for (int dy = 1; dy <= 10; dy++) level.removeBlock(ore.north(i).below(dy), false);
+            for (int i = 1; i <= 8; i++) {
+                level.removeBlock(ore.east(i).below(7), false);
+                level.removeBlock(ore.east(i).below(8), false);
+            }
+            level.removeBlock(ore.east().below(9), false);
+            level.removeBlock(ore.east().below(10), false);
             level.setBlockAndUpdate(ore.below(), spike);
-            other.player.snapTo(Vec3.atBottomCenterOf(ore.below(8)), 0, 0);
-            other.player.setOnGround(true);
             test.assertTrue(manager.workZone().permits(ID, ore), "Ore not permitted");
             test.assertFalse(manager.workZone().permits(ID, ore.below()), "Spike permitted");
             test.assertTrue(spike.getFluidState().isEmpty(), "Waterlogged spike");
-            test.assertTrue(bot.hasLineOfSight(other.player),
-                    "Obstructed view from " + bot.getEyePosition() + " to " + other.player.getEyePosition());
-            issue.run();
-        }).thenExecuteAfter(2, () -> {
-            check.run();
-            if (bot.isSwinging()) failures.add("started digging");
-            manager.stop(owner.player.getUUID(), ID);
+        });
+
+        var ledge = Vec3.atBottomCenterOf(ore.north(2).below(4));
+        var shallow = Vec3.atBottomCenterOf(ore.below(8));
+        var deep = Vec3.atBottomCenterOf(ore.below(10));
+        var wall = ore.north().below(5);
+        enum Motion { STILL, WALK_IN, STAY_IN_RANGE, LEAVE_RANGE }
+        record Shaft(String name, Vec3 body, Vec3 visitor, BlockPos barrier, Motion motion, boolean warn) {}
+        for (var shaft : List.of(
+                new Shaft("depth 8", ledge, shallow, null, Motion.STILL, true),
+                new Shaft("depth 10", ledge, deep, null, Motion.STILL, true),
+                new Shaft("radius 8", shallow.add(8, 0, 0), shallow, null, Motion.STILL, true),
+                new Shaft("radius 8.01", shallow.add(8.01, 0, 0), shallow, null, Motion.STILL, false),
+                new Shaft("hidden", ledge, deep, wall, Motion.STILL, false),
+                new Shaft("beside shaft", ledge, deep.add(1, 0, 0), null, Motion.STILL, false),
+                new Shaft("walking in", ledge, deep.add(1, 0, 0), null, Motion.WALK_IN, true),
+                new Shaft("solid floor", ledge, deep, ore.below(3), Motion.STILL, false),
+                new Shaft("stayed near", shallow.add(8, 0, 0), shallow, null, Motion.STAY_IN_RANGE, true),
+                new Shaft("moved away", shallow.add(8, 0, 0), shallow, null, Motion.LEAVE_RANGE, false))) {
+            var footing = BlockPos.containing(shaft.body()).below();
+            var landing = BlockPos.containing(shaft.visitor()).below();
+            boolean cleared = shaft.motion() == Motion.STAY_IN_RANGE || shaft.motion() == Motion.LEAVE_RANGE;
+            sequence.thenExecute(() -> {
+                level.setBlockAndUpdate(footing, Blocks.STONE.defaultBlockState());
+                level.setBlockAndUpdate(landing, Blocks.STONE.defaultBlockState());
+                if (shaft.barrier() != null) level.setBlockAndUpdate(shaft.barrier(), Blocks.STONE.defaultBlockState());
+                bot.snapTo(shaft.body(), 0, 0);
+                bot.setOnGround(true);
+                other.player.snapTo(shaft.visitor(), 0, 0);
+                other.player.setOnGround(true);
+                other.player.setDeltaMovement(shaft.motion() == Motion.WALK_IN ? -0.4 : 0, 0, 0);
+                test.assertValueEqual(bot.hasLineOfSight(other.player), !wall.equals(shaft.barrier()), shaft.name());
+                issue.run();
+                if (cleared) {
+                    // Leave only the issue-time risk, then cross the radius before its warning is sent.
+                    test.assertTrue(other.literals.isEmpty(), "Already warned at issue");
+                    level.removeBlock(ore.below(), false);
+                    boolean stays = shaft.motion() == Motion.STAY_IN_RANGE;
+                    other.player.snapTo(shallow.add(stays ? 0.01 : -0.01, 0, 0), 0, 0);
+                    test.assertTrue(bot.hasLineOfSight(other.player), shaft.name() + " lost sight");
+                    test.assertValueEqual(bot.distanceToSqr(other.player) <= 64, stays, shaft.name());
+                }
+            }).thenExecuteAfter(2, () -> {
+                check.accept(shaft.name(), shaft.warn());
+                test.assertTrue(cleared ? level.getBlockState(ore.below()).isAir()
+                        : level.getBlockState(ore.below()).equals(spike), shaft.name() + " changed spike");
+                if (bot.isSwinging()) failures.add(shaft.name() + " started digging");
+                manager.stop(owner.player.getUUID(), ID);
+                if (cleared) level.setBlockAndUpdate(ore.below(), spike);
+                if (shaft.barrier() != null) level.removeBlock(shaft.barrier(), false);
+                level.removeBlock(footing, false);
+                level.removeBlock(landing, false);
+            });
+        }
+        sequence.thenExecute(() -> {
+            bot.snapTo(home, 0, 0);
+            bot.setOnGround(true);
+            level.setBlockAndUpdate(ore.below(8), Blocks.STONE.defaultBlockState());
+            other.player.snapTo(Vec3.atBottomCenterOf(ore.below(7)), 0, 0);
+            other.player.setOnGround(true);
             level.removeBlock(ore.below(), false);
         }).thenExecuteAfter(12, () -> {
             intercept = (l, p, pos, state, be) -> {
@@ -286,10 +347,9 @@ public final class MineIronTest {
             issue.run();
         }).thenWaitUntil(() -> test.assertTrue(intercept == null, slot.status()))
                 .thenExecuteAfter(2, () -> {
-                    check.run();
+                    check.accept("break callback", true);
+                    test.assertTrue(level.getBlockState(ore.below()).equals(spike), "Unseated a stalactite");
                     test.assertTrue(failures.isEmpty(), "Hanging spike checks " + failures);
-                    test.assertTrue(level.getBlockState(ore).is(Blocks.IRON_ORE)
-                            && level.getBlockState(ore.below()).equals(spike), "Unseated a stalactite");
                     level.removeBlock(ore.below(), false);
                 }).thenExecuteAfter(32, () -> {
                     test.assertTrue(slot.active().isEmpty() && breaks == 0 && pick.getDamageValue() == 0
@@ -297,7 +357,7 @@ public final class MineIronTest {
                             "Restart, damage or unauthorized pickup");
                     other.player.snapTo(visitorHome, 0, 0);
                     for (int i = 0; i < 3; i++) level.setBlockAndUpdate(ore.north(i).below(), Blocks.STONE.defaultBlockState());
-                    level.removeBlock(ore.below(9), false);
+                    level.removeBlock(ore.below(8), false);
                 });
     }
 

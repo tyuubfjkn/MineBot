@@ -21,21 +21,14 @@ import net.minecraft.world.phys.Vec3;
 final class LocalSafety {
     private static final int RANGE = 8;
     static final int COLUMN = 4;
-    static final int SPIKE_COLUMN = 8;
     private record Incident(UUID victim, String danger) {}
     private final Map<Incident, Integer> incidents = new HashMap<>();
     private static final String HEAT = "fire or hot footing";
     private static final String FALL = "a dangerous drop";
 
     static boolean visible(ServerPlayer bot, ServerPlayer player) {
-        return bot.distanceToSqr(player) <= RANGE * RANGE && inSight(bot, player);
-    }
-
-    /** A specific falling-block column can reach beyond the ordinary eight-block monitor. */
-    static boolean inSight(ServerPlayer bot, ServerPlayer player) {
         return player != bot && bot.level() == player.level() && player.isAlive() && !player.isSpectator()
-                && !player.isInvisible() && !CarpetBody.fake(player)
-                && bot.distanceToSqr(player) <= (RANGE + SPIKE_COLUMN) * (RANGE + SPIKE_COLUMN)
+                && bot.distanceToSqr(player) <= RANGE * RANGE && !player.isInvisible() && !CarpetBody.fake(player)
                 && WorldWatch.loaded(bot.level(), new AABB(bot.getEyePosition(), player.getEyePosition()))
                 && bot.hasLineOfSight(player);
     }
@@ -100,8 +93,9 @@ final class LocalSafety {
     }
 
     static boolean belowSpike(ServerPlayer player, BlockPos pos, AABB box) {
-        return new AABB(pos).expandTowards(0, -SPIKE_COLUMN, 0).intersects(box)
-                && openColumn(player, pos, box, -1, SPIKE_COLUMN);
+        int depth = pos.getY() - player.blockPosition().getY();
+        return depth > 0 && new AABB(pos).expandTowards(0, -depth, 0).intersects(box)
+                && openColumn(player, pos, box, -1, depth);
     }
 
     private static boolean openColumn(ServerPlayer player, BlockPos pos, AABB box, int direction, int limit) {

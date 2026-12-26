@@ -218,17 +218,17 @@ public final class ActionGuard {
         var danger = placing ? cell.inflate(1, 0, 1) : cell.expandTowards(0, 1, 0);
         boolean blocked = (placing ? cell : danger).intersects(bot.getBoundingBox());
         var nearby = cell.inflate(3);
-        var search = cell.inflate(3, LocalSafety.COLUMN, 3);
-        if (spike) search = search.expandTowards(0, LocalSafety.COLUMN - LocalSafety.SPIKE_COLUMN, 0);
-        for (var player : level.getEntitiesOfClass(ServerPlayer.class, search,
-                p -> p != bot && p.isAlive() && !p.isSpectator())) {
+        // A spike already vetoes the break. Only its warning depends on who the companion can see.
+        var players = spike ? LocalSafety.nearby(bot)
+                : level.getEntitiesOfClass(ServerPlayer.class, cell.inflate(3, LocalSafety.COLUMN, 3),
+                        p -> p != bot && p.isAlive() && !p.isSpectator());
+        for (var player : players) {
             var box = player.getBoundingBox().expandTowards(LocalSafety.motion(player));
             boolean below = spike && LocalSafety.belowSpike(player, pos, box);
             if (below || (unstable && !spike && nearby.intersects(player.getBoundingBox())) || danger.intersects(box)
                     || LocalSafety.exposed(player, pos, placing)) {
                 blocked = true;
-                if (below ? LocalSafety.inSight(bot, player) : LocalSafety.visible(bot, player))
-                    threatened.add(player.getUUID());
+                if (spike || LocalSafety.visible(bot, player)) threatened.add(player.getUUID());
             }
         }
         String reason = spike ? "a hanging spike could fall" : unstable ? "a block or liquid could fall" : !blocked ? ""
@@ -259,7 +259,7 @@ public final class ActionGuard {
     private static void warnAffected(ServerPlayer bot, ServerPlayer owner, Set<UUID> threatened, String reason) {
         for (var uuid : threatened) {
             var player = bot.level().getServer().getPlayerList().getPlayer(uuid);
-            if (player != null && player != owner && LocalSafety.inSight(bot, player))
+            if (player != null && player != owner && LocalSafety.visible(bot, player))
                 player.sendSystemMessage(Component.literal("Watch out! " + reason + "."));
         }
     }
