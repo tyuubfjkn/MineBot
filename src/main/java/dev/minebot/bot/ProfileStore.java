@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
+import org.slf4j.LoggerFactory;
 import static java.nio.file.StandardOpenOption.*;
 
 /** Per-save display metadata. Only vanilla owns the contents of a player's body. */
@@ -33,6 +34,8 @@ public final class ProfileStore implements AutoCloseable {
     private final JsonArray rows;
     private final Map<BotId, Integer> positions = new HashMap<>();
     private CompletableFuture<Void> tail = CompletableFuture.completedFuture(null);
+    private final Map<BotId, CompletionStage<Void>> receipts = new HashMap<>();
+    private volatile boolean writeFailed;
     private boolean closed;
 
     /** Blocking startup IO. One active writer is allowed per save directory across processes. */
@@ -126,8 +129,10 @@ public final class ProfileStore implements AutoCloseable {
     }
 
     synchronized boolean disabled(BotId id) {
-        return closed || tail.isCompletedExceptionally() || quarantined.contains(id);
+        return closed || writeFailed || tail.isCompletedExceptionally() || quarantined.contains(id);
     }
+
+    boolean writeFailed() { return writeFailed; }
 
     public synchronized Profile get(BotId id) {
         if (disabled(id)) throw new IllegalArgumentException("Companion profile unavailable");
@@ -136,17 +141,25 @@ public final class ProfileStore implements AutoCloseable {
 
     /** Queue an already authorized appearance change. Command paths must authorize through BotRegistry. */
     public synchronized void save(BotId id, String alias, String skin) {
+        saveAsync(id, alias, skin);
+    }
+
+    synchronized CompletionStage<Void> saveAsync(BotId id, String alias, String skin) {
         var old = get(id);
-        save(id, alias, skin, Objects.equals(skin, old.skin()) ? old.texture() : null);
+        return save(id, alias, skin, Objects.equals(skin, old.skin()) ? old.texture() : null);
     }
 
     /** Commit a selection and its original signed property together, keeping the latest nickname. */
     public synchronized void saveTexture(BotId id, String skin, Texture texture) {
-        if ((skin == null) != (texture == null)) throw new IllegalArgumentException("Incomplete texture");
-        save(id, get(id).alias(), skin, texture);
+        saveTextureAsync(id, skin, texture);
     }
 
-    private void save(BotId id, String alias, String skin, Texture texture) {
+    public synchronized CompletionStage<Void> saveTextureAsync(BotId id, String skin, Texture texture) {
+        if ((skin == null) != (texture == null)) throw new IllegalArgumentException("Incomplete texture");
+        return save(id, get(id).alias(), skin, texture);
+    }
+
+    private CompletionStage<Void> save(BotId id, String alias, String skin, Texture texture) {
         Objects.requireNonNull(id.value());
         if (id.value().equals(new UUID(0, 0))) throw new IllegalArgumentException("Invalid companion ID");
         Profile old = get(id);
@@ -154,7 +167,8 @@ public final class ProfileStore implements AutoCloseable {
                 || skin.codePoints().anyMatch(c -> Character.getType(c) == Character.SURROGATE)))
             throw new IllegalArgumentException("Invalid skin");
         var next = new Profile(alias == null ? null : BotRegistry.alias(alias), skin, texture);
-        if (next.equals(old)) return;
+        // The in-memory value can precede its atomic move. Never borrow a different bot's receipt.
+        if (next.equals(old)) return receipts.getOrDefault(id, CompletableFuture.completedStage(null));
         if (next.alias() != null && !aliasAvailable(id, next.alias()))
             throw new IllegalArgumentException("Alias in use");
         if (old.alias() != null) {
@@ -168,10 +182,17 @@ public final class ProfileStore implements AutoCloseable {
         tail = tail.thenRunAsync(() -> {
             try {
                 persist(id, next);
-            } catch (IOException ex) {
-                throw new UncheckedIOException("Could not replace world profiles", ex);
+            } catch (IOException | RuntimeException ex) {
+                // A failed tail prevents subsequent persists, so this reports only the first failure.
+                writeFailed = true;
+                LoggerFactory.getLogger(ProfileStore.class).error(
+                        "MineBot profile save failed. Profiles disabled. Check world storage and permissions.");
+                throw new CompletionException(ex);
             }
         }, writer);
+        var receipt = tail.minimalCompletionStage();
+        receipts.put(id, receipt);
+        return receipt;
     }
 
     private void persist(BotId id, Profile next) throws IOException {

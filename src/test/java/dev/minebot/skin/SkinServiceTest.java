@@ -116,6 +116,99 @@ class SkinServiceTest {
         }
     }
 
+    @Test void selectionDoesNotAcknowledgeItsOwnFailedWrite() throws Exception {
+        seedCache();
+        var file = world.resolve("minebot/profiles.json");
+        byte[] original = Files.readAllBytes(file);
+        var profiles = ProfileStore.open(world);
+        try (var skins = service(profiles)) {
+            release.countDown();
+            Files.createDirectory(file.resolveSibling("profiles.json.tmp"));
+            assertFalse(finish(skins.select(scout, "Frostfox")));
+            assertThrows(CompletionException.class, () -> profiles.flush().join());
+            assertThrows(IllegalArgumentException.class, () -> profiles.get(scout));
+        } finally {
+            assertThrows(CompletionException.class, profiles::close);
+        }
+        assertArrayEquals(original, Files.readAllBytes(file));
+        try (var recovered = ProfileStore.open(world); var skins = service(recovered)) {
+            assertEquals("Copper", recovered.get(scout).skin());
+            assertEquals(texture(copper, "ExampleCopper"), finish(skins.restore(scout)).orElseThrow());
+        }
+    }
+
+    @Test void resetRevokesSelectionEvenWhenItsWriteReceiptIsAlreadyQueued() throws Exception {
+        try (var profiles = ProfileStore.open(world); var skins = service(profiles)) {
+            var selecting = skins.select(scout, "Copper").toCompletableFuture();
+            drainOne(); // Accept the verified texture, hold the writer's server-thread receipt.
+            assertFalse(selecting.isDone());
+            assertTrue(skins.status(scout).startsWith("Saving "));
+            assertTrue(skins.texture(scout).isEmpty());
+            var receipt = callback();
+            skins.reset(scout);
+            assertFalse(selecting.resultNow());
+            receipt.run();
+            assertTrue(skins.texture(scout).isEmpty());
+            assertTrue(finish(skins.restore(scout)).isEmpty());
+        }
+        try (var recovered = ProfileStore.open(world)) {
+            assertNull(recovered.get(scout).texture());
+        }
+    }
+
+    @Test void shutdownRetiresUnacknowledgedWriteAndAdmission() throws Exception {
+        try (var profiles = ProfileStore.open(world)) {
+            var skins = service(profiles);
+            var selecting = skins.select(scout, "Copper").toCompletableFuture();
+            drainOne();
+            var joining = skins.restore(scout).toCompletableFuture();
+            assertFalse(joining.isDone());
+            var receipt = callback();
+            skins.close();
+            assertFalse(selecting.resultNow());
+            assertTrue(joining.resultNow().isEmpty());
+            receipt.run();
+            assertFalse(selecting.resultNow());
+        }
+    }
+
+    @Test void lateWriteReceiptCannotReplaceANewerSelection() throws Exception {
+        try (var profiles = ProfileStore.open(world); var skins = service(profiles)) {
+            var first = skins.select(scout, "Copper").toCompletableFuture();
+            drainOne();
+            var late = callback();
+            release.countDown();
+            var next = skins.select(scout, "Frostfox");
+            assertFalse(first.resultNow());
+            assertTrue(finish(next));
+            late.run();
+            assertEquals("Selected Frostfox for next join.", skins.status(scout));
+            assertEquals(texture(fox, "ExampleFox"), skins.texture(scout).orElseThrow());
+        }
+    }
+
+    @Test void failedSecondCompanionWriteDoesNotFailAnEarlierCommit() throws Exception {
+        var nova = new BotId(new UUID(0, 12));
+        var profiles = ProfileStore.open(world);
+        var notices = new ArrayList<BotId>();
+        try (var skins = service(profiles)) {
+            var first = skins.select(scout, "Copper", () -> notices.add(scout)).toCompletableFuture();
+            drainOne();
+            var receipt = callback();
+            Files.createDirectory(world.resolve("minebot/profiles.json.tmp"));
+            assertFalse(finish(skins.select(nova, "Copper", () -> notices.add(nova))));
+            receipt.run();
+            assertTrue(first.resultNow());
+            assertEquals(List.of(nova), notices);
+        } finally {
+            assertThrows(CompletionException.class, profiles::close);
+        }
+        try (var reopened = ProfileStore.open(world)) {
+            assertEquals("Copper", reopened.get(scout).skin());
+            assertNull(reopened.get(nova).skin());
+        }
+    }
+
     @Test void writerFailureAfterVerificationCompletesRestoreWithoutTexture() throws Exception {
         seedCache();
         var profiles = ProfileStore.open(world);

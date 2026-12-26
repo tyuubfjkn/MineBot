@@ -56,6 +56,42 @@ class BotRegistryTest {
         }
     }
 
+    @Test void sameNameSharesItsOwnWriteEvenWithAnotherCompanionQueued() throws Exception {
+        Path file = config(row(11, owner, 21, "Scout"), row(12, owner, 22, "Nova"));
+        var store = ProfileStore.open(root);
+        var gate = new java.util.concurrent.CompletableFuture<Void>();
+        try {
+            var registry = BotRegistry.load(file, "fixture", store, guard);
+            registry.renameAsync(owner, scout, "First").toCompletableFuture().join();
+            var field = ProfileStore.class.getDeclaredField("writer");
+            field.setAccessible(true);
+            ((java.util.concurrent.Executor) field.get(store)).execute(gate::join);
+            Files.createDirectory(root.resolve("minebot/profiles.json.tmp"));
+            var other = registry.renameAsync(owner, nova, "Second").toCompletableFuture();
+            var unchanged = registry.renameAsync(owner, scout, "First").toCompletableFuture();
+            assertTrue(unchanged.isDone(), "An unchanged, saved nickname must not wait for Nova");
+            unchanged.resultNow();
+            var reset = registry.renameAsync(owner, scout, null).toCompletableFuture();
+            var again = registry.renameAsync(owner, scout, null).toCompletableFuture();
+            assertEquals(List.of(scout, nova), registry.resolve(owner, "Scout,Second"));
+            assertFalse(reset.isDone());
+            assertFalse(again.isDone());
+            assertFalse(other.isDone());
+            gate.complete(null);
+            assertThrows(CompletionException.class, reset::join);
+            assertThrows(CompletionException.class, again::join);
+            assertThrows(CompletionException.class, other::join);
+            assertThrows(IllegalArgumentException.class, () -> registry.resolve(owner, "all"));
+        } finally {
+            gate.complete(null);
+            assertThrows(CompletionException.class, store::close);
+        }
+        try (var recovered = ProfileStore.open(root)) {
+            assertEquals("First", recovered.get(scout).alias());
+            assertNull(recovered.get(nova).alias());
+        }
+    }
+
     @Test void aliasesSelectOnlyCurrentOwnedBodiesAndSurviveRestart() throws Exception {
         Path file = config(row(11, owner, 21, "Scout"), row(12, owner, 22, "Nova"), row(13, friend, 23, "GuestBot"));
         try (var store = ProfileStore.open(root)) {

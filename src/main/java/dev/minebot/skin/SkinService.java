@@ -21,9 +21,13 @@ public final class SkinService implements AutoCloseable {
     private static final class Check {
         final Texture source;
         final CompletableFuture<Optional<Property>> result = new CompletableFuture<>();
+        final boolean saving;
         long retryAt = Long.MAX_VALUE;
 
-        Check(Texture source) { this.source = source; }
+        Check(Texture source, boolean saving) {
+            this.source = source;
+            this.saving = saving;
+        }
     }
 
     private final Thread thread = Thread.currentThread();
@@ -75,6 +79,10 @@ public final class SkinService implements AutoCloseable {
 
     /** Caller has already resolved a single target through the authenticated owner's registry. */
     public CompletionStage<Boolean> select(BotId id, String skin) {
+        return select(id, skin, () -> {});
+    }
+
+    public CompletionStage<Boolean> select(BotId id, String skin, Runnable onWriteFailure) {
         requireThread();
         var entry = catalog.find(skin);
         if (entry == null) throw new IllegalArgumentException("Unknown skin. Try {skin list}.");
@@ -87,29 +95,72 @@ public final class SkinService implements AutoCloseable {
         var names = repository;
         var auth = sessionService;
         submit(lookups, () -> lookup(names, auth, entry), 30).handleAsync((texture, error) -> {
-            if (closed || !pending.remove(id, request) || session != onlineSession.apply(id)) return false;
-            if (texture == null || error != null) {
+            if (closed || pending.get(id) != request) return null;
+            if (session != onlineSession.apply(id)) {
+                pending.remove(id);
+                request.result().complete(false);
+            } else if (texture == null || error != null) {
+                pending.remove(id);
                 failed.add(id);
-                return false;
+                request.result().complete(false);
+            } else {
+                saveSelection(id, session, request, texture, onWriteFailure);
             }
-            profiles.saveTexture(id, entry.name(), texture);
-            var check = new Check(texture);
-            check.result.complete(Optional.of(property(texture)));
-            replaceCheck(id, check);
-            return true;
-        }, game).whenComplete((saved, failure) -> request.result().complete(Boolean.TRUE.equals(saved)));
+            return null;
+        }, game).exceptionally(rejected -> {
+            request.result().complete(false);
+            return null;
+        });
         return request.result().minimalCompletionStage();
+    }
+
+    private void saveSelection(BotId id, Object session, Request request, Texture texture, Runnable onWriteFailure) {
+        CompletionStage<Void> write;
+        try {
+            write = profiles.saveTextureAsync(id, request.name(), texture);
+        } catch (IllegalArgumentException unavailable) {
+            pending.remove(id);
+            request.result().complete(false);
+            onWriteFailure.run();
+            return;
+        }
+        // An admission during the write must wait for this exact choice, not reverify unsaved data.
+        var check = new Check(texture, true);
+        replaceCheck(id, check);
+        write.handleAsync((ignored, failure) -> {
+            if (closed || checked.get(id) != check) return null;
+            check.result.complete(failure == null ? Optional.of(property(texture)) : Optional.empty());
+            if (pending.remove(id, request)) {
+                request.result().complete(failure == null && session == onlineSession.apply(id));
+                if (failure != null) onWriteFailure.run();
+            }
+            return null;
+        }, game).exceptionally(rejected -> {
+            check.result.complete(Optional.empty());
+            request.result().complete(false);
+            return null;
+        });
     }
 
     /** Offline reset is allowed. Revoke outstanding results before clearing the saved choice. */
     public void reset(BotId id) {
+        resetAsync(id);
+    }
+
+    public CompletionStage<Void> resetAsync(BotId id) {
         requireThread();
         var request = pending.remove(id);
         failed.remove(id);
         try {
-            profiles.saveTexture(id, null, null);
-        } finally {
+            var write = profiles.saveTextureAsync(id, null, null);
+            var reset = new Check(null, true);
+            replaceCheck(id, reset);
+            write.whenComplete((ignored, failure) -> reset.result.complete(Optional.empty()));
+            return write;
+        } catch (IllegalArgumentException unavailable) {
             replaceCheck(id, null);
+            throw unavailable;
+        } finally {
             if (request != null) request.result().complete(false);
         }
     }
@@ -127,9 +178,9 @@ public final class SkinService implements AutoCloseable {
         var cache = profile.texture();
         if (entry == null || cache == null) return CompletableFuture.completedFuture(Optional.empty());
         var old = checked.get(id);
-        if (old != null && old.source.equals(cache) && millis.getAsLong() < old.retryAt)
+        if (old != null && cache.equals(old.source) && millis.getAsLong() < old.retryAt)
             return old.result.minimalCompletionStage();
-        var check = new Check(cache);
+        var check = new Check(cache, false);
         replaceCheck(id, check);
         var auth = sessionService;
         // The writer may disable this profile between verification and the game-thread check.
@@ -148,7 +199,7 @@ public final class SkinService implements AutoCloseable {
     public Optional<Property> texture(BotId id) {
         requireThread();
         var check = checked.get(id);
-        return check != null && check.source.equals(profiles.get(id).texture())
+        return check != null && check.source != null && check.source.equals(profiles.get(id).texture())
                 ? check.result.getNow(Optional.empty()) : Optional.empty();
     }
 
@@ -156,6 +207,9 @@ public final class SkinService implements AutoCloseable {
         requireThread();
         var request = pending.get(id);
         var profile = profiles.get(id);
+        var check = checked.get(id);
+        if (check != null && check.saving && !check.result.isDone())
+            return "Saving " + (profile.skin() == null ? "default skin" : profile.skin()) + ".";
         String state = request != null ? "Loading " + request.name() + ". "
                 : failed.contains(id) ? "Skin lookup or verification failed. " : "";
         var restored = restore(id).toCompletableFuture();

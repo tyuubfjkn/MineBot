@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.text.Normalizer;
 import java.util.*;
+import java.util.concurrent.CompletionStage;
 
 /** One operator-supplied registration table for one save. Command callers supply authenticated owner UUIDs. */
 public final class BotRegistry {
@@ -172,10 +173,10 @@ public final class BotRegistry {
         save(binding(owner, id), alias, skin);
     }
 
-    private void save(Binding b, String alias, String skin) {
+    private CompletionStage<Void> save(Binding b, String alias, String skin) {
         String current = alias == null ? b.name() : alias(alias);
         if (!available(b, current)) throw unavailable();
-        profiles.save(b.id(), alias, skin);
+        return profiles.saveAsync(b.id(), alias, skin);
     }
 
     public synchronized String displayName(UUID owner, BotId id) {
@@ -186,8 +187,12 @@ public final class BotRegistry {
 
     /** A null nickname restores the registered game name. Each edit preserves the other appearance field. */
     public synchronized void rename(UUID owner, BotId id, String alias) {
+        renameAsync(owner, id, alias);
+    }
+
+    public synchronized CompletionStage<Void> renameAsync(UUID owner, BotId id, String alias) {
         Binding b = binding(owner, id);
-        save(b, alias, profiles.get(id).skin());
+        return save(b, alias, profiles.get(id).skin());
     }
 
     public synchronized void setSkin(UUID owner, BotId id, String skin) {

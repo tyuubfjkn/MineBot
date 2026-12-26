@@ -3,6 +3,8 @@ package dev.minebot.command;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.BotRegistry;
 import dev.minebot.bot.ProfileStore;
+import dev.minebot.skin.SkinCatalog;
+import dev.minebot.skin.SkinService;
 import dev.minebot.task.Step;
 import dev.minebot.task.TaskSlot;
 import java.io.IOException;
@@ -307,7 +309,7 @@ class EnvelopeTest {
                 observed.add(action);
                 return "offline";
             };
-            route(registry, owner, "MB-Scout {rename Scout}", session);
+            assertTrue(route(registry, owner, "MB-Scout {rename Scout}", session).contains("Saving"));
             route(registry, owner, "Scout {rename MineBot}", session);
             assertThrows(IllegalArgumentException.class, () -> route(registry, owner, "Scout {status}", session));
             assertTrue(route(registry, owner, "MineBot {status}", session).contains("offline"));
@@ -317,7 +319,7 @@ class EnvelopeTest {
             assertEquals(new ProfileStore.Profile("小石頭", "Copper"), profiles.get(scout));
             registry.setSkin(owner, scout, "Frostfox");
             assertEquals(new ProfileStore.Profile("小石頭", "Frostfox"), profiles.get(scout));
-            route(registry, owner, "小石頭 {resetname}", session);
+            assertTrue(route(registry, owner, "小石頭 {resetname}", session).contains("Saving"));
             route(registry, owner, "MB-Scout {join}", session);
             assertThrows(IllegalArgumentException.class, () -> registry.rename(friend, scout, "Hijacked"));
             assertEquals(List.of(AiCommand.SessionAction.STATUS, AiCommand.SessionAction.JOIN,
@@ -355,6 +357,45 @@ class EnvelopeTest {
                 assertThrows(IllegalArgumentException.class, () -> run.apply(owner, "MB-Scout {" + wrong + "}"));
             assertEquals(orders, routed);
             assertEquals(0, llmCalls.get());
+        }
+    }
+
+    @Test void failedResetIsReportedToTheCallerWithoutPromisingTheDefault() throws Exception {
+        var profiles = ProfileStore.open(world);
+        var messages = new java.util.concurrent.LinkedBlockingQueue<String>();
+        var catalog = SkinCatalog.load(world.resolve("skins.json"));
+        try (var skins = new SkinService(profiles, catalog, id -> null, Runnable::run, null, null, () -> 0)) {
+            profiles.save(scout, null, "Copper");
+            profiles.flush().join();
+            Files.createDirectory(world.resolve("minebot/profiles.json.tmp"));
+            var reply = AiCommand.skin(skins, scout, new String[]{"skin", "reset"}, messages::add);
+            assertTrue(reply.startsWith("Saving "));
+            var failure = messages.poll(3, java.util.concurrent.TimeUnit.SECONDS);
+            assertNotNull(failure);
+            assertTrue(failure.contains("could not be saved"));
+            assertFalse(failure.contains("profiles.json"));
+        } finally {
+            assertThrows(java.util.concurrent.CompletionException.class, profiles::close);
+        }
+    }
+
+    @Test void renameFailureReachesTheCallerWithoutExposingTheProfile() throws Exception {
+        var profiles = ProfileStore.open(world);
+        var messages = new java.util.concurrent.LinkedBlockingQueue<String>();
+        try {
+            var registry = registry(profiles);
+            Files.createDirectory(world.resolve("minebot/profiles.json.tmp"));
+            String reply = AiCommand.route(registry, owner, "MB-Scout {rename NewScout}",
+                    (id, action) -> fail(), (id, step) -> fail(), (id, input) -> fail(),
+                    (id, words) -> fail(), messages::add);
+            assertTrue(reply.contains("NewScout") && reply.contains("Saving"));
+            var failure = messages.poll(3, java.util.concurrent.TimeUnit.SECONDS);
+            assertNotNull(failure);
+            assertTrue(failure.contains("could not be saved"));
+            assertFalse(failure.contains("profiles.json"));
+            assertThrows(IllegalArgumentException.class, () -> registry.resolve(owner, "NewScout"));
+        } finally {
+            assertThrows(java.util.concurrent.CompletionException.class, profiles::close);
         }
     }
 

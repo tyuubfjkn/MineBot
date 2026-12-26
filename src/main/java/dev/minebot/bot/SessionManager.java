@@ -434,7 +434,8 @@ public final class SessionManager {
             try {
                 data.close();
             } catch (RuntimeException failure) {
-                LoggerFactory.getLogger(SessionManager.class).error("Could not close MineBot profiles");
+                if (!data.profiles.writeFailed())
+                    LoggerFactory.getLogger(SessionManager.class).error("Could not close MineBot profiles");
             }
         });
     }

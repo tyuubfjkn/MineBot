@@ -26,7 +26,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletionStage;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
@@ -68,6 +70,13 @@ public final class AiCommand {
             var manager = MineBot.sessions(server).orElseThrow(() -> new IllegalArgumentException(
                     "Companions are unavailable. Check the server registration."));
             UUID owner = source.getUUID();
+            // Callbacks may run on the profile writer. Only the server can resolve the original caller.
+            Consumer<String> privateFailure = message -> server.execute(() -> {
+                if (server.isSameThread() && MineBot.sessions(server).orElse(null) == manager
+                        && server.getPlayerList().getPlayer(owner) == source && !source.isRemoved()
+                        && !source.hasDisconnected() && source.connection.isAcceptingMessages())
+                    source.sendSystemMessage(Component.literal(message));
+            });
             String result = manager.stats().command(() -> route(manager.registry(), owner, tail,
                     (id, action) -> session(manager, owner, id, action),
                     (ids, step) -> {
@@ -79,7 +88,7 @@ public final class AiCommand {
                                 : manager.runner().issue(owner, ids.getFirst(), step);
                     },
                     (targets, input) -> natural(manager, owner, targets, input),
-                    (id, words) -> skin(manager.skins(), id, words)));
+                    (id, words) -> skin(manager.skins(), id, words, privateFailure), privateFailure));
             source.sendSystemMessage(Component.literal(result));
             return 1;
         } catch (IllegalArgumentException rejected) {
@@ -165,19 +174,28 @@ public final class AiCommand {
         return String.join("\n", receipts);
     }
 
-    private static String skin(SkinService skins, BotId id, String[] words) {
+    private static final String SAVE_FAILED =
+            "Companion profile could not be saved. Profiles are disabled. Contact the server owner.";
+
+    private static void reportFailure(CompletionStage<Void> write, Consumer<String> privateFailure) {
+        write.whenComplete((ignored, error) -> {
+            if (error != null) privateFailure.accept(SAVE_FAILED);
+        });
+    }
+
+    static String skin(SkinService skins, BotId id, String[] words, Consumer<String> privateFailure) {
         return switch (words[1]) {
             case "list" -> {
                 var names = skins.list();
                 yield names.isEmpty() ? "No custom skins configured." : "Available skins · " + String.join(", ", names);
             }
             case "set" -> {
-                skins.select(id, words[2]);
+                skins.select(id, words[2], () -> privateFailure.accept(SAVE_FAILED));
                 yield "Checking skin for next join. Use {skin status} for the result.";
             }
             case "reset" -> {
-                skins.reset(id);
-                yield "Default skin for next join.";
+                reportFailure(skins.resetAsync(id), privateFailure);
+                yield "Saving default skin for next join. Use {skin status} for the result.";
             }
             default -> skins.status(id);
         };
@@ -186,6 +204,13 @@ public final class AiCommand {
     static String route(BotRegistry registry, UUID owner, String tail,
                         BiFunction<BotId, SessionAction, String> session, BiFunction<List<BotId>, Step, String> skill,
                         BiFunction<List<BotId>, IntentInput, String> natural, BiFunction<BotId, String[], String> skin) {
+        return route(registry, owner, tail, session, skill, natural, skin, ignored -> {});
+    }
+
+    static String route(BotRegistry registry, UUID owner, String tail,
+                        BiFunction<BotId, SessionAction, String> session, BiFunction<List<BotId>, Step, String> skill,
+                        BiFunction<List<BotId>, IntentInput, String> natural, BiFunction<BotId, String[], String> skin,
+                        Consumer<String> privateFailure) {
         Envelope envelope = Envelope.parse(tail);
         var targets = registry.resolve(owner, envelope.selector());
         String selector = Normalizer.normalize(envelope.selector(), Normalizer.Form.NFKC);
@@ -223,8 +248,11 @@ public final class AiCommand {
                 if (group) throw single();
                 boolean rename = words[0].equals("rename");
                 if (words.length != (rename ? 2 : 1)) throw usage(rename ? "rename NewName" : "resetname");
-                registry.rename(owner, id, rename ? words[1] : null);
-                return "Companion name set to " + registry.displayName(owner, id) + ".";
+                // A fast writer failure can disable routing immediately after the edit is accepted.
+                String name = rename ? Normalizer.normalize(words[1], Normalizer.Form.NFKC)
+                        : registry.binding(owner, id).name();
+                reportFailure(registry.renameAsync(owner, id, rename ? name : null), privateFailure);
+                return "Companion name set to " + name + ". Saving profile.";
             }
             case "mine" -> {
                 if (words.length != 3 || !words[1].equals("iron") || !words[2].matches("[1-8]"))
