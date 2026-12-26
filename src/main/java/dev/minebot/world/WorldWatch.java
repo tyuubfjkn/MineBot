@@ -166,10 +166,14 @@ public final class WorldWatch {
         var task = sessions.task(pending.bot()).orElseThrow();
         var lock = new TargetLock(sessions, pending, owner.level());
         if (!task.trackTarget(pending, lock::close)) return Optional.empty();
+        // A stop or replacement during the sample must also retire this lock.
+        targets.put(pending, lock);
         if (bridge) lock.captureBridge(owner, limit);
         else lock.capture(owner, limit);
-        if (lock.positions().isEmpty()) return Optional.empty();
-        targets.put(pending, lock);
+        if (lock.positions().isEmpty() || targets.get(pending) != lock) {
+            lock.close();
+            return Optional.empty();
+        }
         return Optional.of(lock);
     }
 

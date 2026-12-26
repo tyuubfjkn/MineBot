@@ -108,6 +108,8 @@ public final class TeamTest {
             command(invalid, 0);
         test.assertValueEqual(nova.pending().orElseThrow(), ticket, "Lost TeamNova order");
         test.assertTrue(miner.pending().isPresent(), "Lost TeamMiner order");
+        command("TeamNova {bridge 1}", 0);
+        test.assertTrue(nova.pending().filter(ticket::equals).isPresent(), "Lost unaffected role");
         command("TeamMiner {stop}", 1);
         test.assertValueEqual(attempts.size(), 1, "Extra submissions");
         test.assertTrue(attempts.getFirst().complete(PLAN), "Cancelled both roles");
@@ -126,6 +128,8 @@ public final class TeamTest {
             test.assertTrue(attempts.getLast().isCancelled(), "Transport still live");
             test.assertTrue(miner.held() && nova.held(), "Missed all stop");
             command("TeamNova,TeamMiner {follow}", 1);
+            command("all {TeamMiner, give me the drops. TeamNova, wait here.}", 1);
+            test.assertTrue(nova.held() && miner.active().isPresent(), "Failed target swallowed wait");
             command("all {TeamNova, follow me. TeamMiner, stop now.}", 1);
             test.assertTrue(miner.held() && miner.pending().isEmpty(), "Deferred an immediate stop");
             test.assertTrue(nova.pending().isPresent() && attempts.size() == 3, "Lost independent order");
@@ -166,6 +170,17 @@ public final class TeamTest {
                     new Envelope("TeamNova,TeamMiner,teamnova", "Please follow me."));
             test.assertValueEqual(List.copyOf(direct.keySet()), List.of(NOVA, MINER), "Recipient order");
             test.assertValueEqual(attempts.size(), 7, "Split or duplicated group order");
+            var active = nova.active();
+            owner.player.setXRot(-85);
+            for (var order : List.of("TeamNova,TeamMiner" + ORDER, "all {mine iron 2}",
+                    "all {TeamMiner, give me the drops. TeamNova, follow me.}")) {
+                command(order, 0);
+                test.assertValueEqual(nova.active(), active, "Lost running follow");
+                test.assertTrue(nova.pending().filter(direct.get(NOVA)::equals).isPresent()
+                        && miner.pending().filter(direct.get(MINER)::equals).isPresent(),
+                        "Lost shared follow after " + order);
+            }
+            test.assertValueEqual(attempts.size(), 7, "Billed failed group");
             command("all {leave}", 1);
             test.assertTrue(sessions.body(MINER).isEmpty() && sessions.body(NOVA).isEmpty(), "Missed leave");
             test.assertTrue(attempts.getLast().isCancelled(), "Shared request survived logout");

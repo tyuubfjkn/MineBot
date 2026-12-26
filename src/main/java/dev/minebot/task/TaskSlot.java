@@ -28,11 +28,14 @@ public final class TaskSlot {
     private RunStats.Order pendingOrder, runningOrder;
     private final long session = SESSIONS.incrementAndGet();
     private long revision;
+    private Ticket candidate;
     private Ticket pending;
+    private boolean pendingEffects;
     private Runnable onDiscard;
     private String requestFailure = "";
     private Ticket executing;
     private record Target(Ticket origin, Runnable cleanup) {}
+    private Target candidateTarget;
     private Target pendingTarget;
     private Target executingTarget;
     private SupplyPause pause;
@@ -60,23 +63,73 @@ public final class TaskSlot {
         if (Thread.currentThread() != thread) throw new IllegalStateException("Server thread required");
     }
 
-    /** Only a standalone follow can continue while an action request is being resolved. */
     public Ticket begin(UUID requestId) {
+        var ticket = prepare(requestId);
+        promote(ticket, List.of());
+        return ticket;
+    }
+
+    /** Reserve a unique identity for the original sample, without starting or replacing any order. */
+    Ticket prepare(UUID requestId) {
         requireThread();
         if (closed) throw new IllegalStateException("Session ended");
         Objects.requireNonNull(requestId);
+        clearCandidate();
+        candidate = new Ticket(bot, session, ++revision, requestId);
+        return candidate;
+    }
+
+    private void clearCandidate() {
+        candidate = null;
+        var old = candidateTarget;
+        candidateTarget = null;
+        if (old != null) old.cleanup.run();
+    }
+
+    /** Only a standalone follow can continue while an admitted action request is being resolved. */
+    boolean promote(Ticket ticket, List<Step> steps) {
+        requireThread();
+        if (!ticket.equals(candidate)) return false;
         discardPending();
-        var ticket = new Ticket(bot, session, ++revision, requestId);
+        if (!ticket.equals(candidate)) return false; // onDiscard may have stopped or superseded us.
+        candidate = null;
+        pendingTarget = candidateTarget;
+        candidateTarget = null;
         pending = ticket;
+        pendingEffects = hasEffects(steps);
         pendingOrder = stats.order();
         if (executing != null && !(outcome.state() == State.RUNNING && plan.size() == 1
                 && "follow".equals(plan.getFirst().action()))) retirePlan(State.CANCELLED, "interrupted");
-        return ticket;
+        return ticket.equals(pending);
+    }
+
+    private static boolean hasEffects(List<Step> steps) {
+        return steps.stream().anyMatch(step -> switch (step.action()) {
+            case "mine_iron", "bridge", "bridge_preview", "deliver" -> true;
+            default -> false;
+        });
+    }
+
+    /** Refusal of an authorized action still withdraws permission for hazardous work, including tails. */
+    boolean refuse(Ticket ticket) {
+        requireThread();
+        if (!ticket.equals(candidate)) return false;
+        boolean stopPending = pendingEffects || pendingTarget != null;
+        boolean stopActive = hasEffects(plan);
+        if (stopPending) discardPending();
+        if (!ticket.equals(candidate)) return stopPending;
+        clearCandidate();
+        if (stopActive) retirePlan(State.CANCELLED, "stopped after a change of orders");
+        return stopPending || stopActive;
     }
 
     /** At most one issuance sample per request. Its lifetime spans supply pauses and ticket rotation. */
     public boolean trackTarget(Ticket ticket, Runnable cleanup) {
         requireThread();
+        if (candidate != null && candidate.equals(ticket) && candidateTarget == null) {
+            candidateTarget = new Target(ticket, Objects.requireNonNull(cleanup));
+            return true;
+        }
         if (pending == null || !pending.equals(ticket) || pendingTarget != null) return false;
         pendingTarget = new Target(ticket, Objects.requireNonNull(cleanup));
         return true;
@@ -95,12 +148,13 @@ public final class TaskSlot {
         return true;
     }
 
-    private void clearRequest() {
+    private Runnable clearRequest() {
         pending = null;
+        pendingEffects = false;
         requestFailure = "";
         var action = onDiscard;
         onDiscard = null;
-        if (action != null) action.run();
+        return action;
     }
 
     private void discardPending() {
@@ -110,10 +164,11 @@ public final class TaskSlot {
     private void discardPending(Result result) {
         if (pendingOrder != null) pendingOrder.finish(result);
         pendingOrder = null;
-        clearRequest();
+        var action = clearRequest();
         var old = pendingTarget;
         pendingTarget = null;
         if (old != null) old.cleanup.run();
+        if (action != null) action.run();
     }
 
     public void reject(Ticket ticket) {
@@ -160,14 +215,15 @@ public final class TaskSlot {
         }
         runningOrder = pendingOrder;
         pendingOrder = null;
-        clearRequest();
+        var action = clearRequest();
         executing = ticket;
         executingTarget = pendingTarget;
         pendingTarget = null;
         explicitHold = false;
         plan = accepted;
         outcome = new Outcome(State.RUNNING, plan.getFirst().action(), 0);
-        return true;
+        if (action != null) action.run();
+        return isCurrent(ticket);
     }
 
     /** Recheck when a deferred path or input would actually take effect. */
@@ -309,6 +365,7 @@ public final class TaskSlot {
         if (closed) return;
         closed = endSession;
         ++revision;
+        clearCandidate();
         discardPending();
         retirePlan(state, reason);
     }

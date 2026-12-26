@@ -17,6 +17,7 @@ import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.item.FallingBlockEntity;
@@ -179,22 +180,30 @@ public final class Bridge {
                 && bot.getDeltaMovement().horizontalDistance() <= 0.045;
     }
 
+    /** The locked blocks cannot change before confirmation. Occupants and supplies can. */
+    public static boolean validStructure(ServerLevel level, TargetLock target, int completed) {
+        var line = target.positions();
+        if (line.size() < 2 || !WorldWatch.loaded(level, new AABB(line.getFirst()).minmax(new AABB(line.getLast()))))
+            return false;
+        var base = level.getBlockState(line.getFirst());
+        if (!(base.is(Blocks.STONE) || base.is(Blocks.COBBLESTONE) || base.is(Blocks.DIRT)
+                || base.is(Blocks.GRASS_BLOCK) || base.is(Blocks.DEEPSLATE) || base.is(Blocks.STONE_BRICKS)))
+            return false;
+        for (int i = 1; i < line.size(); i++) {
+            var state = level.getBlockState(line.get(i));
+            if (i <= completed ? !state.is(Blocks.COBBLESTONE) : !state.isAir()) return false;
+        }
+        return true;
+    }
+
     private boolean site(Ticket t, ServerPlayer bot) {
         if (!sessions.guard().safeToResume(t.bot()) || !target.validBridge(completed)
                 || target.occupied(bot, completed)) return false;
         var level = bot.level();
-        var lip = line.getFirst();
-        var area = new AABB(lip).minmax(new AABB(line.getLast())).expandTowards(0, 5, 0);
-        if (!WorldWatch.loaded(level, area.inflate(1))
+        var area = new AABB(line.getFirst()).minmax(new AABB(line.getLast())).expandTowards(0, 5, 0);
+        if (!WorldWatch.loaded(level, area.inflate(1)) || !validStructure(level, target, completed)
                 || !level.getEntitiesOfClass(FallingBlockEntity.class, area).isEmpty()) return false;
-        var base = level.getBlockState(lip);
-        if (!(base.is(Blocks.STONE) || base.is(Blocks.COBBLESTONE) || base.is(Blocks.DIRT)
-                || base.is(Blocks.GRASS_BLOCK) || base.is(Blocks.DEEPSLATE) || base.is(Blocks.STONE_BRICKS)))
-            return false;
-        for (int i = 0; i < line.size(); i++) {
-            var pos = line.get(i);
-            var state = level.getBlockState(pos);
-            if (i > 0 && (i <= completed ? !state.is(Blocks.COBBLESTONE) : !state.isAir())) return false;
+        for (var pos : line) {
             if (!level.getBlockState(pos.above()).isAir() || !level.getBlockState(pos.above(2)).isAir()
                     || level.getBlockState(pos.above(3)).getBlock() instanceof FallingBlock) return false;
             for (var side : Direction.values())

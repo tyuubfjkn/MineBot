@@ -4,6 +4,7 @@ import dev.minebot.OverheadTest.Viewer;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.command.AiCommand;
+import dev.minebot.fixtures.EnglishCases;
 import dev.minebot.model.IntentInput;
 import dev.minebot.task.Step;
 import dev.minebot.task.TaskSlot;
@@ -117,6 +118,67 @@ public final class DelayedPlanTest {
         }
     }
 
+    /** A local refusal must not spend an order, cancel a pending follow or reach the transport. */
+    private void refusedReplacements() {
+        var before = manager.stats().snapshot();
+        owner.player.setXRot(-85);
+        rejectWhileFollowing("mine iron 3", "bridge 1", "Mine three iron ore.", "Build a one-block bridge.");
+        test.getLevel().setBlockAndUpdate(ore, Blocks.IRON_ORE.defaultBlockState());
+        owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore));
+        rejectWhileFollowing(EnglishCases.ORDER);
+        test.assertTrue(owner.message.contains("1") && owner.message.contains("3"), owner.message);
+        rejectWhileFollowing("Give me the drops.", "Come back and give me the drops.");
+        var lip = ore.north(5).below();
+        owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(lip));
+        rejectWhileFollowing("Preview a one-block bridge.", "bridge 2");
+        test.getLevel().removeBlock(lip.north(), false);
+        test.getLevel().setBlockAndUpdate(lip, Blocks.GLASS.defaultBlockState());
+        rejectWhileFollowing("Make a one-block bridge.", "bridge 1");
+        test.getLevel().setBlockAndUpdate(lip, Blocks.STONE.defaultBlockState());
+        test.getLevel().setBlockAndUpdate(lip.north(), Blocks.STONE.defaultBlockState());
+        var after = manager.stats().snapshot();
+        test.assertValueEqual(after.requests(), before.requests(), "Rejected orders counted as requests");
+        test.assertValueEqual(after.orders(), before.orders(), "Tentative orders billed");
+    }
+
+    private void rejectWhileFollowing(String... actions) {
+        var pending = slot.pending();
+        int calls = attempts.size();
+        for (var action : actions) {
+            command(action, 0);
+            test.assertValueEqual(slot.pending(), pending, "Lost follow after " + action);
+            test.assertValueEqual(attempts.size(), calls, "Unexpected submission for " + action);
+            test.assertFalse(attempts.getLast().isDone(), "Interrupted transport after " + action);
+        }
+    }
+
+    private void interruptRiskyOrders() {
+        owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore));
+        command("Mine three iron ore.", 1);
+        var old = slot.pending().orElseThrow();
+        rejectCompoundHolds();
+        command(EnglishCases.ORDER, 0);
+        test.assertTrue(attempts.getLast().isCancelled() && owner.message.contains("stopped"), owner.message);
+        manager.requests().finish(old.requestId(), MINE.replace("\"count\":1", "\"count\":3"));
+        test.assertTrue(slot.pending().isEmpty() && slot.plan().isEmpty(), "Revived unsafe pending order");
+        command("mine iron 3", 1);
+        test.assertTrue(owner.message.contains("up to 1"), owner.message);
+        manager.runner().tick(ID);
+        test.assertTrue(slot.pause().isPresent(), "Missing tool did not pause mining");
+        command("Give me the drops.", 0);
+        test.assertTrue(slot.pause().isEmpty() && slot.active().isEmpty() && owner.message.contains("stopped"),
+                "Kept a paused mine " + owner.message);
+        command("resume", 0);
+        command("Mine three iron ore.", 1);
+        var ticket = slot.pending().orElseThrow();
+        owner.player.setXRot(-85);
+        attempts.getLast().complete(MINE.replace("\"count\":1", "\"count\":3"));
+        manager.requests().tick();
+        test.assertTrue(slot.isCurrent(ticket) && owner.message.contains("up to 1"), owner.message);
+        command("bridge 1", 0);
+        test.assertTrue(slot.active().isEmpty() && owner.message.contains("stopped"), owner.message);
+    }
+
     private void exercise() {
         slot = manager.task(ID).orElseThrow();
         test.assertValueEqual(AiCommand.dispatch(guest.player, name + " {Please follow me.}"), 0, "Wrong issuer");
@@ -129,6 +191,7 @@ public final class DelayedPlanTest {
         test.assertTrue(owner.message.toLowerCase().contains("pending"), owner.message);
         test.assertValueEqual(guest.messages, messages, "Public receipt");
         var original = slot.pending().orElseThrow();
+        refusedReplacements();
         command("rename Rivet", 1);
         name = "Rivet";
         command("Why did you stop?", 1);
@@ -221,6 +284,8 @@ public final class DelayedPlanTest {
             int count = attempts.size();
             command("Please stop now.", 1);
             test.assertTrue(attempts.getLast().isCancelled() && attempts.size() == count, "Stop was queued");
+            manager.body(ID).orElseThrow().getInventory().clearContent();
+            interruptRiskyOrders();
             command("Please follow me.", 1);
             command("leave", 1);
             test.assertTrue(attempts.getLast().isCancelled(), "Left request live on logout");

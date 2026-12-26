@@ -6,7 +6,6 @@ import dev.minebot.bot.SessionManager;
 import dev.minebot.command.Envelope;
 import dev.minebot.model.IntentInput;
 import dev.minebot.task.Step;
-import dev.minebot.task.TaskSlot;
 import dev.minebot.task.Ticket;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -41,42 +40,28 @@ public final class Dispatcher {
             throw new IllegalArgumentException("Natural language unavailable. Try {follow} or {stop}.");
 
         // Check every binding and session before changing even the first pending request.
-        var slots = new LinkedHashMap<BotId, TaskSlot>();
-        var pointed = new LinkedHashMap<BotId, Step>();
+        var plans = new LinkedHashMap<BotId, List<Step>>();
+        int pointed = 0;
         var ids = targets.iterator();
         for (var role : input.roles().entrySet()) {
             var bot = ids.next();
             if (!sessions.registry().displayName(owner, bot).equals(role.getValue()))
                 throw new IllegalArgumentException("Companion unavailable.");
-            var slot = sessions.task(bot).orElseThrow(() -> new IllegalArgumentException("Companion is offline."));
+            if (sessions.task(bot).isEmpty()) throw new IllegalArgumentException("Companion is offline.");
             if (input.local(role.getKey()).isPresent()) continue;
-            if (!sessions.guard().safeToResume(bot)) throw new IllegalArgumentException("We cannot work safely here.");
-            slots.put(bot, slot);
-            input.pointed(role.getKey()).ifPresent(step -> pointed.put(bot, step));
+            plans.put(bot, input.authorizedSteps(role.getKey()));
+            if (input.pointed(role.getKey()).isPresent()) pointed++;
         }
-        if (pointed.size() > 1) throw new IllegalArgumentException("Name one companion to mine or build.");
-        if (slots.isEmpty()) throw new IllegalArgumentException("Use a local command.");
+        if (pointed > 1) throw new IllegalArgumentException("Name one companion to mine or build.");
+        if (plans.isEmpty()) throw new IllegalArgumentException("Use a local command.");
 
-        var tickets = new LinkedHashMap<BotId, Ticket>();
-        var request = UUID.randomUUID();
+        var tickets = sessions.runner().request(owner, plans);
         try {
-            slots.forEach((id, slot) -> tickets.put(id, slot.begin(request)));
-            pointed.forEach((bot, step) -> capture(tickets.get(bot), step));
             sessions.requests().start(tickets, input);
             return Collections.unmodifiableMap(tickets);
         } catch (RuntimeException rejected) {
-            tickets.forEach((bot, ticket) -> slots.get(bot).reject(ticket));
+            tickets.forEach((bot, ticket) -> sessions.task(bot).ifPresent(slot -> slot.reject(ticket)));
             throw rejected;
         }
-    }
-
-    private void capture(Ticket ticket, Step step) {
-        var player = sessions.owner(ticket.bot()).orElseThrow(() -> new IllegalArgumentException("Companion is offline."));
-        boolean bridge = step.action().equals("bridge_preview");
-        var lock = bridge ? sessions.watch().lockBridge(player, ticket, step.count())
-                : sessions.watch().lockIron(player, ticket, step.count());
-        if (lock.isEmpty()) throw new IllegalArgumentException(bridge
-                ? "Point at a safe edge in the permitted work area."
-                : "Point at visible iron ore in the permitted work area.");
     }
 }

@@ -11,7 +11,9 @@ import dev.minebot.task.Outcome.State;
 import dev.minebot.world.Observation;
 import dev.minebot.world.TargetLock;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
@@ -21,6 +23,7 @@ import net.minecraft.server.level.ServerPlayer;
 
 /** Server thread only. Fixed orders and resolved plans share acceptance, preparation and execution. */
 public final class Runner {
+    private static final String STOPPED = " Previous construction, mining or delivery stopped for safety.";
     private enum Phase { IDLE, NEXT, STARTED }
 
     /** Owned by the online session. Receipts survive a change of task but never a new lifetime. */
@@ -91,18 +94,21 @@ public final class Runner {
                 messages.add(name + " · Offline or unsafe to mine.");
                 continue;
             }
-            var ticket = slot.begin(request);
+            var ticket = slot.prepare(request);
             try {
-                var player = sessions.owner(id).orElseThrow(Runner::invalid);
-                var lock = sessions.watch().lockIron(player, ticket, total).orElseThrow(() ->
-                        new IllegalArgumentException("Point at visible iron ore within the permitted work area."));
+                var order = new Step("mine_iron", "pointed", total);
+                var lock = capture(ticket, order, false);
                 if (vein == null) vein = lock.positions();
+                if (!slot.promote(ticket, List.of(order))) throw invalid();
                 if (!lock.assign(ticket, vein, start, Math.min(assigned, vein.size()))) throw invalid();
                 var step = new Step("mine_iron", "pointed", lock.positions().size());
                 messages.add(name + " · " + accept(slot, ticket, List.of(step)));
                 accepted++;
             } catch (IllegalArgumentException denied) {
-                messages.add(name + " · " + denied.getMessage());
+                messages.add(name + " · " + denied.getMessage() + (slot.refuse(ticket) ? STOPPED : ""));
+            } catch (RuntimeException failure) {
+                slot.refuse(ticket);
+                throw failure;
             } finally {
                 slot.reject(ticket);
             }
@@ -112,22 +118,84 @@ public final class Runner {
         return receipt;
     }
 
-    /** A fixed command samples the owner's aim exactly here, prior to installation. */
     public String issue(UUID owner, BotId id, Step step) {
-        sessions.registry().binding(owner, id);
-        var slot = sessions.task(id).orElseThrow(() -> new IllegalArgumentException("Companion is offline."));
-        if (step.action().equals("deliver")) {
-            // Do not cancel a running task for an impossible local handoff.
-            work.apply(id).balance(sessions.body(id).orElseThrow());
-            if (!sessions.guard().allowHandoff(id, null)) throw handoff();
+        var steps = List.of(step);
+        var ticket = admit(owner, Map.of(id, steps), true).get(id);
+        return accept(sessions.task(id).orElseThrow(Runner::invalid), ticket, steps);
+    }
+
+    /** The caller supplies the server-side allowlist, never a plan received from the provider. */
+    public Map<BotId, Ticket> request(UUID owner, Map<BotId, List<Step>> plans) {
+        return admit(owner, plans, false);
+    }
+
+    /** Check all recipients and sample each target once before replacing any pending request. */
+    private Map<BotId, Ticket> admit(UUID owner, Map<BotId, List<Step>> plans, boolean fixed) {
+        var slots = new LinkedHashMap<BotId, TaskSlot>();
+        for (var id : plans.keySet()) {
+            sessions.registry().binding(owner, id);
+            slots.put(id, sessions.task(id).orElseThrow(() -> new IllegalArgumentException("Companion is offline.")));
         }
-        if (!sessions.guard().safeToResume(id)) throw new IllegalArgumentException("We cannot work safely here.");
-        var ticket = slot.begin(UUID.randomUUID());
-        if (!ticket.equals(slot.pending().orElse(null))) throw invalid();
-        var player = sessions.owner(id).orElseThrow(() -> new IllegalArgumentException("Companion is offline."));
-        if (step.action().equals("mine_iron")) sessions.watch().lockIron(player, ticket, step.count());
-        if (step.action().equals("bridge")) sessions.watch().lockBridge(player, ticket, step.count());
-        return accept(slot, ticket, List.of(step));
+        var request = UUID.randomUUID();
+        var tickets = new LinkedHashMap<BotId, Ticket>();
+        try {
+            slots.forEach((id, slot) -> tickets.put(id, slot.prepare(request)));
+            for (var id : slots.keySet())
+                if (!sessions.guard().safeToResume(id)) throw new IllegalArgumentException("We cannot work safely here.");
+            tickets.forEach((id, ticket) -> check(ticket, plans.get(id), fixed));
+            tickets.forEach((id, ticket) -> {
+                if (!slots.get(id).promote(ticket, plans.get(id))) throw invalid();
+            });
+            return tickets;
+        } catch (RuntimeException refusal) {
+            boolean stopped = false;
+            for (var ticket : tickets.values()) {
+                var slot = slots.get(ticket.bot());
+                stopped |= slot.refuse(ticket);
+                slot.reject(ticket);
+            }
+            if (stopped && refusal instanceof IllegalArgumentException)
+                throw new IllegalArgumentException(refusal.getMessage() + STOPPED);
+            throw refusal;
+        }
+    }
+
+    private void check(Ticket ticket, List<Step> plan, boolean fixed) {
+        boolean mines = false;
+        for (var step : plan) {
+            switch (step.action()) {
+                case "mine_iron", "bridge", "bridge_preview" -> {
+                    capture(ticket, step, plan.size() > 1);
+                    mines = step.action().equals("mine_iron");
+                }
+                case "deliver" -> {
+                    var id = ticket.bot();
+                    if (!mines) work.apply(id).balance(sessions.body(id).orElseThrow());
+                    if (fixed && !sessions.guard().allowHandoff(id, null)) throw handoff();
+                }
+            }
+        }
+    }
+
+    private TargetLock capture(Ticket ticket, Step step, boolean compound) {
+        var player = sessions.owner(ticket.bot()).orElseThrow(Runner::invalid);
+        if (step.action().equals("mine_iron")) {
+            var lock = sessions.watch().lockIron(player, ticket, step.count()).orElseThrow(() ->
+                    new IllegalArgumentException("Point at visible iron ore within the permitted work area."));
+            checkQuantity(lock, step.count(), compound);
+            return lock;
+        }
+        var lock = sessions.watch().lockBridge(player, ticket, step.count()).orElseThrow(() ->
+                new IllegalArgumentException("Point at a safe edge inside the permitted work area."));
+        if (!Bridge.validStructure(player.level(), lock, 0))
+            throw new IllegalArgumentException("Check the solid edge, empty span and work area.");
+        return lock;
+    }
+
+    private static void checkQuantity(TargetLock lock, int count, boolean compound) {
+        if (compound && lock.positions().size() < count)
+            throw new IllegalArgumentException("Only " + lock.positions().size()
+                    + " iron ore visible and permitted. This plan needs " + count + ".");
     }
 
     /** Call only for an already authorized request. Reject stale replies without touching the new one. */
@@ -174,8 +242,8 @@ public final class Runner {
                                         ? "Point at a safe edge inside the permitted work area."
                                         : "Point at visible iron ore within the permitted work area."));
                         if (bridge) step = new Step("bridge", "pointed", step.count());
-                        else if (deliver || steps.size() > 1 && target.positions().size() < step.count())
-                            throw invalid();
+                        else if (deliver) throw invalid();
+                        else checkQuantity(target, step.count(), steps.size() > 1);
                     }
                     default -> throw invalid();
                 }

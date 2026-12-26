@@ -76,6 +76,7 @@ public final class DeliveryTest {
 
         var bot = manager.body(ID).orElseThrow();
         var slot = manager.task(ID).orElseThrow();
+        var attempts = DelayedPlanTest.enroll(owner);
         var inventory = bot.getInventory();
         inventory.setSelectedItem(new ItemStack(Items.IRON_PICKAXE));
         inventory.setItem(5, new ItemStack(Items.RAW_IRON, 5));
@@ -87,6 +88,32 @@ public final class DeliveryTest {
         seq.thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
                 .thenExecute(() -> {
                     test.assertValueEqual(inventory.countItem(Items.RAW_IRON), 7, "Actual ore pickups");
+                    var pickup = bot.position();
+                    bot.snapTo(Vec3.atBottomCenterOf(feet.east(4).south(4)), 0, 0);
+                    bot.setOnGround(true);
+                    test.assertTrue(bot.distanceToSqr(owner.player) > 12.25, "Expected a distant issuer");
+                    test.assertValueEqual(AiCommand.dispatch(owner.player,
+                            "MB-Give {Come back and give me the drops.}"), 1, owner.message);
+                    var ticket = slot.pending().orElseThrow();
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {mine iron 99}"), 0, "Bad syntax");
+                    test.assertValueEqual(AiCommand.dispatch(other.player, "MB-Give {bridge 2}"), 0, "Wrong owner");
+                    test.assertValueEqual(slot.pending().orElseThrow(), ticket, "Invalid order cancelled delivery");
+                    owner.player.setXRot(-85);
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {mine iron 1}"), 0, "No ore");
+                    test.assertTrue(slot.pending().isEmpty() && attempts.getLast().isCancelled()
+                            && owner.message.contains("stopped"), "Retained unsafe delivery " + owner.message);
+                    test.assertValueEqual(AiCommand.dispatch(owner.player,
+                            "MB-Give {Come back and give me the drops.}"), 1, owner.message);
+                    attempts.getLast().complete("""
+                            {"plans":{"b1":[{"action":"return_to_owner","target":"owner","count":0},
+                            {"action":"deliver","target":"owner","count":0}]}}""");
+                    manager.requests().tick();
+                    test.assertValueEqual(slot.plan().size(), 2, "Couldn't return for handoff");
+                    test.assertValueEqual(AiCommand.dispatch(owner.player,
+                            "MB-Give {Build a one-block bridge.}"), 0, "No edge");
+                    test.assertTrue(slot.active().isEmpty() && owner.message.contains("stopped"), owner.message);
+                    bot.snapTo(pickup, 0, 0);
+                    bot.setOnGround(true);
                     var gift = new ItemEntity(level, bot.getX(), bot.getY(), bot.getZ(),
                             new ItemStack(Items.RAW_IRON, 4));
                     level.addFreshEntity(gift);
@@ -114,6 +141,9 @@ public final class DeliveryTest {
                             .stream().mapToInt(item -> item.getItem().getCount()).sum();
                     test.assertValueEqual(tossed, 2, slot.status());
                     test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 0, "Replay");
+                    test.assertValueEqual(AiCommand.dispatch(owner.player,
+                            "MB-Give {Give me the drops.}"), 0, "Paid replay");
+                    test.assertValueEqual(attempts.size(), 2, "Submitted rejected handoff");
                 }).thenExecuteAfter(2, () ->
                         test.assertValueEqual(inventory.countItem(Items.RAW_IRON), 9, "Tossed on replay"));
         resupply(test, seq, owner, bot, slot, root, "MB-Give");

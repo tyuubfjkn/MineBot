@@ -150,6 +150,62 @@ class TaskSlotTest {
         assertEquals(Outcome.State.CANCELLED, current.outcome().state());
     }
 
+    @Test void stopDuringDiscardWinsOverTheIncomingRequest() {
+        var previous = slot.begin(UUID.randomUUID());
+        assertTrue(slot.onDiscard(previous, slot::stop));
+        var replacement = slot.begin(UUID.randomUUID());
+        assertTrue(slot.held());
+        assertTrue(slot.pending().isEmpty());
+        assertFalse(slot.accept(replacement, follow));
+    }
+
+    @Test void stopDuringAcceptanceCannotReviveTheReply() {
+        var incoming = slot.begin(UUID.randomUUID());
+        assertTrue(slot.onDiscard(incoming, slot::stop));
+        assertFalse(slot.accept(incoming, bridge));
+        assertTrue(slot.active().isEmpty() && slot.pending().isEmpty() && slot.held());
+    }
+
+    @Test void replacementDuringDiscardKeepsItsOwnTarget() {
+        var old = slot.begin(UUID.randomUUID());
+        var closed = new ArrayList<Ticket>();
+        var nested = new AtomicReference<Ticket>();
+        assertTrue(slot.trackTarget(old, () -> closed.add(old)));
+        assertTrue(slot.onDiscard(old, () -> {
+            var ticket = slot.begin(UUID.randomUUID());
+            nested.set(ticket);
+            assertTrue(slot.trackTarget(ticket, () -> closed.add(ticket)));
+        }));
+        var stale = slot.begin(UUID.randomUUID());
+        assertEquals(List.of(old), closed);
+        assertFalse(slot.accept(stale, follow));
+        assertTrue(slot.accept(nested.get(), bridge));
+        slot.stop();
+        assertEquals(List.of(old, nested.get()), closed);
+    }
+
+    @Test void tentativeTargetCannotExecuteOrOutliveItsRequest() {
+        var closed = new ArrayList<Ticket>();
+        var original = slot.begin(UUID.randomUUID());
+        var miss = slot.prepare(UUID.randomUUID());
+        assertTrue(slot.trackTarget(miss, () -> closed.add(miss)));
+        assertFalse(slot.trackTarget(miss, () -> fail("Resampled")));
+        assertFalse(slot.accept(miss, bridge));
+        assertFalse(slot.refuse(miss));
+        assertFalse(slot.promote(miss, bridge));
+        assertEquals(List.of(miss), closed);
+        assertTrue(slot.accept(original, follow));
+        var candidate = slot.prepare(UUID.randomUUID());
+        assertTrue(slot.trackTarget(candidate, () -> closed.add(candidate)));
+        assertTrue(slot.promote(candidate, bridge));
+        assertFalse(slot.trackTarget(candidate, () -> fail("Re-aimed after admission")));
+        var rejected = slot.prepare(UUID.randomUUID());
+        assertTrue(slot.refuse(rejected));
+        assertFalse(slot.accept(candidate, bridge));
+        assertTrue(slot.isCurrent(original));
+        assertEquals(List.of(miss, candidate), closed);
+    }
+
     @Test void completedStepRevokesOldInputButFailureDiscardsTheTail() {
         var first = slot.begin(UUID.randomUUID());
         var back = new Step("return_to_owner", "owner", 0);

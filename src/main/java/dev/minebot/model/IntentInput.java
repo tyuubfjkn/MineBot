@@ -136,16 +136,21 @@ public final class IntentInput {
     public Map<String, String> roles() { return roles; }
     public boolean requiresClarification() { return permissions.isEmpty(); }
 
+    /** Server-side prerequisites use the same immutable steps as the reply allowlist. */
+    public List<Step> authorizedSteps(String role) {
+        return permissions.getOrDefault(role, List.of());
+    }
+
     /** Only one explicit self-directed instruction can bypass the model. */
     public Optional<Step> local(String role) {
-        var plan = permissions.getOrDefault(role, List.of());
+        var plan = authorizedSteps(role);
         return plan.size() == 1 && plan.getFirst().target().equals("self")
                 ? Optional.of(plan.getFirst()) : Optional.empty();
     }
 
     /** Select the server lock type and requested count at intake, before waiting for a reply. */
     public Optional<Step> pointed(String role) {
-        return permissions.getOrDefault(role, List.of()).stream().filter(IntentInput::pointedStep).findFirst();
+        return authorizedSteps(role).stream().filter(IntentInput::pointedStep).findFirst();
     }
 
     private static boolean pointedStep(Step step) { return step.target().equals("pointed"); }
