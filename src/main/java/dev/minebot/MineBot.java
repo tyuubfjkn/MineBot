@@ -50,16 +50,7 @@ public final class MineBot implements ModInitializer {
                 return null;
             }));
         });
-        ServerTickEvents.START_SERVER_TICK.register(server -> {
-            onServerTick();
-            var loading = LOADING.get(server);
-            if (loading != null && loading.isDone()) {
-                LOADING.remove(server);
-                var prepared = loading.getNow(null);
-                if (prepared != null) activate(server, prepared);
-            }
-            sessions(server).ifPresent(SessionManager::tick);
-        });
+        ServerTickEvents.START_SERVER_TICK.register(MineBot::onServerTick);
         ServerTickEvents.END_SERVER_TICK.register(server -> sessions(server).ifPresent(SessionManager::updateDisplays));
         ServerChunkEvents.CHUNK_UNLOAD.register((level, chunk) -> sessions(level.getServer())
                 .ifPresent(manager -> manager.watch().unload(level, chunk.getPos())));
@@ -93,6 +84,19 @@ public final class MineBot implements ModInitializer {
             deactivate(server);
         });
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> ready = false);
+    }
+
+    static void onServerTick(MinecraftServer server) {
+        if (!server.isSameThread()) throw new IllegalStateException("Server thread required");
+        onServerTick();
+        var loading = LOADING.get(server);
+        if (loading != null && loading.isDone()) {
+            LOADING.remove(server);
+            var prepared = loading.getNow(null);
+            if (prepared != null) activate(server, prepared);
+        }
+        // SessionManager advances each actor, then admits a bounded batch of replies for the next tick.
+        sessions(server).ifPresent(SessionManager::tick);
     }
 
     static SessionManager activate(MinecraftServer server, SessionManager.Prepared data) {
