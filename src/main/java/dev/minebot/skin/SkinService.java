@@ -104,11 +104,13 @@ public final class SkinService implements AutoCloseable {
         var auth = sessionService;
         submit(lookups, () -> lookup(names, auth, entry), 30).handleAsync((texture, error) -> {
             if (closed || pending.get(id) != request) return null;
-            if (session != onlineSession.apply(id) || profiles.writeFailed()) {
+            Object authorized = onlineSession.apply(id);
+            if (profiles.writeFailed()) {
+                // This lookup may have superseded the write that disabled profile routing.
+                failWrite(id, session, request, onWriteFailure);
+            } else if (session != authorized) {
                 pending.remove(id);
                 request.result().complete(false);
-                // This lookup may have superseded the write that disabled profile routing.
-                if (profiles.writeFailed()) onWriteFailure.run();
             } else if (texture == null || error != null) {
                 pending.remove(id);
                 failed.add(id);
@@ -124,14 +126,18 @@ public final class SkinService implements AutoCloseable {
         return request.result().minimalCompletionStage();
     }
 
+    private void failWrite(BotId id, Object session, Request request, Runnable onWriteFailure) {
+        request.result().complete(false);
+        // Completion itself can retire the request. Only the original live session may receive a notice.
+        if (!closed && pending.remove(id, request) && session == receiptSession.apply(id)) onWriteFailure.run();
+    }
+
     private void saveSelection(BotId id, Object session, Request request, Texture texture, Runnable onWriteFailure) {
         CompletionStage<Void> write;
         try {
             write = profiles.saveTextureAsync(id, request.name(), texture);
         } catch (IllegalArgumentException unavailable) {
-            pending.remove(id);
-            request.result().complete(false);
-            onWriteFailure.run();
+            failWrite(id, session, request, onWriteFailure);
             return;
         }
         // An admission during the write must wait for this exact choice, not reverify unsaved data.
@@ -140,10 +146,8 @@ public final class SkinService implements AutoCloseable {
         write.handleAsync((ignored, failure) -> {
             if (closed || checked.get(id) != check) return null;
             check.result.complete(failure == null ? Optional.of(property(texture)) : Optional.empty());
-            if (pending.remove(id, request)) {
-                request.result().complete(failure == null && session == receiptSession.apply(id));
-                if (failure != null) onWriteFailure.run();
-            }
+            if (failure != null) failWrite(id, session, request, onWriteFailure);
+            else if (pending.remove(id, request)) request.result().complete(session == receiptSession.apply(id));
             return null;
         }, game).exceptionally(rejected -> {
             check.result.complete(Optional.empty());

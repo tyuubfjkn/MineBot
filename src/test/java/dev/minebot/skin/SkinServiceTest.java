@@ -15,6 +15,8 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SkinServiceTest {
@@ -51,6 +53,20 @@ class SkinServiceTest {
     }
 
     SkinService service(ProfileStore profiles) {
+        return service(profiles, id -> {
+            assertSame(server, Thread.currentThread());
+            // Like SessionManager.body(), the authorization check depends on a usable profile.
+            if (revoked) return null;
+            try {
+                profiles.get(id);
+            } catch (IllegalArgumentException disabled) {
+                return null;
+            }
+            return session;
+        });
+    }
+
+    SkinService service(ProfileStore profiles, java.util.function.Function<BotId, ?> authorized) {
         var repository = (GameProfileRepository) Proxy.newProxyInstance(getClass().getClassLoader(),
                 new Class<?>[]{GameProfileRepository.class}, (proxy, method, args) -> {
                     assertNotSame(server, Thread.currentThread());
@@ -84,17 +100,7 @@ class SkinServiceTest {
                         default -> fail(method.getName());
                     };
                 });
-        return new SkinService(profiles, SkinCatalog.load(world.resolve("skins.json")), id -> {
-            assertSame(server, Thread.currentThread());
-            // Like SessionManager.body(), the authorization check depends on a usable profile.
-            if (revoked) return null;
-            try {
-                profiles.get(id);
-            } catch (IllegalArgumentException disabled) {
-                return null;
-            }
-            return session;
-        }, id -> {
+        return new SkinService(profiles, SkinCatalog.load(world.resolve("skins.json")), authorized, id -> {
             assertSame(server, Thread.currentThread());
             return session;
         }, queue::add, repository, auth, () -> now);
@@ -242,6 +248,89 @@ class SkinServiceTest {
             assertEquals(List.of("latest"), notices);
         } finally {
             gate.complete(null);
+            assertThrows(CompletionException.class, profiles::close);
+        }
+    }
+
+    enum ReceiptSession { ORIGINAL, LEFT, REPLACED }
+
+    void changeSession(ReceiptSession state) {
+        if (state == ReceiptSession.LEFT) session = null;
+        if (state == ReceiptSession.REPLACED) session = new Object();
+    }
+
+    @ParameterizedTest(name = "{displayName} {0}")
+    @EnumSource(ReceiptSession.class)
+    void delayedLookupOnlyReportsAnotherBotsWriteFailureToItsOriginalSession(ReceiptSession state) throws Exception {
+        var profiles = ProfileStore.open(world);
+        var notices = new AtomicInteger();
+        try (var skins = service(profiles)) {
+            var selecting = skins.select(scout, "Copper", notices::incrementAndGet).toCompletableFuture();
+            var found = callback();
+            changeSession(state);
+            Files.createDirectory(world.resolve("minebot/profiles.json.tmp"));
+            profiles.save(new BotId(new UUID(0, 12)), "Nova", null);
+            assertThrows(CompletionException.class, () -> profiles.flush().join());
+            found.run();
+            assertFalse(selecting.resultNow());
+            assertEquals(state == ReceiptSession.ORIGINAL ? 1 : 0, notices.get());
+        } finally {
+            assertThrows(CompletionException.class, profiles::close);
+        }
+    }
+
+    @ParameterizedTest(name = "{displayName} {0}")
+    @EnumSource(ReceiptSession.class)
+    void failedWriteOnlyNotifiesItsOriginalSession(ReceiptSession state) throws Exception {
+        var profiles = ProfileStore.open(world);
+        var notices = new AtomicInteger();
+        try (var skins = service(profiles)) {
+            Files.createDirectory(world.resolve("minebot/profiles.json.tmp"));
+            var selecting = skins.select(scout, "Copper", notices::incrementAndGet).toCompletableFuture();
+            drainOne();
+            var receipt = callback();
+            changeSession(state);
+            receipt.run();
+            assertFalse(selecting.resultNow());
+            assertEquals(state == ReceiptSession.ORIGINAL ? 1 : 0, notices.get());
+        } finally {
+            assertThrows(CompletionException.class, profiles::close);
+        }
+    }
+
+    @ParameterizedTest(name = "{displayName} {0}")
+    @EnumSource(ReceiptSession.class)
+    void immediatelyRejectedWriteChecksTheSessionAgain(ReceiptSession state) throws Exception {
+        var profiles = ProfileStore.open(world);
+        var notices = new AtomicInteger();
+        Object authorized = session;
+        try (var skins = service(profiles, id -> authorized)) {
+            var selecting = skins.select(scout, "Copper", notices::incrementAndGet).toCompletableFuture();
+            var found = callback();
+            // Simulate a store that became unavailable just after the caller checked authorization.
+            profiles.close();
+            changeSession(state);
+            found.run();
+            assertFalse(selecting.resultNow());
+            assertEquals(state == ReceiptSession.ORIGINAL ? 1 : 0, notices.get());
+        }
+    }
+
+    @Test void failedWriteReceiptAfterShutdownStaysSilentAndSettled() throws Exception {
+        var profiles = ProfileStore.open(world);
+        var notices = new AtomicInteger();
+        var skins = service(profiles);
+        try {
+            Files.createDirectory(world.resolve("minebot/profiles.json.tmp"));
+            var selecting = skins.select(scout, "Copper", notices::incrementAndGet).toCompletableFuture();
+            drainOne();
+            var receipt = callback();
+            skins.close();
+            assertFalse(selecting.resultNow());
+            receipt.run();
+            assertFalse(selecting.resultNow());
+            assertEquals(0, notices.get());
+        } finally {
             assertThrows(CompletionException.class, profiles::close);
         }
     }
