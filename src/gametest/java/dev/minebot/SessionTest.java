@@ -8,13 +8,16 @@ import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import dev.minebot.bot.BotId;
+import dev.minebot.bot.ProfileStore;
 import dev.minebot.bot.SessionManager;
 import java.io.IOException;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicInteger;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
@@ -40,6 +43,53 @@ public final class SessionTest {
     private static final UUID LATE_BODY = UUID.fromString("00000000-0000-8000-8000-000000000012");
     private static final BotId REVOKED = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000015"));
     private static final UUID REVOKED_BODY = UUID.fromString("00000000-0000-8000-8000-000000000015");
+
+    @GameTest(maxTicks = 1000)
+    public void profileHandoff(GameTestHelper test) {
+        var root = test.getLevel().getServer().getWorldPath(LevelResource.ROOT);
+        var check = CompletableFuture.runAsync(() -> {
+            try {
+                var world = Files.createTempDirectory(root, "profile-handoff-");
+                var config = Files.writeString(world.resolve("bots.json"), "{\"bots\":[]}");
+                var attempts = new AtomicInteger();
+                // Keep the previous store open until the next real prepare observes the overlap.
+                try (var previous = ProfileStore.open(world);
+                     var next = SessionFixture.afterClose(() -> {
+                         attempts.incrementAndGet();
+                         try {
+                             return SessionManager.prepare(config, world);
+                         } catch (IOException overlap) {
+                             if (!(overlap.getCause() instanceof OverlappingFileLockException)) throw overlap;
+                             previous.close();
+                             throw overlap;
+                         }
+                     })) {
+                    if (attempts.get() != 2) throw new AssertionError("Expected one overlap, then a fresh open");
+                }
+                // A different process holding the file produces the same message without a JVM cause.
+                for (var failure : new IOException[]{new IOException("World profiles already open"),
+                        new IOException("Invalid binding data")}) {
+                    attempts.set(0);
+                    try {
+                        SessionFixture.afterClose(() -> {
+                            attempts.incrementAndGet();
+                            throw failure;
+                        });
+                        throw new AssertionError("Swallowed unrelated failure");
+                    } catch (IOException rejected) {
+                        if (failure != rejected || attempts.get() != 1)
+                            throw new AssertionError("Retried or replaced unrelated failure", rejected);
+                    }
+                }
+            } catch (IOException error) {
+                throw new AssertionError(error);
+            }
+        }, Thread::startVirtualThread);
+        test.startSequence().thenWaitUntil(() -> test.assertTrue(check.isDone(), "Profile handoff"))
+                .thenExecute(() -> {
+                    if (check.isCompletedExceptionally()) test.fail(Component.literal(check.exceptionNow().toString()));
+                }).thenSucceed();
+    }
 
     @GameTest
     public void unrelatedCachedVersionEight(GameTestHelper test) throws ReflectiveOperationException {
@@ -192,7 +242,7 @@ public final class SessionTest {
                             row(world, new BotId(UUID.randomUUID()), UUID.randomUUID(), "MB-RealId", camp),
                             row(world, new BotId(UUID.fromString("00000000-0000-4000-8000-000000000014")),
                                     UUID.fromString("00000000-0000-8000-8000-000000000014"), "RealName", camp)));
-            return SessionManager.prepare(config, world);
+            return SessionFixture.prepareSession(config, world);
         } catch (IOException ex) {
             throw new AssertionError(ex);
         }

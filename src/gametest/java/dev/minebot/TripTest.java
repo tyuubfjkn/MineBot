@@ -78,7 +78,7 @@ public final class TripTest {
                         "min":[%d,%d,%d],"max":[%d,%d,%d]}],"deniedRegions":[]}
                         """.formatted(ownerId, name, name, camp.getX() - 6, camp.getY() - 1, camp.getZ() - 5,
                                 camp.getX() + 11, camp.getY() + 2, camp.getZ() + 7));
-                return SessionManager.prepare(config, world);
+                return SessionFixture.prepareSession(config, world);
             } catch (IOException ex) {
                 throw new AssertionError(ex);
             }

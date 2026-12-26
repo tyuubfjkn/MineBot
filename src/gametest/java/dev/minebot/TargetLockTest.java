@@ -51,7 +51,7 @@ public final class TargetLockTest {
                         {"allowedWorlds":["%s"],"allowedRegions":[%s],"deniedRegions":[%s]}
                         """.formatted(name, region(name.toString(), feet.west(2), feet.offset(2, 2, 3)),
                                 region(name.toString(), feet.offset(2, 1, 2), feet.offset(2, 1, 2))));
-                return SessionManager.prepare(config, world);
+                return SessionFixture.prepareSession(config, world);
             } catch (IOException ex) {
                 throw new AssertionError(ex);
             }

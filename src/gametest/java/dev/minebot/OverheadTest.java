@@ -118,7 +118,7 @@ public final class OverheadTest {
                          "camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}}]}
                         """.formatted(world.toAbsolutePath().normalize().getFileName(), ID.value(),
                                 ownerId, camp.getX(), camp.getY(), camp.getZ()));
-                return SessionManager.prepare(config, world);
+                return SessionFixture.prepareSession(config, world);
             } catch (IOException ex) {
                 throw new AssertionError(ex);
             }

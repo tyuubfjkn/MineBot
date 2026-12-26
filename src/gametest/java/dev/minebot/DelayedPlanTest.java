@@ -77,7 +77,7 @@ public final class DelayedPlanTest {
                          "min":[%d,%d,%d],"max":[%d,%d,%d]}],"deniedRegions":[]}
                         """.formatted(level, level, camp.getX() - 6, camp.getY() - 1, camp.getZ() - 4,
                                 camp.getX() + 6, camp.getY() + 2, camp.getZ() + 6));
-                return SessionManager.prepare(config, world);
+                return SessionFixture.prepareSession(config, world);
             } catch (IOException ex) {
                 throw new AssertionError(ex);
             }

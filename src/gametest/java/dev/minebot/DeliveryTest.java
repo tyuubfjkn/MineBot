@@ -57,7 +57,7 @@ public final class DeliveryTest {
                         "min":[%d,%d,%d],"max":[%d,%d,%d]}],"deniedRegions":[]}
                         """.formatted(name, name, feet.getX(), feet.getY(), feet.getZ(),
                                 feet.getX() + 4, feet.getY() + 2, feet.getZ() + 4));
-                return SessionManager.prepare(config, world);
+                return SessionFixture.prepareSession(config, world);
             } catch (IOException ex) {
                 throw new AssertionError(ex);
             }

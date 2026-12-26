@@ -139,7 +139,7 @@ public final class FollowTest {
                          "camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}}]}
                         """.formatted(world.toAbsolutePath().normalize().getFileName(), id.value(),
                                 ownerId, body, name, start.getX(), start.getY(), start.getZ()));
-                return SessionManager.prepare(config, world);
+                return SessionFixture.prepareSession(config, world);
             } catch (IOException ex) {
                 throw new AssertionError(ex);
             }

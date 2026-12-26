@@ -3,6 +3,9 @@ package dev.minebot;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.bot.SurvivalRestore;
+import java.io.IOException;
+import java.nio.channels.OverlappingFileLockException;
+import java.nio.file.Path;
 import java.util.Collection;
 import java.util.Map;
 import java.util.UUID;
@@ -26,6 +29,37 @@ import net.minecraft.world.level.ChunkPos;
 
 /** Release only resources owned by this test, including on assertion failure or timeout. */
 final class SessionFixture implements GameTestListener {
+    @FunctionalInterface
+    interface Preparation {
+        SessionManager.Prepared open() throws IOException;
+    }
+
+    static SessionManager.Prepared prepareSession(Path config, Path world) throws IOException {
+        return afterClose(() -> SessionManager.prepare(config, world));
+    }
+
+    /** IO worker only. Exclusive environments share a save. The previous manager drains its
+     * final writes asynchronously, so its profile lock can briefly outlive the last game tick. */
+    static SessionManager.Prepared afterClose(Preparation preparation) throws IOException {
+        long start = System.nanoTime();
+        while (true) {
+            try {
+                return preparation.open();
+            } catch (IOException failure) {
+                if (!(failure.getCause() instanceof OverlappingFileLockException)
+                        || !"World profiles already open".equals(failure.getMessage())
+                        || System.nanoTime() - start >= TimeUnit.SECONDS.toNanos(2)) throw failure;
+                try {
+                    Thread.sleep(10);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    failure.addSuppressed(interrupted);
+                    throw failure;
+                }
+            }
+        }
+    }
+
     private final UUID ownerId;
     private final GameTestInfo info;
     private final Collection<?> activeTests;

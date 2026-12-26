@@ -61,7 +61,7 @@ public final class BridgeTest {
                         "min":[%d,%d,%d],"max":[%d,%d,%d]}],"deniedRegions":[]}
                         """.formatted(name, name, lip.getX(), lip.getY(), lip.getZ(),
                                 lip.getX() + 5, lip.getY() + 2, lip.getZ()));
-                return SessionManager.prepare(config, world);
+                return SessionFixture.prepareSession(config, world);
             } catch (IOException ex) {
                 throw new AssertionError(ex);
             }
