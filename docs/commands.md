@@ -8,6 +8,8 @@
 
 普通聊天不会送给模型。名字不存在、没有权限、缺少花括号或内容为空时，服务器只提示用法。固定口令也不调用模型。只有通过检查的自然语言请求才需要推理。
 
+收到 `Request pending.` 后，输入 `/ai MineBot {status}` 查看已经等了几秒。输入 `/ai MineBot {stop}` 立即撤销，晚到的回复就不能开工。等候期间可以随时问 `/ai MineBot {Why did you stop?}`，它只读取本地记录。详见[等待、改口和错误提示](testing/pending.md)。
+
 ## 单个伙伴
 
 | 游戏里输入 | 作用 |
@@ -54,8 +56,11 @@
 
 ## 英文自然语言
 
+服主先[配置模型和用量](api-key.md)。下面的单伙伴示例可以在模型启用后试用。两个伙伴同时分工还需要多人调度功能。想马上得到回应，可以先试 `/ai MineBot {follow}`。想验证模型连接，再试 `/ai MineBot {Please follow me.}`。
+
 ```text
 /ai MineBot {Mine three blocks from this iron vein, then come back and give me the drops.}
 /ai MineBot,Nova {MineBot, mine the iron block I'm pointing at. Nova, follow me.}
 /ai MineBot {Why did you stop?}
+/ai MineBot {Why can't you get through?}
 ```
