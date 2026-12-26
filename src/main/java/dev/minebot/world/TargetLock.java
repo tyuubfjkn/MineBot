@@ -27,6 +27,7 @@ public final class TargetLock implements AutoCloseable {
     private List<BlockPos> positions = List.of();
     private boolean bridge;
     private int requested;
+    private Vec3 rayStart, rayEnd;
 
     TargetLock(SessionManager sessions, Ticket issued, ServerLevel level) {
         this.sessions = sessions;
@@ -38,8 +39,11 @@ public final class TargetLock implements AutoCloseable {
         requested = limit;
         var eye = owner.getEyePosition();
         double reach = Math.min(5, owner.blockInteractionRange());
-        var pointed = trace(owner, eye, eye.add(owner.getLookAngle().scale(reach)));
+        var end = eye.add(owner.getLookAngle().scale(reach));
+        var pointed = trace(owner, eye, end);
         if (pointed == null) return;
+        rayStart = eye;
+        rayEnd = new AABB(pointed).clip(eye, end).orElse(eye);
         var queue = new ArrayDeque<BlockPos>();
         var seen = new HashSet<BlockPos>();
         queue.add(pointed);
@@ -118,6 +122,30 @@ public final class TargetLock implements AutoCloseable {
     /** Pointed first. This list never expands and does not authorize an effect. */
     public List<BlockPos> positions() { return positions; }
 
+    /** Only the issuance ray matters while waiting, even after the owner turns away. */
+    boolean rayBlocked(ServerPlayer bot, ServerPlayer owner) {
+        if (bridge) return false;
+        var area = new AABB(rayStart, rayEnd).inflate(1);
+        return !WorldWatch.loaded(level, area) || !level.getEntitiesOfClass(ServerPlayer.class, area, player -> {
+            if (player == owner || player == bot || !player.isAlive() || player.isSpectator()) return false;
+            var box = player.getBoundingBox().inflate(player.getPickRadius());
+            return box.contains(rayStart) || box.contains(rayEnd) || box.clip(rayStart, rayEnd).isPresent();
+        }).isEmpty();
+    }
+
+    /** At most eight ore cells or five remaining placements. The lip is never a destination. */
+    public boolean occupied(ServerPlayer bot, int completed) {
+        for (int i = completed + (bridge ? 1 : 0); i < positions.size(); i++) {
+            var pos = positions.get(i);
+            var area = LocalSafety.workArea(pos, bridge).inflate(0.5, 0, 0.5);
+            if (!WorldWatch.loaded(level, new AABB(pos))
+                    || !level.getEntitiesOfClass(ServerPlayer.class, area, player ->
+                            player != bot && player.isAlive() && !player.isSpectator()
+                                    && LocalSafety.exposed(player, pos, bridge)).isEmpty()) return true;
+        }
+        return false;
+    }
+
     /** Narrow a fresh team issuance to the assigned subset of the same independently observed vein. */
     public boolean assign(Ticket ticket, List<BlockPos> vein, int start, int end) {
         if (bridge || !issued.equals(ticket) || !positions.equals(vein)
@@ -163,7 +191,7 @@ public final class TargetLock implements AutoCloseable {
     }
 
     @Override public void close() {
-        sessions.watch().release(this);
+        sessions.watch().release(issued, this);
         generations.clear();
     }
 }

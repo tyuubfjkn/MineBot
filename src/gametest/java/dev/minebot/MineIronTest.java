@@ -41,8 +41,8 @@ public final class MineIronTest {
         server.setUsingWhitelist(true);
         server.setEnforceWhitelist(true);
         for (int x = 0; x <= 4; x++)
-            for (int z = 0; z <= 4; z++) test.setBlock(x, 0, z, Blocks.STONE);
-        var feet = test.absolutePos(new BlockPos(0, 1, 0)).immutable();
+            for (int z = 0; z <= 4; z++) test.setBlock(x, 10, z, Blocks.STONE);
+        var feet = test.absolutePos(new BlockPos(0, 11, 0)).immutable();
         var camp = feet.east(2);
         var owner = new OverheadTest.Viewer(test, feet, "Miner");
         var other = new OverheadTest.Viewer(test, feet.east(4), "Bystander");
@@ -125,6 +125,53 @@ public final class MineIronTest {
         veto(test, sequence, start, slot, () -> other.player.snapTo(Vec3.atBottomCenterOf(root.above()), 0, 0), true);
         sequence.thenExecute(() -> {
             other.player.snapTo(Vec3.atBottomCenterOf(feet.east(4)), 0, 0);
+            level.removeBlock(root.below(), false);
+            intercept = (l, p, pos, state, be) -> {
+                intercept = null;
+                owner.literals.clear();
+                other.literals.clear();
+                other.player.snapTo(Vec3.atBottomCenterOf(root).add(0, 2.20, 0), 0, 0);
+                other.player.setOnGround(false);
+                other.player.setDeltaMovement(0, -0.22, 0);
+                other.player.fallDistance = 1;
+                return true;
+            };
+            start.run();
+        }).thenWaitUntil(() -> test.assertTrue(intercept == null, slot.status()))
+                .thenExecute(() -> {
+                    test.assertTrue(level.getBlockState(root).is(Blocks.IRON_ORE), "Removed a falling player's landing");
+                    test.assertValueEqual(pick.getDamageValue(), 0, "Wore the pick despite a falling player");
+                    test.assertTrue(slot.active().isEmpty(), "Retained a dangerous mining order");
+                    test.assertValueEqual(owner.literals.size(), 1, "Owner warnings " + owner.literals);
+                    test.assertValueEqual(other.literals.size(), 1, "Landing warnings " + other.literals);
+                    test.assertFalse(other.message.contains("Mined") || other.message.contains("Collected"), other.message);
+                    other.player.setDeltaMovement(Vec3.ZERO);
+                    other.player.setOnGround(true);
+                    other.player.fallDistance = 0;
+                    level.setBlockAndUpdate(root.below(), Blocks.STONE.defaultBlockState());
+                });
+        sequence.thenExecuteAfter(2, () -> {
+            other.player.snapTo(Vec3.atBottomCenterOf(feet.east(4)), 0, 0);
+            inventory.clearContent();
+            start.run();
+        }).thenWaitUntil(() -> test.assertTrue(slot.pause().isPresent(), slot.status()))
+                .thenExecute(() -> {
+                    inventory.setItem(0, pick);
+                    test.assertTrue(slot.pause().orElseThrow().gaps().isEmpty(), "Missing pick");
+                    other.player.snapTo(Vec3.atBottomCenterOf(root.above()), 0, 0);
+                    int resumed = AiCommand.dispatch(owner.player, "MB-Dig {resume}");
+                    other.player.snapTo(Vec3.atBottomCenterOf(feet.east(4)), 0, 0);
+                    test.assertValueEqual(resumed, 0, "Resumed underneath a player");
+                    test.assertTrue(slot.pause().isEmpty() && slot.active().isEmpty(), "Kept a dangerous order");
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Dig {resume}"), 0, "Revived order");
+                }).thenExecuteAfter(25, () -> {
+                    test.assertValueEqual(breaks, 0, "Resumed when the player left");
+                    test.assertValueEqual(pick.getDamageValue(), 0, "Used the replacement pick");
+                });
+        sequence.thenExecuteAfter(2, () -> {
+            other.player.snapTo(Vec3.atBottomCenterOf(feet.east(4)), 0, 0);
+            inventory.clearContent();
+            inventory.setItem(14, pick);
             other.literals.clear();
             intercept = (l, p, pos, state, be) -> {
                 other.player.snapTo(Vec3.atBottomCenterOf(root.north()), 0, 0);

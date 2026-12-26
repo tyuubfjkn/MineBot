@@ -5,6 +5,7 @@ import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.command.AiCommand;
 import dev.minebot.command.Envelope;
+import dev.minebot.model.RetryFixture;
 import dev.minebot.task.Step;
 import dev.minebot.team.Dispatcher;
 import java.io.IOException;
@@ -138,10 +139,22 @@ public final class TeamTest {
             command("all {stop now}", 1);
             test.assertTrue(miner.held() && nova.held(), "Natural group stop");
             test.assertValueEqual(attempts.size(), 3, "Local orders billed");
+            command("TeamNova,TeamMiner" + ORDER, 1);
+            guest.player.snapTo(Vec3.atBottomCenterOf(ore.north()), 0, 0);
+        }).thenExecuteAfter(2, () -> {
+            guest.player.snapTo(Vec3.atBottomCenterOf(ore.east(5)), 0, 0);
+            attempts.getLast().completeExceptionally(RetryFixture.disconnected());
+        }).thenExecuteAfter(2, () -> {
+            test.assertValueEqual(attempts.size(), 5, "Lost retry for unaffected teammate");
+            test.assertTrue(miner.pending().isEmpty() && nova.pending().isPresent(), "Retried a blocked mining ray");
+            attempts.getLast().complete(PLAN);
+        }).thenExecuteAfter(2, () -> {
+            test.assertTrue(miner.active().isEmpty() && nova.active().isPresent(), "Revived blocked role on retry");
+            test.assertValueEqual(nova.plan(), List.of(new Step("follow", "owner", 0)), "Lost valid follow");
             var direct = new Dispatcher(sessions).dispatch(owner.player.getUUID(),
                     new Envelope("TeamNova,TeamMiner,teamnova", "Please follow me."));
             test.assertValueEqual(List.copyOf(direct.keySet()), List.of(NOVA, MINER), "Recipient order");
-            test.assertValueEqual(attempts.size(), 4, "Split or duplicated group order");
+            test.assertValueEqual(attempts.size(), 6, "Split or duplicated group order");
             command("all {leave}", 1);
             test.assertTrue(sessions.body(MINER).isEmpty() && sessions.body(NOVA).isEmpty(), "Missed leave");
             test.assertTrue(attempts.getLast().isCancelled(), "Shared request survived logout");
@@ -161,7 +174,7 @@ public final class TeamTest {
             command("TeamMiner,TeamNova {TeamMiner, follow me. TeamNova, stop now.}", 1);
             test.assertTrue(current.held() && current.active().isEmpty(), "Offline model role swallowed stop");
             test.assertTrue(owner.message.contains("offline") && owner.message.contains("stopped"), owner.message);
-            test.assertValueEqual(attempts.size(), 4, "Billed offline group");
+            test.assertValueEqual(attempts.size(), 6, "Billed offline group");
         }).thenSucceed();
     }
 }

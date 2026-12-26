@@ -23,6 +23,7 @@ import net.minecraft.world.entity.item.FallingBlockEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LadderBlock;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
@@ -183,6 +184,7 @@ public final class BridgeTest {
             other.player.snapTo(Vec3.atBottomCenterOf(lip.east().above()), 0, 0);
             return InteractionResult.PASS;
         });
+        course.shaft();
         course.pauseAndResume();
         course.loseLastStackAtEdge();
         for (int length : new int[]{1, 2, 4, 5}) course.complete(length);
@@ -261,6 +263,54 @@ public final class BridgeTest {
                         check(0, 2);
                         test.assertTrue(slot.active().isEmpty(), "Retried a vetoed placement");
                     });
+        }
+
+        private void shaft() {
+            var cell = lip.east();
+            var level = bot.level();
+            sequence.thenExecute(() -> {
+                level.setBlockAndUpdate(cell.below(3), Blocks.STONE.defaultBlockState());
+                for (var p : new BlockPos[]{cell.below(), cell.below(2)}) {
+                    for (var side : Direction.Plane.HORIZONTAL)
+                        level.setBlockAndUpdate(p.relative(side), Blocks.STONE.defaultBlockState());
+                    level.setBlockAndUpdate(p, Blocks.LADDER.defaultBlockState()
+                            .setValue(LadderBlock.FACING, Direction.NORTH));
+                }
+            });
+            sequence.thenExecute(() -> {
+                var inventory = bot.getInventory();
+                bot.snapTo(Vec3.atBottomCenterOf(lip.above()), 0, 0);
+                bot.setOnGround(true);
+                inventory.clearContent();
+                owner.player.setYRot(-90);
+                command(test, owner, "bridge 1", 1);
+                var slot = manager.task(ID).orElseThrow();
+                test.assertTrue(slot.pause().isPresent(), "No supply pause");
+                inventory.setItem(0, new ItemStack(Items.COBBLESTONE));
+                other.player.snapTo(Vec3.atBottomCenterOf(cell.below(2)), 0, 0);
+                command(test, owner, "resume", 0);
+                other.player.snapTo(Vec3.atBottomCenterOf(lip.above().west(6).north(2)), 0, 0);
+                test.assertTrue(slot.pause().isEmpty() && slot.active().isEmpty(), "Retained a blocked bridge");
+                command(test, owner, "resume", 0);
+                command(test, owner, "confirm", 0);
+                check(0, 1);
+            });
+            veto(() -> {
+                other.player.snapTo(Vec3.atBottomCenterOf(cell.below(2)), 0, 0);
+                other.player.setOnGround(true);
+                return InteractionResult.PASS;
+            });
+            sequence.thenExecute(() -> {
+                command(test, owner, "confirm", 0);
+                command(test, owner, "resume", 0);
+                level.setBlockAndUpdate(cell.below(), Blocks.STONE.defaultBlockState());
+                level.removeBlock(cell.below(3), false);
+                level.setBlockAndUpdate(cell.below(4), Blocks.STONE.defaultBlockState());
+                other.player.snapTo(Vec3.atBottomCenterOf(cell.below(3)), 0, 0);
+            });
+            complete(1);
+            sequence.thenExecute(() ->
+                    other.player.snapTo(Vec3.atBottomCenterOf(lip.above().west(6).north(2)), 0, 0));
         }
 
         private void pauseAndResume() {

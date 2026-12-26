@@ -18,6 +18,7 @@ import net.minecraft.world.phys.Vec3;
 /** Server thread, one online companion. No terrain cache or player list scan. */
 final class LocalSafety {
     private static final int RANGE = 8;
+    static final int COLUMN = 4;
     private record Incident(UUID victim, String danger) {}
     private final Map<Incident, Integer> incidents = new HashMap<>();
     private static final String HEAT = "fire or hot footing";
@@ -66,6 +67,30 @@ final class LocalSafety {
             delta = player.getDeltaMovement();
         var horizontal = new Vec3(delta.x, 0, delta.z);
         return horizontal.horizontalDistanceSqr() > 0.25 ? horizontal.normalize().scale(0.5) : horizontal;
+    }
+
+    /** Include the two blocks of required headroom over a new walkway. */
+    static AABB workArea(BlockPos pos, boolean placing) {
+        var cell = new AABB(pos);
+        return placing ? cell.expandTowards(0, -COLUMN, 0).expandTowards(0, 2, 0)
+                : cell.expandTowards(0, COLUMN, 0);
+    }
+
+    /** Nearby open columns can be landing sites or upward exits. A full floor separates the work. */
+    static boolean exposed(ServerPlayer player, BlockPos pos, boolean placing) {
+        var box = player.getBoundingBox().expandTowards(motion(player));
+        if (!workArea(pos, placing).intersects(box)) return false;
+        if (new AABB(pos).intersects(box) || placing && box.minY >= pos.getY() + 1) return true;
+        int direction = placing ? -1 : 1;
+        var level = player.level();
+        for (int offset = 1; offset <= COLUMN; offset++) {
+            var between = pos.above(direction * offset);
+            var slice = new AABB(between);
+            if (slice.intersects(box)) return true;
+            if (!WorldWatch.loaded(level, slice)) return true;
+            if (level.getBlockState(between).isCollisionShapeFullBlock(level, between)) return false;
+        }
+        return false;
     }
 
     private static boolean drop(ServerPlayer player, Vec3 feet) {

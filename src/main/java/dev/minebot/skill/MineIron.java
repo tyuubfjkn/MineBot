@@ -150,7 +150,8 @@ public final class MineIron {
                         }
                         return false;
                     }
-                    return sessions.guard().safeToResume(t.bot()) && !ActionGuard.unstable(bot, pos);
+                    return sessions.guard().safeToResume(t.bot()) && !ActionGuard.unstable(bot, pos)
+                            && !target.occupied(bot, done);
                 });
         return slot.outcome();
     }

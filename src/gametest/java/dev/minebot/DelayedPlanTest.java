@@ -17,6 +17,8 @@ import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
@@ -154,6 +156,46 @@ public final class DelayedPlanTest {
             test.assertTrue(slot.isCurrent(original) && slot.pending().isEmpty(), "Reauthorized changed ore");
             command("status", 1);
             test.assertTrue(owner.message.contains("target") && owner.message.contains("Following"), owner.message);
+            var inventory = manager.body(ID).orElseThrow().getInventory();
+            inventory.setItem(0, new ItemStack(Items.STONE_PICKAXE));
+            inventory.setItem(1, new ItemStack(Items.COBBLESTONE));
+            var lip = ore.north(5).below();
+            test.getLevel().removeBlock(lip.north(), false);
+            owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(lip));
+            command("Build a one-block bridge.", 1);
+            guest.player.snapTo(Vec3.atBottomCenterOf(lip.north()), 0, 0);
+        }).thenExecuteAfter(2, () -> {
+            guest.player.snapTo(Vec3.atBottomCenterOf(ore.east(5)), 0, 0);
+        }).thenExecuteAfter(2, () -> {
+            attempts.getLast().complete(MINE.replace("mine_iron", "bridge_preview"));
+        }).thenExecuteAfter(2, () -> {
+            test.assertTrue(slot.isCurrent(original) && slot.pending().isEmpty(),
+                    "Revived a temporarily occupied bridge " + slot.status());
+            command("confirm", 0);
+            command("Build a one-block bridge.", 1);
+            guest.player.snapTo(Vec3.atBottomCenterOf(ore.north(6)), 0, 0);
+        }).thenExecuteAfter(2, () -> {
+            test.assertTrue(slot.pending().isEmpty(), "Retained a bridge through an occupied walkway");
+            guest.player.snapTo(Vec3.atBottomCenterOf(ore.east(5)), 0, 0);
+            owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore));
+            command("mine the iron block I'm pointing at.", 1);
+            guest.player.snapTo(Vec3.atBottomCenterOf(ore.above()), 0, 0);
+        }).thenExecuteAfter(2, () -> {
+            guest.player.snapTo(Vec3.atBottomCenterOf(ore.east(5)), 0, 0);
+        }).thenExecuteAfter(2, () -> {
+            attempts.getLast().complete(MINE);
+        }).thenExecuteAfter(2, () -> {
+            test.assertTrue(slot.isCurrent(original) && slot.pending().isEmpty(),
+                    "Revived a temporarily occupied ore " + slot.status());
+            test.assertTrue(test.getLevel().getBlockState(ore).is(Blocks.IRON_ORE), "Dug the occupied ore");
+            command("mine the iron block I'm pointing at.", 1);
+            owner.player.setYRot(180);
+            guest.player.snapTo(Vec3.atBottomCenterOf(ore.east(2)), 0, 0);
+        }).thenExecuteAfter(2, () -> {
+            test.assertTrue(attempts.getLast().complete(MINE), "Unrelated movement cancelled work");
+        }).thenExecuteAfter(2, () -> {
+            test.assertValueEqual(slot.plan(), List.of(new Step("mine_iron", "pointed", 1)), slot.status());
+            owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore));
             command("mine iron 1", 1);
             rejectCompoundHolds();
             command("Why can't you get through?", 1);

@@ -221,10 +221,12 @@ public final class ActionGuard {
         var threatened = new HashSet<UUID>();
         var danger = placing ? cell.inflate(1, 0, 1) : cell.expandTowards(0, 1, 0);
         boolean blocked = (placing ? cell : danger).intersects(bot.getBoundingBox());
-        for (var player : level.getEntitiesOfClass(ServerPlayer.class, cell.inflate(3),
+        var nearby = cell.inflate(3);
+        for (var player : level.getEntitiesOfClass(ServerPlayer.class, cell.inflate(3, LocalSafety.COLUMN, 3),
                 p -> p != bot && p.isAlive() && !p.isSpectator())) {
             var box = player.getBoundingBox().expandTowards(LocalSafety.motion(player));
-            if (unstable || danger.intersects(box)) {
+            if ((unstable && nearby.intersects(player.getBoundingBox())) || danger.intersects(box)
+                    || LocalSafety.exposed(player, pos, placing)) {
                 blocked = true;
                 if (LocalSafety.visible(bot, player)) threatened.add(player.getUUID());
             }
@@ -310,6 +312,14 @@ public final class ActionGuard {
         var owner = sessions.owner(id).orElseThrow();
         var slot = sessions.task(id).orElseThrow();
         if (!bot.isAlive()) return;
+        slot.pending().ifPresent(ticket -> {
+            if (sessions.watch().obstructed(ticket, bot, owner)) {
+                String reason = "The original target was obstructed. Point again.";
+                slot.reject(ticket, reason);
+                owner.sendSystemMessage(Component.literal(sessions.registry().displayName(owner.getUUID(), id)
+                        + " · " + reason));
+            }
+        });
         boolean blocking = false;
         for (var player : LocalSafety.nearby(bot)) {
             var danger = LocalSafety.danger(player);

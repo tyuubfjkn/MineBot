@@ -180,7 +180,8 @@ public final class Bridge {
     }
 
     private boolean site(Ticket t, ServerPlayer bot) {
-        if (!sessions.guard().safeToResume(t.bot()) || !target.validBridge(completed)) return false;
+        if (!sessions.guard().safeToResume(t.bot()) || !target.validBridge(completed)
+                || target.occupied(bot, completed)) return false;
         var level = bot.level();
         var lip = line.getFirst();
         var area = new AABB(lip).minmax(new AABB(line.getLast())).expandTowards(0, 5, 0);

@@ -7,11 +7,9 @@ import dev.minebot.task.Ticket;
 import dev.minebot.world.Observation.Cell;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
@@ -30,7 +28,7 @@ public final class WorldWatch {
     private static final List<BlockPos> OFFSETS = offsets();
     private final SessionManager sessions;
     private final Map<BotId, History> histories = new HashMap<>();
-    private final Set<TargetLock> targets = new HashSet<>();
+    private final Map<Ticket, TargetLock> targets = new HashMap<>();
 
     private static List<BlockPos> offsets() {
         var offsets = new ArrayList<BlockPos>();
@@ -171,7 +169,7 @@ public final class WorldWatch {
         if (bridge) lock.captureBridge(owner, limit);
         else lock.capture(owner, limit);
         if (lock.positions().isEmpty()) return Optional.empty();
-        targets.add(lock);
+        targets.put(pending, lock);
         return Optional.of(lock);
     }
 
@@ -179,22 +177,27 @@ public final class WorldWatch {
     public Optional<TargetLock> pendingTarget(Ticket ticket, boolean bridge, int count) {
         var slot = sessions.task(ticket.bot()).orElse(null);
         if (slot == null || !ticket.equals(slot.pending().orElse(null))) return Optional.empty();
-        return targets.stream().filter(lock -> lock.matches(ticket, bridge, count)).findFirst();
+        return Optional.ofNullable(targets.get(ticket)).filter(lock -> lock.matches(ticket, bridge, count));
+    }
+
+    boolean obstructed(Ticket pending, ServerPlayer bot, ServerPlayer owner) {
+        var target = targets.get(pending);
+        return target != null && (target.occupied(bot, 0) || target.rayBlocked(bot, owner));
     }
 
     public void changed(ServerLevel level, BlockPos pos) {
         if (sampledLevel == level && !samples.isEmpty()) samples.clear();
         if (targets.isEmpty()) return;
-        for (var lock : targets) lock.changed(level, pos);
+        for (var lock : targets.values()) lock.changed(level, pos);
     }
 
     /** A null chunk denotes the whole level. Do not revive entries on reload. */
     public void unload(ServerLevel level, ChunkPos chunk) {
         if (sampledLevel == level) samples.clear();
-        for (var lock : List.copyOf(targets)) lock.unload(level, chunk);
+        for (var lock : List.copyOf(targets.values())) lock.unload(level, chunk);
     }
 
-    void release(TargetLock lock) { targets.remove(lock); }
+    void release(Ticket ticket, TargetLock lock) { targets.remove(ticket, lock); }
 
     public Observation capture(ServerPlayer owner, BotId id) {
         return capture(owner, id, null);
