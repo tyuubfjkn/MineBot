@@ -33,6 +33,8 @@ class SetupTest {
         }));
         assertEquals(0, implicitProbes.get());
         assertTrue(initial.transcript.contains("Configured, unverified"));
+        assertTrue(initial.transcript.contains(FIRST));
+        assertTrue(initial.transcript.contains("[hidden]"));
         assertTrue(initial.transcript.indexOf(FIRST) < initial.transcript.indexOf("[hidden]"));
         assertFalse(initial.transcript.contains(CANARY));
         assertArrayEquals(new char[CANARY.length()], initial.secret);
@@ -115,12 +117,56 @@ class SetupTest {
     }
 
     @Test
+    void backupCleanupFailureReportsCommittedPair() throws Exception {
+        assertCommittedWithCleanupWarning(".previous-");
+    }
+
+    @Test
+    void lockCleanupFailureReportsCommittedPair() throws Exception {
+        assertCommittedWithCleanupWarning(".setup.lock");
+    }
+
+    private void assertCommittedWithCleanupWarning(String blocked) throws Exception {
+        SecretFiles.install(root, URI.create(FIRST), "fixture", CANARY.toCharArray());
+        var terminal = new Terminal(NEXT, "fixture", "new-fake", "yes");
+        int result = Setup.run(root, terminal, (u, m, key) -> true, path -> {
+            if (path.getFileName().toString().startsWith(blocked)) throw new IOException(CANARY);
+            Files.deleteIfExists(path);
+        });
+        assertEquals(0, result);
+        assertTrue(terminal.transcript.contains("Last request succeeded"));
+        assertTrue(terminal.transcript.contains("New configuration is active"));
+        assertTrue(terminal.transcript.contains("cleanup"));
+        assertFalse(terminal.transcript.contains("Setup failed"));
+        assertFalse(terminal.transcript.contains(CANARY));
+        assertFalse(terminal.transcript.contains("new-fake"));
+        var secret = Files.readAllLines(root.resolve("api-key"));
+        var config = Files.readString(root.resolve("provider.json"));
+        assertEquals("new-fake", secret.getLast());
+        assertTrue(config.contains(NEXT));
+        assertTrue(config.contains(secret.getFirst()));
+        try (var entries = Files.list(root)) {
+            assertTrue(entries.anyMatch(file -> file.getFileName().toString().startsWith(blocked)));
+        }
+    }
+
+    @Test
     void refusesUnrelatedFilesWithoutWideningAccess() throws Exception {
         var unrelated = Files.writeString(root.resolve("unrelated"), "private");
         rejectBeforeProbe(new Terminal(FIRST, "fixture", CANARY, "yes"));
         assertEquals("private", Files.readString(unrelated));
         assertFalse(Files.exists(root.resolve("api-key")));
         assertPrivateIfUnix();
+    }
+
+    @Test
+    void rejectsAccessAndInheritedAclNamesEvenWhenModeLooksPrivate() throws IOException {
+        SecretFiles.requireNoAcl(new byte[0]);
+        SecretFiles.requireNoAcl("security.selinux\0user.data\0".getBytes(StandardCharsets.US_ASCII));
+        for (String acl : List.of("system.posix_acl_access", "system.posix_acl_default")) {
+            byte[] names = ("security.selinux\0" + acl + "\0user.data\0").getBytes(StandardCharsets.US_ASCII);
+            assertThrows(IOException.class, () -> SecretFiles.requireNoAcl(names));
+        }
     }
 
     @Test

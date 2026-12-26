@@ -4,8 +4,13 @@ import com.google.gson.JsonObject;
 import com.sun.security.auth.module.UnixSystem;
 
 import java.io.IOException;
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
 import java.net.URI;
 import java.nio.CharBuffer;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.GroupPrincipal;
@@ -15,6 +20,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
+import static java.lang.foreign.ValueLayout.ADDRESS;
+import static java.lang.foreign.ValueLayout.JAVA_BYTE;
+import static java.lang.foreign.ValueLayout.JAVA_LONG;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
 import static java.nio.file.StandardCopyOption.COPY_ATTRIBUTES;
@@ -23,8 +31,18 @@ import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 public final class SecretFiles {
     static final Path SYSTEM = Path.of("/etc/minebot");
     private record Directory(GroupPrincipal group, boolean privateStage) {}
-    private record Temporary(Path path) implements AutoCloseable {
-        public void close() throws IOException { Files.deleteIfExists(path); }
+    interface Cleanup {
+        void delete(Path path) throws IOException;
+    }
+
+    public static final class CommittedWithWarning extends IOException {
+        private CommittedWithWarning() {
+            super("New configuration is active. Check for incomplete cleanup before the next rotation.");
+        }
+    }
+
+    private record Temporary(Path path, Cleanup cleanup) implements AutoCloseable {
+        public void close() throws IOException { cleanup.delete(path); }
     }
 
     static void validateTarget(URI uri, String model) {
@@ -42,21 +60,23 @@ public final class SecretFiles {
     }
 
     public static void install(Path root, URI endpoint, String model, char[] key) throws IOException {
-        install(root, endpoint, model, key, null);
+        install(root, endpoint, model, key, null, Files::deleteIfExists);
     }
 
-    static void install(Path root, URI endpoint, String model, char[] key, Setup.Probe probe) throws IOException {
+    static void install(Path root, URI endpoint, String model, char[] key, Setup.Probe probe, Cleanup cleanup)
+            throws IOException {
         validateTarget(endpoint, model);
         validateKey(key);
         Directory directory = inspect(root);
-        try (var lock = new Temporary(Files.createFile(root.resolve(".setup.lock")))) {
+        boolean committed = false;
+        try (var lock = new Temporary(Files.createFile(root.resolve(".setup.lock")), cleanup)) {
             checkPrevious(root, directory, endpoint, key);
             if (probe != null) Setup.verify(probe, endpoint, model, key);
             String id = UUID.randomUUID().toString();
             String provider = Setup.JSON.toJson(Map.of("id", id, "endpoint", endpoint.toString(),
                     "model", model, "verified", probe != null));
-            try (var secret = new Temporary(Files.createTempFile(root, ".key-", ".tmp"));
-                 var config = new Temporary(Files.createTempFile(root, ".provider-", ".tmp"))) {
+            try (var secret = new Temporary(Files.createTempFile(root, ".key-", ".tmp"), cleanup);
+                 var config = new Temporary(Files.createTempFile(root, ".provider-", ".tmp"), cleanup)) {
                 try (var writer = Files.newBufferedWriter(secret.path)) {
                     writer.write(id + "\n");
                     writer.write(key);
@@ -70,22 +90,28 @@ public final class SecretFiles {
                 if (directory.privateStage) {
                     Files.setPosixFilePermissions(root, PosixFilePermissions.fromString("rwxr-x---"));
                 }
+                Path backup;
                 try {
-                    replace(root, secret.path, config.path);
+                    backup = replace(root, secret.path, config.path);
                 } catch (IOException | RuntimeException failure) {
                     if (directory.privateStage) {
                         Files.setPosixFilePermissions(root, PosixFilePermissions.fromString("rwx------"));
                     }
                     throw failure;
                 }
+                committed = true;
+                if (backup != null) cleanup.delete(backup);
             }
+        } catch (IOException | RuntimeException failure) {
+            if (committed) throw new CommittedWithWarning();
+            throw failure;
         }
     }
 
     private static Directory inspect(Path root) throws IOException {
         if (!Files.isDirectory(root, NOFOLLOW_LINKS)) throw new IOException();
         if (!root.getFileSystem().supportedFileAttributeViews().contains("unix")) {
-            if (root.equals(SYSTEM)) throw new IOException();
+            if (root.equals(SYSTEM) || "Linux".equals(System.getProperty("os.name"))) throw new IOException();
             return new Directory(null, false);
         }
         if (!root.equals(root.toRealPath())) throw new IOException();
@@ -100,10 +126,47 @@ public final class SecretFiles {
         }
         int mode = (int) Files.getAttribute(root, "unix:mode") & 07777;
         if (mode != 0750 && (root.equals(SYSTEM) || mode != 0700)) throw new IOException();
+        checkAcl(root);
+        for (Path file : new Path[]{root.resolve("provider.json"), root.resolve("api-key")}) {
+            if (!Files.notExists(file, NOFOLLOW_LINKS)) checkAcl(file);
+        }
         return new Directory(group, mode == 0700);
     }
 
+    // Linux exposes POSIX ACLs in the system xattr namespace, outside Java's user attribute view.
+    // ssize_t llistxattr(const char *path, char *names, size_t size) on 64-bit Linux.
+    private static void checkAcl(Path path) throws IOException {
+        if (!"Linux".equals(System.getProperty("os.name")) || ADDRESS.byteSize() != 8) throw new IOException();
+        String name = path.toString();
+        Charset encoding = Charset.forName(System.getProperty("sun.jnu.encoding"));
+        if (!path.equals(Path.of(name)) || !encoding.newEncoder().canEncode(name)) throw new IOException();
+        var linker = Linker.nativeLinker();
+        var list = linker.downcallHandle(linker.defaultLookup().find("llistxattr").orElseThrow(),
+                FunctionDescriptor.of(JAVA_LONG, ADDRESS, ADDRESS, JAVA_LONG));
+        try (var arena = Arena.ofConfined()) {
+            var filename = arena.allocateFrom(name, encoding);
+            var names = arena.allocate(65536);
+            long count;
+            try {
+                count = (long) list.invokeExact(filename, names, names.byteSize());
+            } catch (Throwable failure) {
+                throw new IOException();
+            }
+            if (count < 0 || count > names.byteSize()) throw new IOException();
+            requireNoAcl(names.asSlice(0, count).toArray(JAVA_BYTE));
+        }
+    }
+
+    static void requireNoAcl(byte[] names) throws IOException {
+        for (String name : new String(names, StandardCharsets.ISO_8859_1).split("\0")) {
+            if (name.equals("system.posix_acl_access") || name.equals("system.posix_acl_default")) {
+                throw new IOException();
+            }
+        }
+    }
+
     private static void protect(Path file, GroupPrincipal group) throws IOException {
+        checkAcl(file);
         var view = Files.getFileAttributeView(file, PosixFileAttributeView.class, NOFOLLOW_LINKS);
         view.setGroup(group);
         view.setPermissions(PosixFilePermissions.fromString("rw-r-----"));
@@ -139,7 +202,7 @@ public final class SecretFiles {
     }
 
     // The key changes first. Readers must reject a pair with unequal IDs until the second rename.
-    static void replace(Path root, Path secret, Path config) throws IOException {
+    static Path replace(Path root, Path secret, Path config) throws IOException {
         Path target = root.resolve("api-key");
         Path rollback = Files.exists(target, NOFOLLOW_LINKS)
                 ? Files.copy(target, root.resolve(".previous-" + UUID.randomUUID()), COPY_ATTRIBUTES) : null;
@@ -157,6 +220,6 @@ public final class SecretFiles {
             }
             throw failure;
         }
-        if (rollback != null) Files.delete(rollback);
+        return rollback;
     }
 }

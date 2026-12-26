@@ -27,13 +27,17 @@ sudo minebot setup
 4. 连接上限 5 秒，完整回复等待上限 60 秒，正文最多 64 KiB。HTTP 200 且 `choices[0].message.content` 是非空白字符串时保存并显示 `Last request succeeded`。401/403 显示 `Authentication failed`，429 显示 `Rate limited`，其他失败显示 `Connection failed`。测试失败保留原文件。没有文件时初始提示为 `Not configured`。
 5. 再次运行同一命令即可轮换。确认服务已加载并成功使用新配置后，在服务商处撤销旧密钥。向导不会自动重载游戏服务或撤销密钥。若怀疑泄露，先在服务商处撤销。
 
-只查看权限和属主可用 `sudo stat -c '%a %U:%G %n' /etc/minebot /etc/minebot/provider.json /etc/minebot/api-key`。不要打印密钥内容。
+查看权限位和属主可用 `sudo stat -c '%a %U:%G %n' /etc/minebot /etc/minebot/provider.json /etc/minebot/api-key`。不要打印密钥内容。权限位无法排除额外的访问控制条目。系统若有 `getfacl`，可用 `sudo getfacl -p /etc/minebot /etc/minebot/provider.json /etc/minebot/api-key` 复核。首次设置前只检查目录。
+
+向导要求 64 位 Linux、本地支持 POSIX 权限与扩展属性的文件系统，以及支持原生调用的 Java 25。启动脚本给独立管理进程启用原生访问。向导通过只读的 `llistxattr` 检查目录、已有配置和临时文件，拒绝带额外访问 ACL 或默认 ACL 的对象。无法完成检查时停止设置。两个入口采用相同检查，不依赖 `getfacl`。不要在操作期间修改目录权限或内容。
 
 ## 配对、回滚和异常中断
 
 两份文件都用 UTF-8。每次安装生成新的随机 UUID。`provider.json` 保存字符串 `id`、`endpoint`、`model` 和布尔值 `verified`。`api-key` 第一行是同一 UUID，第二行是密钥，两行均以 LF 结尾。读取方必须拒绝缺失、损坏或代号不同的组合，不能向端点发送另一组的密钥。
 
 向导创建 `.setup.lock` 防止并发写入，先写同目录临时文件，保留旧密钥副本，再依次原子替换密钥和服务商文件。第二步失败时恢复旧密钥，首次安装则撤回新密钥。正常退出会清理临时文件和锁。两次重命名无法保证断电时同时提交。
+
+**看到 `New configuration is active` 时，新配置已在磁盘上生效。** 两次替换均已成功，但清理旧密钥副本 `.previous-*` 或锁文件等操作遇到错误。向导返回成功并显示清理警告。不要撤销新密钥，先确认游戏服务加载的是哪一组配置，再安全处理残留文件。旧密钥副本也必须按密钥保护。
 
 遇到锁、残留文件、存储故障或配对异常时，先停用模型请求，确认没有设置进程仍在运行。管理员应在受保护环境检查权限及两份代号。若只是残留锁且已确认配对完整，可由管理员移走残留锁。若代号不同、文件缺失或回滚失败，保留原目录供恢复，使用受限备份恢复同一组文件，或新建专用空目录并重新设置。不要拼接不同版本，也不要将临时密钥文件放入项目或普通日志。
 

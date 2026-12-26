@@ -4,7 +4,8 @@ umask 077
 ulimit -c 0
 base=$(/usr/bin/readlink -f -- "$0")
 lib=${base%/bin/minebot}/lib
+set -- --enable-native-access=ALL-UNNAMED -cp "$lib/*" dev.minebot.admin.Setup "$@"
 if [ "$(/usr/bin/id -u)" = 0 ]; then
-    exec /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/java -cp "$lib/*" dev.minebot.admin.Setup "$@"
+    exec /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/java "$@"
 fi
-exec java -cp "$lib/*" dev.minebot.admin.Setup "$@"
+exec java "$@"

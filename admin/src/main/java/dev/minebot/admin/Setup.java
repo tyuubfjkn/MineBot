@@ -68,6 +68,10 @@ public final class Setup {
     }
 
     public static int run(Path root, ConsoleIO io, Probe probe) {
+        return run(root, io, probe, Files::deleteIfExists);
+    }
+
+    static int run(Path root, ConsoleIO io, Probe probe, SecretFiles.Cleanup cleanup) {
         char[] key = null;
         try {
             if (Files.notExists(root.resolve("provider.json")) && Files.notExists(root.resolve("api-key"))) {
@@ -85,7 +89,11 @@ public final class Setup {
                 io.print("Cancelled.");
                 return 1;
             }
-            SecretFiles.install(root, endpoint, model, key, test ? Objects.requireNonNull(probe) : null);
+            try {
+                SecretFiles.install(root, endpoint, model, key, test ? Objects.requireNonNull(probe) : null, cleanup);
+            } catch (SecretFiles.CommittedWithWarning warning) {
+                io.print(warning.getMessage());
+            }
             io.print(test ? "Last request succeeded" : "Configured, unverified");
             return 0;
         } catch (ProbeFailure failure) {
