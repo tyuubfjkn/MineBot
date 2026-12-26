@@ -47,6 +47,7 @@ public final class Deliver {
             if (!ledger.reserve(kind, n)) break;
             var split = inv.removeItem(i, n);
             if (split.getCount() == n && MiningDrops.matches(split, kind)) {
+                slot.action(t);
                 var entity = bot.drop(split, true, Prediction.SERVER_ONLY);
                 if (entity != null && bot.level().getEntity(entity.getUUID()) == entity && !entity.isRemoved()
                         && entity.getItem().getCount() == n && MiningDrops.matches(entity.getItem(), kind)) {

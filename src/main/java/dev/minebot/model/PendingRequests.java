@@ -2,6 +2,8 @@ package dev.minebot.model;
 
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
+import dev.minebot.metrics.RunStats;
+import dev.minebot.metrics.RunStats.Result;
 import dev.minebot.task.Step;
 import dev.minebot.task.TaskSlot;
 import dev.minebot.task.Ticket;
@@ -20,6 +22,7 @@ public final class PendingRequests {
     private static final String FALLBACK = " Try a fixed command such as {follow} or {stop}.";
     private static final int PER_TICK = 4;
     private final Access access;
+    private final RunStats stats;
     private final LongSupplier millis;
     private final Map<UUID, Request> pending = new LinkedHashMap<>();
     private final PlanCodec codec = new PlanCodec();
@@ -31,7 +34,7 @@ public final class PendingRequests {
         boolean originalTarget(Ticket ticket, Step pointed);
         CompletionStage<String> submit(UUID owner, UUID request, IntentInput input);
         void tell(BotId id, String message);
-        void install(Ticket ticket, List<Step> plan);
+        boolean install(Ticket ticket, List<Step> plan);
     }
 
     public PendingRequests(SessionManager sessions) {
@@ -55,13 +58,14 @@ public final class PendingRequests {
                 sessions.owner(id).ifPresent(player -> player.sendSystemMessage(Component.literal(
                         sessions.registry().displayName(player.getUUID(), id) + " · " + message)));
             }
-            public void install(Ticket ticket, List<Step> plan) { sessions.runner().install(ticket, plan); }
-        }, () -> System.nanoTime() / 1_000_000);
+            public boolean install(Ticket ticket, List<Step> plan) { return sessions.runner().install(ticket, plan); }
+        }, () -> System.nanoTime() / 1_000_000, sessions.stats());
     }
 
-    PendingRequests(Access access, LongSupplier millis) {
+    PendingRequests(Access access, LongSupplier millis, RunStats stats) {
         this.access = access;
         this.millis = millis;
+        this.stats = stats;
     }
 
     private final class Request {
@@ -74,6 +78,7 @@ public final class PendingRequests {
         final long received = millis.getAsLong();
         CompletableFuture<String> attempt;
         boolean retried;
+        boolean invalidated;
 
         Request(UUID id, UUID owner, IntentInput input) {
             this.id = id;
@@ -85,13 +90,15 @@ public final class PendingRequests {
             attempt = access.submit(owner, id, input).toCompletableFuture();
         }
 
-        void cancel() {
-            if (pending.remove(id, this) && attempt != null && !attempt.isDone()) attempt.cancel(true);
+        boolean detach() {
+            if (!pending.remove(id, this)) return false;
+            if (attempt != null && !attempt.isDone()) attempt.cancel(true);
+            return true;
         }
 
         void discard(BotId bot) {
             live.remove(bot);
-            if (live.isEmpty()) cancel();
+            if (live.isEmpty() && detach()) stats.requestEnded(invalidated ? Result.FAILED : Result.CANCELLED);
         }
 
         Ticket current(BotId bot) {
@@ -100,22 +107,25 @@ public final class PendingRequests {
             var slot = access.task(bot);
             if (slot != null && ticket.equals(slot.pending().orElse(null))) {
                 if (owner.equals(access.owner(bot))) return ticket;
+                invalidated = true;
                 slot.reject(ticket);
             }
             discard(bot);
             return null;
         }
 
-        void fail(Ticket ticket, String message) {
-            access.task(ticket.bot()).reject(ticket, message);
+        void fail(Ticket ticket, String message, Result result) {
+            invalidated = true;
+            access.task(ticket.bot()).reject(ticket, message, result);
             access.tell(ticket.bot(), message + FALLBACK);
         }
 
-        void fail(String message) {
-            cancel();
+        void fail(String message, Result result) {
+            detach();
+            stats.requestEnded(result);
             for (var bot : roles.values()) {
                 var ticket = current(bot);
-                if (ticket != null) fail(ticket, message);
+                if (ticket != null) fail(ticket, message, result);
             }
         }
 
@@ -124,7 +134,7 @@ public final class PendingRequests {
             if (ticket == null) return null;
             var target = input.pointed(role);
             if (target.isEmpty() || access.originalTarget(ticket, target.get())) return ticket;
-            fail(ticket, "The original target changed or is no longer permitted. Point again.");
+            fail(ticket, "The original target changed or is no longer permitted. Point again.", Result.FAILED);
             return null;
         }
     }
@@ -156,6 +166,7 @@ public final class PendingRequests {
                 throw new IllegalArgumentException("Order superseded.");
         }
         pending.put(request.id, request);
+        stats.requestStarted();
         request.send();
     }
 
@@ -189,9 +200,10 @@ public final class PendingRequests {
                         if (request.live.isEmpty()) continue;
                         request.retried = true;
                         request.send();
-                    } else request.fail(ownerReason(problem));
+                    } else request.fail(ownerReason(problem), problem instanceof ModelClient.Failure error
+                            && error.kind() == ModelClient.Kind.TIMEOUT ? Result.TIMEOUT : Result.FAILED);
                 }
-                case CANCELLED -> request.fail("Request cancelled.");
+                case CANCELLED -> request.fail("Request cancelled.", Result.CANCELLED);
                 case RUNNING -> { }
             }
         }
@@ -215,20 +227,29 @@ public final class PendingRequests {
         var request = pending.get(requestId);
         if (request == null) return;
         // Claim the response before any callback can reenter finish or stop a teammate.
-        request.cancel();
+        request.detach();
+        request.live.forEach((bot, ticket) -> {
+            var slot = access.task(bot);
+            if (slot != null) slot.modelReturned(ticket);
+        });
         Map<BotId, List<Step>> plans;
         try {
             plans = codec.decode(result, request.roles, request.input);
         } catch (IllegalArgumentException invalid) {
-            request.fail("Invalid or unauthorized plan.");
+            request.fail("Invalid or unauthorized plan.", Result.FAILED);
             return;
         }
+        boolean installed = false;
+        boolean clarify = false;
         for (String role : request.roles.keySet()) {
             var ticket = request.validate(role);
             if (ticket == null) continue;
             var plan = plans.get(ticket.bot());
-            if (plan.getFirst().action().equals("clarify")) request.fail(ticket, "Please clarify the order.");
-            else access.install(ticket, plan);
+            if (plan.getFirst().action().equals("clarify")) {
+                clarify = true;
+                request.fail(ticket, "Please clarify the order.", Result.CLARIFY);
+            } else if (access.install(ticket, plan)) installed = true;
         }
+        stats.requestEnded(installed ? Result.SUCCESS : clarify ? Result.CLARIFY : Result.FAILED);
     }
 }

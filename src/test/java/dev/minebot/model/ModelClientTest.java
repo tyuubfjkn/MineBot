@@ -242,8 +242,15 @@ class ModelClientTest {
                 var busy = send(client);
                 assertTrue(busy.isDone());
                 fails(busy, Kind.BUSY, false);
+                assertEquals(1, client.stats().snapshot().transports().pending());
                 fails(pending, Kind.TIMEOUT, true);
                 assertEquals(PLAN, send(client).get(5, TimeUnit.SECONDS));
+                var count = client.stats().snapshot().transports();
+                assertEquals(2, count.attempts());
+                assertEquals(1, count.timeouts());
+                assertEquals(1, count.failures());
+                assertEquals(1, count.successes());
+                assertEquals(0, count.pending());
                 hold.countDown();
                 checkStatus(client, "Last request succeeded");
                 assertEquals(1, server.requests.size());
@@ -375,10 +382,13 @@ class ModelClientTest {
             var discarded = send(client);
             assertTrue(discarded.cancel(true));
             var replacement = send(client);
+            assertEquals(1, client.stats().snapshot().queued());
             client.close();
             assertTrue(replacement.isCancelled());
             gate.release.countDown();
             assertTrue(gate.worker.join(java.time.Duration.ofSeconds(5)));
+            assertEquals(0, client.stats().snapshot().queued());
+            assertEquals(0, client.stats().snapshot().transports().attempts());
             assertTrue(server.requests.isEmpty());
             var usage = dir.resolve("data/usage.json");
             assertEquals(0, JsonParser.parseString(Files.readString(usage)).getAsJsonObject().get("requests").getAsInt());
@@ -429,6 +439,11 @@ class ModelClientTest {
             assertEquals(PLAN, replacement.get(5, TimeUnit.SECONDS));
             assertEquals(1, server.requests.size());
             fails(send(client), Kind.BUDGET, false);
+            var s = client.stats().snapshot();
+            assertEquals(2, s.transports().attempts());
+            assertEquals(1, s.transports().cancellations());
+            assertEquals(1, s.transports().successes());
+            assertEquals(0, s.queued());
         } finally {
             hold.countDown();
             afterDispatch.release.countDown();

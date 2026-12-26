@@ -51,7 +51,7 @@ public final class MineBot implements ModInitializer {
             }));
         });
         ServerTickEvents.START_SERVER_TICK.register(MineBot::onServerTick);
-        ServerTickEvents.END_SERVER_TICK.register(server -> sessions(server).ifPresent(SessionManager::updateDisplays));
+        ServerTickEvents.END_SERVER_TICK.register(server -> sessions(server).ifPresent(SessionManager::endTick));
         ServerChunkEvents.CHUNK_UNLOAD.register((level, chunk) -> sessions(level.getServer())
                 .ifPresent(manager -> manager.watch().unload(level, chunk.getPos())));
         ServerLevelEvents.UNLOAD.register((server, level) -> sessions(server)

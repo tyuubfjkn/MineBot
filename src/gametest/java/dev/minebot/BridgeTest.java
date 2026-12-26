@@ -126,6 +126,10 @@ public final class BridgeTest {
         }).thenExecuteAfter(10, () -> {
             test.assertValueEqual(slot.outcome().state(), State.AWAIT_CONFIRM, slot.status());
             test.assertValueEqual(uses[0], 0, "Used on refill");
+            var refill = manager.stats().snapshot();
+            test.assertValueEqual(refill.orders().attempts(), 1L, "Refill created another order");
+            test.assertValueEqual(refill.orders().pending(), 1L, "Preview ended the order");
+            test.assertValueEqual(refill.firstActionNanos().total(), 0L, "Preview reported as an input");
             command(test, owner, "stop", 1);
             command(test, owner, "confirm", 0);
             inventory.clearContent();
@@ -161,6 +165,8 @@ public final class BridgeTest {
                         test.assertTrue(bot.level().getBlockState(lip.east(i)).is(Blocks.COBBLESTONE), "Missing " + i);
                     test.assertValueEqual(inventory.countItem(Items.COBBLESTONE), 0, "Survival consumption");
                     test.assertValueEqual(uses[0], 3, "Actual use count");
+                    test.assertValueEqual(manager.stats().snapshot().firstActionNanos().total(), 2L,
+                            "Interrupted walk and successful bridge should each have one first input");
                 });
         var course = new Course(test, manager, sequence, owner, other, bot, lip);
         course.abort();

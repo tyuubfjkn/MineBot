@@ -78,7 +78,13 @@ public final class Bridge {
         var bot = sessions.body(t.bot()).orElseThrow();
         var preview = waiting;
         waiting = null;
-        if (!site(t, bot) || !preview.confirm(slot, owner, t, millis.getAsLong())) {
+        boolean valid = site(t, bot);
+        long now = millis.getAsLong();
+        if (preview.expired(now)) {
+            slot.timeout(t, "bridge preview expired or changed");
+            return false;
+        }
+        if (!valid || !preview.confirm(slot, owner, t, now)) {
             slot.interrupt("bridge preview expired or changed");
             return false;
         }
@@ -96,8 +102,10 @@ public final class Bridge {
         if (slot.active().filter(t::equals).isEmpty()) return slot.outcome();
         var bot = sessions.body(t.bot()).orElseThrow();
         if (waiting != null) {
-            if (waiting.expired(millis.getAsLong()) || !site(t, bot)) {
-                slot.interrupt("bridge preview expired or changed");
+            boolean expired = waiting.expired(millis.getAsLong());
+            if (expired || !site(t, bot)) {
+                if (expired) slot.timeout(t, "bridge preview expired or changed");
+                else slot.interrupt("bridge preview expired or changed");
                 tell(t, "Bridge preview expired or changed. Request a new preview.");
             }
             return slot.outcome();
@@ -123,9 +131,11 @@ public final class Bridge {
             if (!sessions.guard().allowBackstep(t, floor, () -> stance(bot, floor) && site(t, bot)))
                 return end(t, State.BLOCKED, "Unsafe bridge step");
             ActionDriver.backstep(bot, direction, move);
+            slot.action(t);
             return slot.outcome();
         }
         ActionDriver.backstep(bot, direction, false);
+        slot.action(t);
         bot.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(floor).relative(direction, 0.5).add(0, 0.05, 0));
         var cell = line.get(completed + 1);
         int before = stock(bot);

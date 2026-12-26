@@ -103,6 +103,7 @@ public final class MineIron {
                 && ItemStack.matches(tool, bot.getMainHandItem())
                 && MiningTool.equipped(bot, ore, drops.ledger.reserved()));
         if (drops.dig(driver, bot, pos, tool, ore)) {
+            slot.action(t);
             if (!slot.progress(t, done + 1)) return slot.outcome();
             sessions.guard().release(t);
             tool = null;
@@ -115,6 +116,7 @@ public final class MineIron {
                         + " · No safe footing at the ore. I'm keeping inventory space for the drops."));
             }
         } else if (slot.isCurrent(t)) {
+            if (driver.inProgress()) slot.action(t);
             if (!target.valid(t, pos) || !remainingValid(target, done + 1, limit))
                 return finish(slot, t, State.BLOCKED, "The original ore changed");
             if (!MiningTool.choose(bot, ore, drops.ledger.reserved()).gaps().isEmpty())

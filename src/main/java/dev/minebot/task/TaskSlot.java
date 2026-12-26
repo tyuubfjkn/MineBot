@@ -1,6 +1,8 @@
 package dev.minebot.task;
 
 import dev.minebot.bot.BotId;
+import dev.minebot.metrics.RunStats;
+import dev.minebot.metrics.RunStats.Result;
 import dev.minebot.survival.LawPolicy;
 import dev.minebot.survival.Needs.Kind;
 import dev.minebot.task.Outcome.State;
@@ -22,6 +24,8 @@ public final class TaskSlot {
     private final BotId bot;
     private final Runnable release;
     private final Consumer<Ticket> relinquish;
+    private final RunStats stats;
+    private RunStats.Order pendingOrder, runningOrder;
     private final long session = SESSIONS.incrementAndGet();
     private long revision;
     private Ticket pending;
@@ -42,6 +46,11 @@ public final class TaskSlot {
     }
 
     public TaskSlot(BotId bot, Runnable release, Consumer<Ticket> relinquish) {
+        this(bot, release, relinquish, new RunStats());
+    }
+
+    public TaskSlot(BotId bot, Runnable release, Consumer<Ticket> relinquish, RunStats stats) {
+        this.stats = Objects.requireNonNull(stats);
         this.relinquish = Objects.requireNonNull(relinquish);
         this.bot = Objects.requireNonNull(bot);
         this.release = Objects.requireNonNull(release);
@@ -59,6 +68,7 @@ public final class TaskSlot {
         discardPending();
         var ticket = new Ticket(bot, session, ++revision, requestId);
         pending = ticket;
+        pendingOrder = stats.order();
         if (executing != null && !(outcome.state() == State.RUNNING && plan.size() == 1
                 && "follow".equals(plan.getFirst().action()))) retirePlan(State.CANCELLED, "interrupted");
         return ticket;
@@ -94,6 +104,12 @@ public final class TaskSlot {
     }
 
     private void discardPending() {
+        discardPending(Result.CANCELLED);
+    }
+
+    private void discardPending(Result result) {
+        if (pendingOrder != null) pendingOrder.finish(result);
+        pendingOrder = null;
         clearRequest();
         var old = pendingTarget;
         pendingTarget = null;
@@ -105,11 +121,24 @@ public final class TaskSlot {
     }
 
     public void reject(Ticket ticket, String reason) {
+        reject(ticket, reason, Result.FAILED);
+    }
+
+    public void reject(Ticket ticket, String reason, Result result) {
         requireThread();
         if (pending != null && pending.equals(ticket)) {
-            discardPending();
+            discardPending(result);
             requestFailure = reason;
         }
+    }
+
+    public void modelReturned(Ticket ticket) {
+        requireThread();
+        if (pending != null && pending.equals(ticket)) pendingOrder.modelReturned();
+    }
+
+    public void action(Ticket ticket) {
+        if (isCurrent(ticket)) runningOrder.action();
     }
 
     public String requestFailure() { requireThread(); return requestFailure; }
@@ -120,7 +149,7 @@ public final class TaskSlot {
         if (pending == null || !pending.equals(ticket) || steps == null || steps.isEmpty() || steps.size() > 3)
             return false;
         if (!steps.stream().allMatch(LawPolicy::order)) {
-            discardPending();
+            discardPending(Result.FAILED);
             return false;
         }
         var accepted = List.copyOf(steps);
@@ -129,6 +158,8 @@ public final class TaskSlot {
             // Releasing inputs can invoke game callbacks, including a reentrant stop.
             if (!ticket.equals(pending)) return false;
         }
+        runningOrder = pendingOrder;
+        pendingOrder = null;
         clearRequest();
         executing = ticket;
         executingTarget = pendingTarget;
@@ -246,13 +277,21 @@ public final class TaskSlot {
         else cancel(State.CANCELLED, "stopped, " + reason, false);
     }
 
+    /** Preserve interruption semantics while recording the expired order as a failure. */
+    public void timeout(Ticket ticket, String reason) {
+        requireThread();
+        if (executing == null || !executing.equals(ticket)) return;
+        runningOrder.finish(Result.TIMEOUT);
+        interrupt(reason);
+    }
+
     public void close() { cancel(State.CANCELLED, "session ended", true); }
 
     /** Revoke every ticket across a level change, retaining only an explicit owner's hold. */
     public TaskSlot transition(String reason) {
         requireThread();
         if (closed) throw new IllegalStateException("Session ended");
-        var next = new TaskSlot(bot, release, relinquish);
+        var next = new TaskSlot(bot, release, relinquish, stats);
         next.explicitHold = explicitHold;
         next.outcome = explicitHold ? outcome : new Outcome(State.CANCELLED, "stopped, " + reason, 0);
         close();
@@ -275,6 +314,14 @@ public final class TaskSlot {
     }
 
     private void retirePlan(State state, String reason) {
+        if (runningOrder != null) {
+            runningOrder.finish(switch (state) {
+                case DONE -> Result.SUCCESS;
+                case FAILED, BLOCKED -> Result.FAILED;
+                default -> Result.CANCELLED;
+            });
+            runningOrder = null;
+        }
         pause = null;
         if (executing != null) relinquish.accept(executing);
         executing = null;

@@ -4,6 +4,7 @@ import dev.minebot.bot.BotRegistry.Binding;
 import dev.minebot.carpet.ActionDriver;
 import dev.minebot.carpet.CarpetBody;
 import dev.minebot.display.OverheadStatus;
+import dev.minebot.metrics.RunStats;
 import dev.minebot.model.ModelClient;
 import dev.minebot.model.PendingRequests;
 import dev.minebot.skill.Bridge;
@@ -103,7 +104,7 @@ public final class SessionManager {
         Session(Binding binding, ServerPlayer owner) {
             this.binding = binding;
             this.owner = owner;
-            task = new TaskSlot(binding.id(), this::release, reservations::release);
+            task = new TaskSlot(binding.id(), this::release, reservations::release, stats());
         }
 
         void release() {
@@ -119,7 +120,9 @@ public final class SessionManager {
     private final Map<BotId, Session> sessions = new HashMap<>();
     private final Map<BotId, CompletableFuture<Void>> pending = new HashMap<>();
     private final Runner runner = new Runner(this, id -> sessions.get(id).work);
-    private final PendingRequests requests = new PendingRequests(this);
+    private final PendingRequests requests;
+    private long tickStart;
+    private boolean ticking;
     private final Reservations reservations = new Reservations(ticket -> {
         var slot = task(ticket.bot()).orElse(null);
         return slot != null && slot.isCurrent(ticket) ? body(ticket.bot()).orElseThrow().level().dimension() : null;
@@ -134,6 +137,7 @@ public final class SessionManager {
     private SessionManager(MinecraftServer server, Prepared data, Executor io) {
         this.server = server;
         this.data = data;
+        this.requests = new PendingRequests(this);
         this.workZone = new WorkZone(this, data.policy);
         this.skins = new SkinService(data.profiles, data.catalog,
                 id -> body(id).isPresent() ? sessions.get(id) : null, server,
@@ -148,6 +152,7 @@ public final class SessionManager {
 
     public BotRegistry registry() { requireThread(); return data.registry; }
     public ModelClient model() { requireThread(); return data.model; }
+    public RunStats stats() { return model().stats(); }
     public SkinService skins() { requireThread(); return skins; }
     public PendingRequests requests() { requireThread(); return requests; }
     public Runner runner() { requireThread(); return runner; }
@@ -363,8 +368,19 @@ public final class SessionManager {
                 overhead.tick(session.binding.id(), session.player, session.task);
     }
 
+    public void endTick() {
+        updateDisplays();
+        // Activation can occur part-way through a tick.
+        if (ticking) stats().record(System.nanoTime() - tickStart);
+        ticking = false;
+    }
+
     public void tick() {
         requireThread();
+        tickStart = System.nanoTime();
+        ticking = true;
+        var stats = stats();
+        int searches = 0;
         reservations.beginTick();
         // Stable precedence for two bodies entering the same unoccupied passage this tick.
         var ordered = sessions.values().stream().sorted(Comparator.comparing(s -> s.binding.id().value())).toList();
@@ -376,11 +392,17 @@ public final class SessionManager {
                 leave(id);
             else if (session.state == State.ONLINE) {
                 guard.tick(id);
-                if (session.state == State.ONLINE) runner.tick(id);
+                if (session.state == State.ONLINE) {
+                    long start = System.nanoTime();
+                    runner.tick(id);
+                    stats.runner(System.nanoTime() - start);
+                    if (session.work.searching()) searches++;
+                }
                 if (session.state == State.ONLINE) checkNeeds(session);
             }
         }
         requests.tick();
+        stats.backlog(searches);
     }
 
     public void stop() {

@@ -22,8 +22,8 @@ class DispatcherTest {
             {"plans":{"b2":[{"action":"follow","target":"owner","count":0}],
                       "b1":[{"action":"mine_iron","target":"pointed","count":1}]}}""";
     private final TeamHarness team = new TeamHarness();
-    private final TaskSlot miner = new TaskSlot(MINER, () -> {});
-    private final TaskSlot nova = new TaskSlot(NOVA, () -> {});
+    private final TaskSlot miner = new TaskSlot(MINER, () -> {}, t -> {}, team.stats);
+    private final TaskSlot nova = new TaskSlot(NOVA, () -> {}, t -> {}, team.stats);
     private final UUID request = UUID.randomUUID();
 
     DispatcherTest() {
@@ -69,6 +69,7 @@ class DispatcherTest {
         team.attempts.getFirst().unavailable();
         team.requests.tick();
         assertEquals(2, team.attempts.size());
+        assertEquals(1, team.stats.snapshot().requests().pending());
         var retry = team.attempts.getLast();
         assertEquals(request, retry.id());
         assertSame(ORDER, retry.input());
@@ -77,6 +78,13 @@ class DispatcherTest {
         team.requests.finish(request, PLAN);
         assertEquals(List.of(ticket), team.installs);
         assertTrue(miner.held());
+        var s = team.stats.snapshot();
+        assertEquals(1, s.requests().attempts());
+        assertEquals(1, s.requests().successes());
+        assertEquals(2, s.orders().attempts());
+        assertEquals(1, s.orders().cancellations());
+        assertEquals(1, s.orders().pending());
+        assertEquals(1, s.modelNanos().total());
     }
 
     @Test void onlyLastRetirementCancelsTransport() {

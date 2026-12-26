@@ -1,6 +1,7 @@
 package dev.minebot.model;
 
 import dev.minebot.bot.BotId;
+import dev.minebot.metrics.RunStats;
 import dev.minebot.task.Step;
 import dev.minebot.task.TaskSlot;
 import dev.minebot.task.Ticket;
@@ -16,7 +17,8 @@ public final class TeamHarness implements PendingRequests.Access {
     public record Attempt(UUID id, IntentInput input, CompletableFuture<String> reply) {
         public void unavailable() { reply.completeExceptionally(new ModelClient.Failure(ModelClient.Kind.TEMPORARY)); }
     }
-    public final PendingRequests requests = new PendingRequests(this, () -> 0);
+    public final RunStats stats = new RunStats();
+    public final PendingRequests requests = new PendingRequests(this, () -> 0, stats);
     public final List<Attempt> attempts = new ArrayList<>();
     public final List<Ticket> installs = new ArrayList<>();
     public final Map<BotId, TaskSlot> slots = new HashMap<>();
@@ -39,9 +41,10 @@ public final class TeamHarness implements PendingRequests.Access {
         return reply;
     }
 
-    @Override public void install(Ticket ticket, List<Step> plan) {
+    @Override public boolean install(Ticket ticket, List<Step> plan) {
         installs.add(ticket);
         if (!task(ticket.bot()).accept(ticket, plan)) throw new AssertionError("Stale installation");
         afterInstall.run();
+        return true;
     }
 }

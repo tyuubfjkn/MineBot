@@ -103,9 +103,13 @@ final class SessionFixture implements GameTestListener {
             else manager.stop();
         });
         await("Session configuration", loading);
-        test.startSequence().thenWaitUntil(() -> test.assertTrue(waiting == null
-                        && loading.state() == Future.State.SUCCESS, "Loading"))
+        test.startSequence().thenWaitUntil(() -> test.assertTrue(waiting == null && loading.isDone(), "Loading"))
                 .thenExecute(() -> {
+                    if (loading.isCompletedExceptionally()) {
+                        info.fail(Component.literal(loading.isCancelled() ? "Session configuration cancelled"
+                                : "Session configuration failed: " + loading.exceptionNow()));
+                        return;
+                    }
                     var data = loading.resultNow();
                     manager = activate ? MineBot.activate(server, data) : data.bind(server, task ->
                             await("Session admission", CompletableFuture.runAsync(task, Thread::startVirtualThread)));

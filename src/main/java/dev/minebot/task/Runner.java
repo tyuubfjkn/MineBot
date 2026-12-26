@@ -37,6 +37,8 @@ public final class Runner {
 
         public void forgetDrops() { drops = null; }
 
+        public boolean searching() { return movement.searching(); }
+
         public void release(TaskSlot slot) {
             movement.clear();
             if (slot.pause().isPresent() || slot.outcome().state() == State.AWAIT_CONFIRM) return;

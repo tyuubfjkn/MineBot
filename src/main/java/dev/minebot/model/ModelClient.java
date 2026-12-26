@@ -3,6 +3,7 @@ package dev.minebot.model;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import dev.minebot.bot.ProfileStore;
+import dev.minebot.metrics.RunStats;
 import java.io.IOException;
 import java.io.StringReader;
 import java.net.http.*;
@@ -13,7 +14,6 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import javax.net.ssl.SSLException;
@@ -52,6 +52,7 @@ public final class ModelClient implements AutoCloseable {
     private final HttpClient http;
     private final Budget budget;
     private final LongSupplier millis;
+    private final RunStats stats = new RunStats();
     private final Set<Attempt> active = new HashSet<>();
     private volatile String status;
     private volatile boolean closed;
@@ -99,6 +100,7 @@ public final class ModelClient implements AutoCloseable {
     }
 
     public int noResponseTimeoutMs() { return policy.responseMs(); }
+    public RunStats stats() { return stats; }
 
     /** One attempt only. Only the server knows whether a retry still has a live ticket. */
     public synchronized CompletionStage<String> submit(UUID owner, UUID requestId, IntentInput input) {
@@ -108,12 +110,14 @@ public final class ModelClient implements AutoCloseable {
             return CompletableFuture.failedFuture(new Failure(Kind.DENIED));
         var attempt = new Attempt(owner, requestId, input);
         if (active.size() < policy.concurrent()) {
+            stats.enqueue();
             start(attempt);
             return attempt.result;
         }
         // One immediate replacement may inherit a cancelling worker's slot, never an ordinary backlog.
         for (var running : active) {
             if (running.result.cancelled() && (running.next == null || running.next.result.cancelled())) {
+                stats.enqueue();
                 running.next = attempt;
                 return attempt.result;
             }
@@ -127,12 +131,28 @@ public final class ModelClient implements AutoCloseable {
     }
 
     private static final class Result extends CompletableFuture<String> {
-        private enum State { RESERVED, DISPATCHED, CANCELLED }
-        private final AtomicReference<State> state = new AtomicReference<>(State.RESERVED);
-        boolean claim() { return state.compareAndSet(State.RESERVED, State.DISPATCHED); }
-        boolean cancelled() { return state.get() == State.CANCELLED; }
+        private enum State { RESERVED, DISPATCHED, CANCELLED, FINISHED }
+        private final RunStats stats;
+        private volatile State state = State.RESERVED;
+        Result(RunStats stats) { this.stats = stats; }
+        boolean claim() {
+            synchronized (stats) {
+                if (state != State.RESERVED) return false;
+                state = State.DISPATCHED;
+                stats.dequeue(true);
+                return true;
+            }
+        }
+        boolean cancelled() { return state == State.CANCELLED; }
+        void settle(RunStats.Result result) {
+            synchronized (stats) {
+                if (state == State.RESERVED) stats.dequeue(false);
+                if (state == State.DISPATCHED) stats.transportEnded(result);
+                if (!cancelled()) state = result == RunStats.Result.CANCELLED ? State.CANCELLED : State.FINISHED;
+            }
+        }
         @Override public boolean cancel(boolean interrupt) {
-            state.set(State.CANCELLED);
+            settle(RunStats.Result.CANCELLED);
             return super.cancel(interrupt);
         }
     }
@@ -140,7 +160,7 @@ public final class ModelClient implements AutoCloseable {
     private final class Attempt implements Runnable {
         final UUID owner, requestId;
         final IntentInput input;
-        final Result result = new Result();
+        final Result result = new Result(stats);
         final AtomicInteger statusCode = new AtomicInteger();
         final LimitedBody body = new LimitedBody();
         Attempt next; // Guarded by ModelClient.this.
@@ -218,6 +238,8 @@ public final class ModelClient implements AutoCloseable {
 
     private synchronized void finish(Attempt attempt, Failure failure) {
         active.remove(attempt);
+        attempt.result.settle(closed ? RunStats.Result.CANCELLED : failure == null ? RunStats.Result.SUCCESS
+                : failure.kind() == Kind.TIMEOUT ? RunStats.Result.TIMEOUT : RunStats.Result.FAILED);
         if (closed) return;
         if (attempt.next != null && !attempt.next.result.cancelled()) start(attempt.next);
         if (attempt.result.cancelled()) return;

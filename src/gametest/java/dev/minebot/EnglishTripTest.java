@@ -87,6 +87,25 @@ public final class EnglishTripTest {
             trip(seq, true);
             interrupted(seq, true);
             interrupted(seq, false);
+            seq.thenExecute(() -> {
+                var s = manager.stats().snapshot();
+                test.assertValueEqual(s.commands(), 13L, "All commands including queries and rejected syntax");
+                for (var counts : List.of(s.orders(), s.requests())) {
+                    test.assertValueEqual(counts.attempts(), 4L, "One attempt per trip");
+                    test.assertValueEqual(counts.successes(), 2L, "Two completed trips");
+                    test.assertValueEqual(counts.cancellations(), 1L, "Stopped before reply");
+                    test.assertValueEqual(counts.failures(), 1L, "Original vein lost");
+                }
+                test.assertValueEqual(s.transports().attempts(), 0L, "In-process model used HTTP");
+                test.assertValueEqual(s.modelNanos().total(), 3L, "Missing replies");
+                test.assertValueEqual(s.firstActionNanos().total(), 2L, "Expected two first inputs");
+                test.assertValueEqual(s.endNanos().total(), 4L, "Missing terminal samples");
+                test.assertTrue(s.tickNanos().total() >= 400 && s.tickNanos().percentile(.95) > 0,
+                        "No real server tick timings");
+                test.assertTrue(s.runnerNanos().total() >= 400 && s.runnerNanos().percentile(.95) > 0,
+                        "Missing actor samples");
+                test.assertTrue(s.pathBacklog().total() >= 400, "Missing search backlog samples");
+            });
             seq.thenSucceed();
         });
     }
@@ -131,8 +150,9 @@ public final class EnglishTripTest {
                     var mob = test.spawnWithNoFreeWill(EntityTypes.ZOMBIE, test.relativePos(ore.east(6).south(step)));
                     owner.fixture.defer(mob::discard);
                     owner.player.snapTo(Vec3.atBottomCenterOf(ore.north(3 + step).west(2)), 0, 0);
+                    int before = owner.messages;
                     send("MB-Trip {status}");
-                    test.assertTrue(owner.message.contains("pending"), owner.message);
+                    test.assertTrue(owner.messages > before && owner.message.contains("pending"), owner.message);
                 });
             }
         }
@@ -173,8 +193,9 @@ public final class EnglishTripTest {
         }).thenExecuteAfter(30, () -> {
             test.assertTrue(slot.active().isEmpty() && slot.pending().isEmpty(), slot.status());
             if (!stop) {
+                int before = owner.messages;
                 send("MB-Trip {Why did you stop?}");
-                test.assertTrue(owner.message.contains("original target"), owner.message);
+                test.assertTrue(owner.messages > before && owner.message.contains("original target"), owner.message);
             }
             for (var p : vein(ore))
                 test.assertValueEqual(bot.level().getBlockState(p).is(Blocks.IRON_ORE), stop || !p.equals(ore), "Ore");

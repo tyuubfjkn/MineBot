@@ -68,7 +68,7 @@ public final class AiCommand {
             var manager = MineBot.sessions(server).orElseThrow(() -> new IllegalArgumentException(
                     "Companions are unavailable. Check the server registration."));
             UUID owner = source.getUUID();
-            String result = route(manager.registry(), owner, tail,
+            String result = manager.stats().command(() -> route(manager.registry(), owner, tail,
                     (id, action) -> session(manager, owner, id, action),
                     (ids, step) -> {
                         if (ids.size() > 1) {
@@ -79,7 +79,7 @@ public final class AiCommand {
                                 : manager.runner().issue(owner, ids.getFirst(), step);
                     },
                     (targets, input) -> natural(manager, owner, targets, input),
-                    (id, words) -> skin(manager.skins(), id, words));
+                    (id, words) -> skin(manager.skins(), id, words)));
             source.sendSystemMessage(Component.literal(result));
             return 1;
         } catch (IllegalArgumentException rejected) {

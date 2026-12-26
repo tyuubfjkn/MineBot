@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import dev.minebot.bot.BotId;
 import dev.minebot.command.Envelope;
+import dev.minebot.metrics.RunStats;
 import dev.minebot.model.ModelClient.Kind;
 import dev.minebot.task.Step;
 import dev.minebot.task.TaskSlot;
@@ -26,8 +27,9 @@ class PendingRequestsTest implements PendingRequests.Access {
     private final List<Attempt> sent = new ArrayList<>();
     private final List<Ticket> installed = new ArrayList<>();
     private final List<String> notices = new ArrayList<>();
-    private final PendingRequests requests = new PendingRequests(this, this::millis);
-    private TaskSlot slot = new TaskSlot(ID, () -> {});
+    private final RunStats stats = new RunStats();
+    private final PendingRequests requests = new PendingRequests(this, this::millis, stats);
+    private TaskSlot slot = new TaskSlot(ID, () -> {}, t -> {}, stats);
     private UUID authority = OWNER;
     private boolean original = true;
     private long now;
@@ -48,10 +50,11 @@ class PendingRequestsTest implements PendingRequests.Access {
         sent.add(new Attempt(request, now + 60_000, reply));
         return reply;
     }
-    @Override public void install(Ticket ticket, List<Step> plan) {
+    @Override public boolean install(Ticket ticket, List<Step> plan) {
         assertEquals(List.of(new Step("follow", "owner", 0)), plan);
         installed.add(ticket);
         assertTrue(slot.accept(ticket, plan));
+        return true;
     }
 
     private Ticket order() {
@@ -124,6 +127,32 @@ class PendingRequestsTest implements PendingRequests.Access {
         assertTrue(notices.getFirst().contains("{follow}"));
         assertTrue(requests.status(slot).contains("timed out"));
         assertTrue(notices.getFirst().contains("timed out"));
+        var s = stats.snapshot();
+        for (var counts : List.of(s.orders(), s.requests())) {
+            assertEquals(2, counts.attempts());
+            assertEquals(1, counts.failures());
+            assertEquals(1, counts.timeouts());
+        }
+        assertEquals(1, s.requests().successes());
+        assertEquals(1, s.orders().pending());
+        assertEquals(1, s.modelNanos().total());
+    }
+
+    @Test void decodedRepliesCanStillFailOrAskForClarification() {
+        for (String reply : List.of("invalid", FOLLOW.replace("follow", "clarify").replace("owner", "self"))) {
+            order();
+            sent.getLast().reply.complete(reply);
+            requests.tick();
+        }
+        var s = stats.snapshot();
+        for (var counts : List.of(s.orders(), s.requests())) {
+            assertEquals(2, counts.attempts());
+            assertEquals(2, counts.failures());
+            assertEquals(1, counts.clarifications());
+        }
+        assertEquals(2, s.modelNanos().total());
+        assertEquals(0, s.firstActionNanos().total());
+        assertEquals(2, s.endNanos().total());
     }
 
     @Test void ownerSeesFailureReasonWithoutProviderDetails() {

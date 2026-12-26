@@ -162,6 +162,7 @@ public final class AppearanceTest {
 
     private static void checkEntry(GameTestHelper test, Entry entry) {
         checkSkin(test, entry.profile());
+        test.assertTrue(entry.listed(), "Companion missing from player list");
         test.assertTrue(entry.showHat(), "Hat layer disabled in player info");
     }
 

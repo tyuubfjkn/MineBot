@@ -41,6 +41,8 @@ public final class FollowTask {
         this.millis = () -> System.nanoTime() / 1_000_000;
     }
 
+    public boolean searching() { return search != null; }
+
     public void clear() {
         if (ticket != null) sessions.reservations().leavePassage(ticket);
         ticket = null;
@@ -184,6 +186,7 @@ public final class FollowTask {
         float forward = !align && straight(bot) ? 1 : (float) Math.clamp((distance - 1.7 * coast / distance) * 3, 0, 1);
         if (jump) forward = 0.65F;
         ActionDriver.walk(bot, delta, forward, jump);
+        if (forward > 0 || jump) slot.action(t);
         return slot.outcome();
     }
 
