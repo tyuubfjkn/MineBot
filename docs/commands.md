@@ -4,11 +4,13 @@
 
 **每次输入 `/ai [BotName] {message}`**。把 `[BotName]` 换成当前名字，不输入方括号。保留英文花括号，里面填写英文口令或一句话。即使只有一个伙伴也要点名。
 
-从[示例配置](testing/first-join.md)开始时，第一条可以输入 `/ai MB-Scout {rename MineBot}`。当前已接入上线、改名、查询、[跟随和撤离](testing/navigation.md)、[急停](testing/stopping.md)、[补给续作](testing/supplies.md)、[采铁](testing/mining.md)、[交货](testing/delivery.md)和[短桥](testing/bridge.md)。下表也列出开发中的玩法，[项目主页](../README.md)记录实际进度。
+从[示例配置](testing/first-join.md)开始时，第一条可以输入 `/ai MB-Scout {rename MineBot}`。第一次可以先试[跟随和撤离](testing/navigation.md)、[急停](testing/stopping.md)及[补给续作](testing/supplies.md)。[采铁](testing/mining.md)和[短桥](testing/bridge.md)还需要服主先[划定施工区](testing/work-zone.md)。[三场试玩记录](testing/acceptance.md)列出了测试过的情况和限制。
 
-普通聊天不会送给模型。名字不存在、没有权限、缺少花括号或内容为空时，服务器只提示用法。固定口令也不调用模型。只有通过检查的自然语言请求才需要推理。
+普通聊天和固定口令都不会送给模型。名字不存在、没有权限、缺少花括号或内容为空时，服务器拒绝这条请求。只有通过检查的自然语言请求才需要推理。
 
 收到 `Request pending.` 后，输入 `/ai MineBot {status}` 查看已经等了几秒。输入 `/ai MineBot {stop}` 立即撤销，晚到的回复就不能开工。等候期间可以随时问 `/ai MineBot {Why did you stop?}`，它只读取本地记录。详见[等待、改口和错误提示](testing/pending.md)。
+
+昵称可以自己改，改名指令受理后就能用新昵称点名。`Saving profile.` 表示正在写入世界存档。若随后提示 `Profiles are disabled`，请联系服主排查存储问题。重启后以最后保存成功的名字为准。
 
 ## 单个伙伴
 
@@ -16,9 +18,9 @@
 | --- | --- |
 | `/ai MineBot {join}` | 让已绑定的伙伴上线 |
 | `/ai MineBot {leave}` | 结束任务并下线 |
-| `/ai Scout {rename MineBot}` | 如果当前名是 Scout，用它改名为 MineBot，此后用新名字发令 |
+| `/ai MB-Scout {rename MineBot}` | 把示例角色改名为 MineBot。若已有昵称，用当前昵称替换 MB-Scout |
 | `/ai MineBot {resetname}` | 恢复角色原来的游戏名 |
-| `/ai MineBot {status}` | 查询当前任务和等待原因。服主可看[模型连接状态](api-key.md)，不会触发付费测试 |
+| `/ai MineBot {status}` | 查询当前任务和等待原因。列入 `administrators` 的主人查看自己伙伴时还能看到[模型连接状态](api-key.md)，不会触发付费测试 |
 | `/ai MineBot {follow}` | 持续跟随你 |
 | `/ai MineBot {wait}` | 留在原地等新指令 |
 | `/ai MineBot {resume}` | [补齐所需物资](survival-status.md)后，复核并继续因缺料暂停的步骤。搭桥要重新确认，急停后不可恢复 |
@@ -67,7 +69,11 @@
 
 ## 英文自然语言
 
-服主先[配置模型和用量](api-key.md)。想验证连接，先试 `/ai MineBot {Please follow me.}`。第一次用一句话采铁，请参照[站位和拾取说明](testing/english.md)。多人分工时，把两个名字都写在花括号前，再在里面用英文分别说清要做的事。先把准星对准被允许开采的铁矿。
+服主先[配置模型和用量](api-key.md)。重启后用当前昵称让伙伴上线，例如 `/ai MineBot {join}`。等 `/ai MineBot {status}` 显示 `online` 后，再用 `/ai MineBot {Please follow me.}` 验证连接。正常会发一次模型请求。遇到符合条件的临时故障且任务仍有效时，服务器最多自动补试一次，每次发送都会消耗一次额度。想直接跟随就用 `/ai MineBot {follow}`，这条固定口令不调用模型。
+
+**英文说法有范围。** 服务器会独立核对每名伙伴的动作、顺序和数量。即使模型理解了某种新说法，服务器无法核实时也不会执行。先用下面的例句或[可识别说法](testing/intent.md)，每人最多三步。遇到拒绝时可以拆成表中的固定口令。不要在指令正文里写密钥或隐私信息。
+
+第一次用一句话采铁，请参照[站位和拾取说明](testing/english.md)。多人分工时，把两个名字都写在花括号前，再在里面用英文分别说清要做的事。先把准星对准被允许开采的铁矿。
 
 ```text
 /ai MineBot {Mine three blocks from this iron vein, then come back and give me the drops.}

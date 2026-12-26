@@ -6,7 +6,7 @@
 
 [英文指令速查](commands.md) · [详细设计](minebot-v0.3.md) · [GitHub 源码调研](2026-12-25-minebot-github-research.md)
 
-这是一份玩法讲解，包含仍在开发的场景。请先查看[当前可用范围](../README.md)和[第一次上线教程](testing/first-join.md)。
+先看[当前可用范围](../README.md)和[第一次上线教程](testing/first-join.md)。第一次试用可以全程关掉模型，服务端准备好角色和安全营地就能试走。采矿和搭桥还需要服主[划定施工区](testing/work-zone.md)。
 
 ## 1. 进服后是什么体验
 
@@ -14,12 +14,15 @@
 
 你输入 `/ai MineBot {follow}`，它跟在身后。你走过一个拐角，它会尝试从拐角绕过来。你停下来，它给你留出走动的空间。走不过去时，它会说卡在哪里，不会为追上你把房子拆掉。你和朋友正常聊天，它不接任务。
 
-到了矿洞，先给它一把适合挖铁的镐，指着铁矿输入下面这句。
+到了矿洞，先给它一把适合挖铁的镐，指着铁矿输入 `/ai MineBot {mine iron 3}`。等它报告挖到的数量，再输入 `/ai MineBot {return}`，等它走近后输入 `/ai MineBot {deliver}`。记得自己走到掉落物上拾取。
 
-> 你　/ai MineBot {Mine three blocks from the iron vein I'm pointing at, then come back and give me the drops.}<br>
-> MineBot　正在理解指令，先继续跟着你。<br>
-> MineBot　挖了 3 块铁矿，捡到 3 个粗铁，正在回来。<br>
-> MineBot　已在你面前放下 3 个粗铁。
+当服主[配置好模型并授权你使用](api-key.md)后，可以试试[一句话采矿、返回和交货](testing/english.md)。这条组合指令要求发令时能看到至少三块相邻的铁矿，彼此以方块的面连接，且都在[允许施工的区域](testing/work-zone.md)内。刚用固定口令采完，就换一处矿脉，走到够得着的地方，对准中间一块。
+
+```text
+/ai MineBot {Mine three blocks from this iron vein, then come back and give me the drops.}
+```
+
+收到 `Request pending` 表明伙伴在等待解析。它开始挖矿后，你可以用 `/ai MineBot {status}` 私下查看进展。收到交货提示后，再看自己的背包里有没有增加粗铁。
 
 这里假设道路畅通、物品能辨认、附近没有其他人抢捡。实际数量按背包和掉落物核算。挖了三块矿、捡到几个物品、你最后捡到几个是三件事。结果不确定时不能多丢一次。
 
@@ -28,7 +31,7 @@
 | 位置 | 装什么 | 用上面那句话来理解 |
 | --- | --- | --- |
 | 你的电脑和朋友的电脑 | 目标是沿用现有 Minecraft 客户端 | 显示世界和角色，把你输入的指令交给服务器。客户端就是你打开来玩的游戏 |
-| Minecraft 服务端 | Fabric API、Carpet、我们要写的 MineBot 模组 | 服务器知道谁发令、准星指向哪块矿、哪里能走，也负责让角色转身、挥镐、捡物品 |
+| Minecraft 服务端 | Fabric Loader、Fabric API、Carpet 和 MineBot | 服务器知道谁发令、准星指向哪块矿、哪里能走，也负责让角色转身、挥镐、捡物品 |
 | 模型服务 | 一个模型 API，由 MineBot 调用 | API 可以理解成程序请模型回答问题的入口。它把你说的话整理成有限的几步，随后由服务器执行 |
 
 这种布置的好处是角色在大家共同游玩的世界中，由同一台服务器核对动作。你的个人电脑不用额外开一个机器人程序。首版仍规定主人离线后伙伴退出，防止无人看管时继续挖放。额外的客户端模组可以等到想要快捷键、屏幕面板或选区预览时再考虑。
@@ -37,11 +40,11 @@
 
 1. **先记下你指的是什么。** 收到消息时立刻记住原矿格和发令玩家的固定身份编号。等模型回复时，你已经扭头看别处也没关系。名字可以改，身份不跟着改。
 2. **检查能否直接执行。** `/ai MineBot {follow}`、`/ai MineBot {wait}`、`/ai MineBot {stop}`、`/ai MineBot {status}` 等完整口令由服务器直接处理。`Don't mine` 不能因为含有 `mine` 就开始工作。复杂说法才请求模型。
-3. **给模型一张很短的任务单。** 模型只需知道你说了什么、指的是铁矿、伙伴会哪些动作。预期答复是「采指定铁矿，最多三块 → 回到发令者身边 → 交付本次收益」。只接受支持的动作和数量。模型不能给自己管理员权限，也不能凭空造出物品。
+3. **只发送理解这句话所需的内容。** 模型会收到动作说明、临时角色编号和这条英文请求。服务器自己保管目标方块和权限。预期答复是「采指定的三块铁矿 → 回到发令者身边 → 交付本次收益」。只接受获准的动作和数量。你输入的正文会交给模型，别在里面写密码、密钥或其他私人信息。
 4. **每一步由服务器检查。** 服务器判断能不能到达、是否有合适的工具、矿格是否仍然存在、有无其他人挡在面前。它走到能挖的位置，瞄准、挖、收集、核对结果，再做下一步。真正改变方块前要再查一次。
 5. **完成或求助。** 缺镐时伙伴会私聊向你要镐。给它镐后用 `/ai MineBot {resume}` 继续剩余步骤。若目标被挖走或任务已取消，则需重新发令。成功后原地待命。
 
-最重要的区别是 `this iron vein` 固定在发令时选中的地方，而 `come back to me` 一直指向你这个人。服务器到回程时再读你的位置。只要你仍在同一维度且有路可走，就可以找你现在的位置。
+`this iron vein` 固定在发令时选中的地方，`come back to me` 一直指向你这个人。服务器在回程时再读你的位置。只能在已加载的安全区域内找路。走得太远、跨维度或遇到无法通过的地形，伙伴可能会停下并报告。
 
 ## 4. 模型想了 8 秒，这期间世界已经变了怎么办
 
@@ -58,6 +61,8 @@
 | 你输入 `/ai MineBot {stop}` | 清空动作，作废正在等待的请求。8 秒后模型即使给出正确步骤也不能开工 | 0 |
 
 **为什么不需要发几百条消息给模型？** 你说的是要完成什么事，换一条路通常不会改变这件事。服务器每次只查影响下一步的少量信息。路上多了堵墙就换路，离得很远的墙变了就忽略。移动中的玩家只保留最新位置。受击、急停和目标被挖走等重要信息会记录下来，不能被下一次普通移动覆盖。
+
+[独立测试服对照](testing/acceptance.md)里，同一句英文采铁指令分别在安静环境和附近生成 40 只僵尸的环境跑了一遍。两次都只访问模拟模型一次，请求正文完全相同，各占 740 字节。这只是这句话和测试配置的大小，换成别的话或模型会变。两次主人都捡到 3 份粗铁。
 
 **为什么不让它一直动？** 假如它本来就在跟随，等待回复时可以继续跟。假如它原本正在拆东西，新行动请求到来先停手，避免你已经改主意，它还在拆。原本待命的角色得等模型弄明白再开始。你可以随时用 `/ai MineBot {status}` 查看进度。
 
@@ -76,13 +81,13 @@
 | [Mindcraft 的任务中断](https://github.com/mindcraft-bots/mindcraft/blob/develop/src/agent/modes.js#L596-L625) | 判断某种行为能否打断眼下的动作 | 只借鉴打断顺序。玩家喊停永远优先，默认不打开自动打怪和自主采集 |
 | [Fabric GameTest](https://github.com/FabricMC/fabric-api/blob/0.169.4%2B26.4/fabric-gametest-api-v1/src/main/java/net/fabricmc/fabric/api/gametest/v1/GameTest.java#L27-L42) | 把游戏场景写成能重复运行的测试 | 把「路径中途堵住」「矿被挖走」做成可重复测试，再用两名真实玩家验证显示、误伤与操作手感 |
 
-**能直接用的部分有限。** [Carpet 26.4.1](https://github.com/gnembon/fabric-carpet/releases/tag/v26.4.1) 和 [Fabric API 0.169.4+26.4](https://github.com/FabricMC/fabric-api/releases/tag/0.169.4%2B26.4) 都有面向本服版本的发布。两者配合当前模组仍要试。[Carpet 创建假人的代码](https://github.com/gnembon/fabric-carpet/blob/v26.4.1/src/main/java/carpet/patches/EntityPlayerMPFake.java#L103-L114)会设置位置和生命值，不能假定普通重登完全等同真人。[Mineflayer 已测版本](https://github.com/PrismarineJS/mineflayer/blob/master/lib/version.js)与[26.4 适配记录](https://github.com/PrismarineJS/mineflayer/pull/4263)尚不足以证明它能稳定接入本服。上面列出的寻路、动作和模型项目不能靠同时安装就自动协作。
+**实际安装的依赖。** [Carpet 26.4.1](https://github.com/gnembon/fabric-carpet/releases/tag/v26.4.1) 和 [Fabric API 0.169.4+26.4](https://github.com/FabricMC/fabric-api/releases/tag/0.169.4%2B26.4) 已和 MineBot 一起完成[隔离服验证](testing/dedicated.md)。[Carpet 创建假人的代码](https://github.com/gnembon/fabric-carpet/blob/v26.4.1/src/main/java/carpet/patches/EntityPlayerMPFake.java#L103-L114)会设置位置和生命值，MineBot 会另行检查[重登时的角色状态](testing/rejoin.md)。其余研究项目只用于参考，不用另行安装。
 
 ## 6. 两个伙伴怎样共享一个模型
 
 你说 `/ai MineBot,Nova {MineBot, mine the iron block I'm pointing at. Nova, follow me.}`。两个名字都在你的控制范围内时，一次解析就可以拆出两份任务。MineBot 只拿到这块矿的授权，Nova 只拿到跟随授权。两人能共享附近地形，但各有自己的工具、路线和任务进度。你输入 `/ai MineBot {stop}`，Nova 仍然跟着你。`/ai all {stop}` 可以停止你有权控制的全部伙伴。
 
-首版先测一个角色。第二个角色加入以后，还要处理两人同时选同一块矿、狭窄洞口互相挡路、一个角色已取消但多人回复才送达等情况。第一版不需要给每个角色开一个持续思考的模型。
+想让两人分工采三块矿，可以直接输入 `/ai MineBot,Nova {mine iron 3}`。在可采矿石足够时，第一位负责两块，第二位负责一块。[分工与让路实测](testing/reservations.md)覆盖了两人想挖同一块矿、狭窄洞口相遇、等工具和单独停手。两人共用一个模型入口，空闲时没有后台对话。
 
 ## 7. 第一次试玩怎样才算成功
 

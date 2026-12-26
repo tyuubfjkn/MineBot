@@ -8,7 +8,7 @@
 
 项目根目录使用 JDK 25 执行 `./gradlew :admin:test :admin:distZip`。Windows 用 `.\gradlew.bat :admin:test :admin:distZip`。产物是 `admin/build/distributions/minebot-admin.zip`。随包提供 Google 开发的 Gson 2.15.0，采用 [Apache License 2.0](https://github.com/google/gson/blob/gson-parent-2.15.0/LICENSE)，许可文件为 `licenses/gson-LICENSE.txt`。
 
-下面是隔离测试机上的首次安装示例。先确认 `/usr/bin/java` 为 Java 25，专用服务组 `minebot` 已存在，只有运行游戏的低权限服务账号属于该组，服务进程已获得组权限。使用可信构建，先确认安装目标和链接名均未被占用，安装目录及上级目录只允许管理员修改。
+下面是隔离测试机上的首次安装示例，请从源码根目录执行。若使用解压好的开发验收包，请在包的顶层执行，把下方解压命令换成 `sudo unzip minebot-admin.zip -d /opt`。先确认 `/usr/bin/java` 为 Java 25，专用服务组 `minebot` 已存在，只有运行游戏的低权限服务账号属于该组，服务进程已获得组权限。使用可信构建，先确认安装目标和链接名均未被占用，安装目录及上级目录只允许管理员修改。
 
 ```sh
 /usr/bin/java -version

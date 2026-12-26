@@ -4,7 +4,7 @@
 
 ## 1. 准备文件
 
-在普通用户终端运行 `java -version`，确认这次启动使用 Java 25。[从源码构建并核对 SHA-256](release-checklist.md) 后，按下表准备文件。将启动器保存为 `fabric-server-launch.jar`，方便按下面的命令启动。完整版本与校验值见[依赖清单](../../THIRD_PARTY_NOTICES.md)。
+在普通用户终端运行 `java -version`，确认这次启动使用 Java 25。从源码使用时，先按[构建说明](release-checklist.md)构建并核对 SHA-256。若已解压对应的开发验收包，直接核对包内的 `minebot.jar` 和 `minebot-admin.zip`，无需再构建。再按下表准备依赖。将启动器保存为 `fabric-server-launch.jar`，方便按下面的命令启动。完整版本与校验值见[依赖清单](../../THIRD_PARTY_NOTICES.md)。
 
 **复制 MineBot 之前先留底。** 记下原有启动器和模组的文件名、版本及配置。全新目录就记下尚未生成世界和配置。若要演练从安装前的世界恢复，先只装基础依赖，按第 2 步启动新空服、安全停服，另存完整副本，再放入 MineBot。
 
@@ -39,11 +39,14 @@ level-name=world
 java -jar fabric-server-launch.jar nogui
 ```
 
-等到 `Done`，核对日志中的监听地址为 `127.0.0.1`，加载列表含 `fabric-api`、`carpet` 和 `minebot`。地址、依赖或世界不对就先在**服务端控制台**输入 `stop`，等进程退出后检查目录和版本。
+等到 `Done`，核对日志中的监听地址为 `127.0.0.1`。地址、依赖或世界不对就先在**服务端控制台**输入 `stop`，等进程退出后检查目录和版本。
+
+- **可选的安装前备份。** 如果在演练恢复，首次只加载基础依赖。核对列表有 `fabric-api` 和 `carpet`，没有 `minebot`。输入 `save-all flush`、`stop`，等服务完全退出后把整个测试服目录另存为“安装前”。再把 MineBot 放进 `mods`，用相同命令启动。
+- **安装后。** 核对列表含 `fabric-api`、`carpet` 和 `minebot`，再继续下面三步。尚未登记伙伴时，查询指令可能显示伙伴不可用。
 
 1. 在服务端控制台输入 `whitelist add 玩家名`，把“玩家名”换成 A 的正版名字，再输入 `whitelist list` 检查。需要旁观者 B 时才单独加 B。**只加真人**，不要把 `MB-Scout`、昵称或角色 UUID 加入白名单或 OP 名单。
 2. A 在本机连接 `127.0.0.1:25565`，在主世界找一块安全平地。记录无人占用、脚下有实心地面、上方留有两格空气的位置。地面方块在 Y=70 时，营地 Y 填 71。A 离开营地几格再退出游戏。
-3. 控制台依次输入 `save-all flush`、`stop`。等保存完成、进程退出，再从本目录 `whitelist.json` 找到 A 的 `uuid`。将这份已加载 MineBot、还没登记伙伴的世界、配置和模组清单单独保存，供[回退演练](rollback.md)对照。保留第 1 步的原始清单和副本。
+3. 控制台依次输入 `save-all flush`、`stop`。等保存完成、进程退出，再从本目录 `whitelist.json` 找到 A 的 `uuid`。将这份已加载 MineBot、还没登记伙伴的世界、配置和模组清单单独保存为“已安装，未登记”，供[回退演练](rollback.md)对照。保留第 1 步的原始清单和副本。
 
 ## 3. 登记一个伙伴
 
@@ -67,6 +70,7 @@ java -jar fabric-server-launch.jar nogui
 | 遇到的情况 | 怎么检查 |
 | --- | --- |
 | 没有 `/ai`，或日志提示 `MineBot disabled` | 检查是否启动了正确的 Fabric 实例。停服后核对 `mods`、`bots.json` 的位置、JSON 格式及该世界的档案 |
+| `Companions are unavailable. Check the server registration.` | 先等服务端载入完成。若一直不可用，停服后核对本实例的 `config/minebot/bots.json`，特别留意误加的 `.txt` 后缀。缺少该文件时仍有 `/ai`，日志中也可能没有 `MineBot disabled` |
 | 不认识名字或拒绝指令 | 确认由 A 在游戏里发令，`owner` 对应 A，`bots` 数组里确有该伙伴。改名后要用新昵称 |
 | 拒绝上线 | 靠近营地或上次离线位置让区块加载，移开占位者。若涉及身份冲突、旧档或保存失败，按[重登说明](../testing/rejoin.md)排查，保留原文件 |
 | 能跟随，不能挖矿或搭桥 | 空施工区会拒绝改方块。需要时按[施工区说明](../testing/work-zone.md)只开放小块空地。同一世界所有已绑定伙伴共用范围，`allowedPlayers` 只限制模型请求 |
