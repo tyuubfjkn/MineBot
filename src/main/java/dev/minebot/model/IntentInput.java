@@ -89,12 +89,25 @@ public final class IntentInput {
     }
 
     private static boolean ambiguousName(String prefix) {
-        String word = prefix.replace('’', '\'');
-        return word.endsWith("n't") || switch (word) {
-            case "no", "not", "never", "dont", "if", "unless", "when", "until", "after", "before",
-                    "avoid", "maybe", "wait", "stop", "cancel", "why", "what", "how" -> true;
-            default -> false;
-        };
+        // A matching alias alone is insufficient evidence that a qualifier was a vocative.
+        // Check whole words, including punctuation-separated forms, without matching e.g. "No" in "Nova".
+        if (prefix.matches("[0-9]{1,2}(?::[0-9]{2}(?:am|pm)?|am|pm)")) return true;
+        for (String word : prefix.replace('’', '\'').split("[^\\p{L}\\p{N}']+")) {
+            if (word.endsWith("n't")) return true;
+            switch (word) {
+                case "no", "not", "never", "dont", "avoid", "wait", "stop", "cancel", "why", "what", "how",
+                        "if", "unless", "when", "whenever", "otherwise", "else", "only", "once", "provided",
+                        "providing", "assuming", "suppose", "supposing", "whether", "while", "depending",
+                        "maybe", "perhaps", "possibly", "probably", "hopefully", "potentially", "optionally",
+                        "might", "may", "could", "would", "should", "unsure", "uncertain", "tentatively",
+                        "until", "till", "after", "before", "then", "next", "later", "soon", "afterward",
+                        "afterwards", "eventually", "finally", "shortly", "meanwhile", "someday", "sometime",
+                        "today", "tonight", "tomorrow", "yesterday", "morning", "afternoon", "evening",
+                        "night", "noon", "midnight", "daily", "weekly", "weekend", "monday", "tuesday",
+                        "wednesday", "thursday", "friday", "saturday", "sunday" -> { return true; }
+            }
+        }
+        return false;
     }
 
     public String message() { return message; }

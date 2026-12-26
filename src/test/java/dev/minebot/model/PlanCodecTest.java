@@ -106,7 +106,6 @@ class PlanCodecTest {
         for (String bad : List.of("", " ", "null", "[]", "{}", "{\"plans\":{}}", plan(), "/* */" + json,
                 json.substring(0, json.length() - 1), json + json, json.replace('"', '\''),
                 json.replace("\"plans\"", "\"plans\":{},\"plans\""),
-                json.replace("\"b1\"", "\"b1\":[],\"b\\u0031\""),
                 json.replace("\"action\"", "\"action\":\"stop\",\"action\""),
                 json.replace("\"count\"", "\"count\":1,\"count\""),
                 json.replace("\"target\"", "\"target\":\"self\",\"target\""),
@@ -120,13 +119,24 @@ class PlanCodecTest {
         }
     }
 
+    @Test void rejectIdenticalPlansUnderDuplicateRoleKeys() {
+        String follow = step("follow", "owner", 0);
+        var request = input("Follow me.");
+        for (String key : List.of("b1", "b\\u0031")) {
+            String single = "{\"plans\":{\"%s\":[%s]}}".formatted(key, follow);
+            assertEquals(List.of(new Step("follow", "owner", 0)), codec.decode(single, ALLOWED, request).get(SCOUT));
+            String duplicate = "{\"plans\":{\"b1\":[%s],\"%s\":[%s]}}".formatted(follow, key, follow);
+            assertThrows(IllegalArgumentException.class, () -> codec.decode(duplicate, ALLOWED, request));
+        }
+    }
+
     @Test void keepAssignmentsBoundToTheOriginalNamedRecipients() {
         var nova = new BotId(UUID.randomUUID());
         var both = Map.of("b1", SCOUT, "b2", nova);
         String mine = step("mine_iron", "pointed", 1);
         String follow = step("follow", "owner", 0);
         String reply = "{\"plans\":{\"b2\":[" + follow + "],\"b1\":[" + mine + "]}}";
-        for (String alias : List.of("MineBot", "小矿工", "Nova-2", "b2")) {
+        for (String alias : List.of("MineBot", "小矿工", "Nova-2", "b2", "Noah", "Ifrit", "Sooner")) {
             String body = alias + ", mine the iron block I'm pointing at. Nova, follow me.";
             var request = IntentInput.from(new Envelope(alias + ",Nova", body), SNAPSHOT);
             assertEquals(body, request.message());
@@ -215,9 +225,14 @@ class PlanCodecTest {
         assertEquals(2, codec.decode(twice.formatted(MINE, follow), both, named).size());
     }
 
-    @Test void ambiguousAliasesCannotEraseNegationsOrConditions() {
-        for (String name : List.of("Don't", "DON’T", "No", "Not", "Never", "If", "Unless", "Avoid", "Wait", "Stop")) {
-            String body = name + ", mine three blocks from this iron vein.";
+    @Test void ambiguousAliasesCannotTurnQualifiersIntoImmediateOrders() {
+        var both = Map.of("b1", new BotId(UUID.randomUUID()), "b2", SCOUT);
+        String reply = "{\"plans\":{\"b1\":[%s],\"b2\":[%s]}}".formatted(step("follow", "owner", 0), MINE);
+        for (String name : List.of("Tomorrow", "Otherwise", "Perhaps", "Don't", "DON’T", "No", "Not", "Never",
+                "If", "Unless", "Avoid", "Wait", "Stop", "Later", "Soon", "MONDAY", "Tonight", "Someday", "Next-week",
+                "Afterwards", "Whenever", "Once", "Provided", "Assuming", "Only-if", "Possibly", "Probably",
+                "Hopefully", "Might", "Maybe!", "Ｔｏｍｏｒｒｏｗ", "4pm", "19:30")) {
+            String body = name + ", mine three iron ore blocks.";
             var request = IntentInput.from(new Envelope(name, body), SNAPSHOT);
             assertTrue(request.requiresClarification(), name);
             assertTrue(request.pointed("b1").isEmpty());
@@ -225,6 +240,9 @@ class PlanCodecTest {
             var duo = IntentInput.from(new Envelope("Nova," + name, "Nova, follow me. " + body), SNAPSHOT);
             assertTrue(duo.requiresClarification(), name);
             assertTrue(duo.pointed("b2").isEmpty());
+            assertThrows(IllegalArgumentException.class, () -> codec.decode(reply, both, duo));
+            var unqualified = IntentInput.from(new Envelope(name, "Mine three iron ore blocks."), SNAPSHOT);
+            assertEquals(3, codec.decode(plan(MINE), ALLOWED, unqualified).get(SCOUT).getFirst().count());
         }
     }
 }
