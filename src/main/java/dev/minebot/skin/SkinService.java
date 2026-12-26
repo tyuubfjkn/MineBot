@@ -86,23 +86,18 @@ public final class SkinService implements AutoCloseable {
         failed.remove(id);
         var names = repository;
         var auth = sessionService;
-        submit(lookups, () -> lookup(names, auth, entry), 30).whenCompleteAsync((texture, error) -> {
-            if (closed || !pending.remove(id, request)) return;
-            if (session != onlineSession.apply(id)) {
-                request.result().complete(false);
-                return;
-            }
+        submit(lookups, () -> lookup(names, auth, entry), 30).handleAsync((texture, error) -> {
+            if (closed || !pending.remove(id, request) || session != onlineSession.apply(id)) return false;
             if (texture == null || error != null) {
                 failed.add(id);
-                request.result().complete(false);
-                return;
+                return false;
             }
             profiles.saveTexture(id, entry.name(), texture);
             var check = new Check(texture);
             check.result.complete(Optional.of(property(texture)));
             replaceCheck(id, check);
-            request.result().complete(true);
-        }, game);
+            return true;
+        }, game).whenComplete((saved, failure) -> request.result().complete(Boolean.TRUE.equals(saved)));
         return request.result().minimalCompletionStage();
     }
 
@@ -111,9 +106,12 @@ public final class SkinService implements AutoCloseable {
         requireThread();
         var request = pending.remove(id);
         failed.remove(id);
-        profiles.saveTexture(id, null, null);
-        replaceCheck(id, null);
-        if (request != null) request.result().complete(false);
+        try {
+            profiles.saveTexture(id, null, null);
+        } finally {
+            replaceCheck(id, null);
+            if (request != null) request.result().complete(false);
+        }
     }
 
     private void replaceCheck(BotId id, Check next) {
@@ -134,13 +132,15 @@ public final class SkinService implements AutoCloseable {
         var check = new Check(cache);
         replaceCheck(id, check);
         var auth = sessionService;
-        submit(verifier, () -> verify(auth, entry, cache), 2).whenCompleteAsync((valid, error) -> {
-            if (closed || checked.get(id) != check) return;
+        // The writer may disable this profile between verification and the game-thread check.
+        // Complete the caller's stage even if that check throws or shutdown rejects the callback.
+        submit(verifier, () -> verify(auth, entry, cache), 2).handleAsync((valid, error) -> {
+            if (closed || checked.get(id) != check) return null;
             boolean current = valid != null && error == null && cache.equals(profiles.get(id).texture());
             // The initial key set can be temporarily unavailable. Retry only on demand.
             if (!current) check.retryAt = millis.getAsLong() + 5000;
-            check.result.complete(current ? Optional.of(property(valid)) : Optional.empty());
-        }, game);
+            return current ? property(valid) : null;
+        }, game).whenComplete((property, failure) -> check.result.complete(Optional.ofNullable(property)));
         return check.result.minimalCompletionStage();
     }
 

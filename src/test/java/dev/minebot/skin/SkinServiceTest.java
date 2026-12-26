@@ -95,10 +95,95 @@ class SkinServiceTest {
         return stage.resultNow();
     }
 
-    void drainOne() throws Exception {
+    Runnable callback() throws Exception {
         var task = queue.poll(3, TimeUnit.SECONDS);
         assertNotNull(task, "Missing server callback");
-        task.run();
+        return task;
+    }
+
+    void drainOne() throws Exception { callback().run(); }
+
+    void disableWriter(ProfileStore profiles) throws Exception {
+        Files.createDirectory(world.resolve("minebot/profiles.json.tmp"));
+        profiles.save(scout, "Guide", profiles.get(scout).skin());
+        assertThrows(CompletionException.class, () -> profiles.flush().join());
+        assertThrows(IllegalArgumentException.class, () -> profiles.get(scout));
+    }
+
+    void seedCache() throws Exception {
+        try (var profiles = ProfileStore.open(world); var skins = service(profiles)) {
+            assertTrue(finish(skins.select(scout, "Copper")));
+        }
+    }
+
+    @Test void writerFailureAfterVerificationCompletesRestoreWithoutTexture() throws Exception {
+        seedCache();
+        var profiles = ProfileStore.open(world);
+        try (var skins = service(profiles)) {
+            var restoring = skins.restore(scout).toCompletableFuture();
+            var verified = callback();
+            disableWriter(profiles);
+            verified.run();
+            assertTrue(restoring.isDone());
+            assertTrue(restoring.resultNow().isEmpty());
+            assertThrows(IllegalArgumentException.class, () -> profiles.get(scout));
+        } finally {
+            assertThrows(CompletionException.class, profiles::close);
+        }
+    }
+
+    @Test void writerFailureAfterLookupCompletesSelectionWithFailure() throws Exception {
+        var profiles = ProfileStore.open(world);
+        try (var skins = service(profiles)) {
+            var selecting = skins.select(scout, "Copper").toCompletableFuture();
+            var found = callback();
+            disableWriter(profiles);
+            found.run();
+            assertTrue(selecting.isDone());
+            assertFalse(selecting.resultNow());
+            assertThrows(IllegalArgumentException.class, () -> profiles.get(scout));
+        } finally {
+            assertThrows(CompletionException.class, profiles::close);
+        }
+    }
+
+    @Test void failedResetStillRetiresPendingResults() throws Exception {
+        seedCache();
+        var profiles = ProfileStore.open(world);
+        try (var skins = service(profiles)) {
+            var restoring = skins.restore(scout).toCompletableFuture();
+            var selecting = skins.select(scout, "Copper").toCompletableFuture();
+            var first = callback();
+            var second = callback();
+            disableWriter(profiles);
+            assertThrows(IllegalArgumentException.class, () -> skins.reset(scout));
+            assertTrue(selecting.isDone() && restoring.isDone());
+            first.run();
+            second.run();
+            assertFalse(selecting.resultNow());
+            assertTrue(restoring.resultNow().isEmpty());
+            assertThrows(IllegalArgumentException.class, () -> profiles.get(scout));
+        } finally {
+            assertThrows(CompletionException.class, profiles::close);
+        }
+    }
+
+    @Test void queuedCallbacksAfterShutdownCannotReopenRequests() throws Exception {
+        seedCache();
+        try (var profiles = ProfileStore.open(world)) {
+            var skins = service(profiles);
+            var restoring = skins.restore(scout).toCompletableFuture();
+            var selecting = skins.select(scout, "Frostfox").toCompletableFuture();
+            var verified = callback();
+            assertTrue(start.await(2, TimeUnit.SECONDS));
+            skins.close();
+            assertTrue(restoring.resultNow().isEmpty());
+            assertFalse(selecting.resultNow());
+            release.countDown();
+            verified.run();
+            drainOne();
+            assertEquals("Copper", profiles.get(scout).skin());
+        }
     }
 
     @Test void ignoreLateTexture() throws Exception {
