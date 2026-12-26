@@ -1,5 +1,7 @@
 package dev.minebot.metrics;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.List;
@@ -35,7 +37,10 @@ public final class RunStats {
             if (values.length == 0) throw new IllegalStateException("No samples");
             var sorted = values();
             Arrays.sort(sorted);
-            return sorted[(int) Math.ceil(sorted.length * fraction) - 1];
+            // Use the round-trippable decimal fraction so P7 of 100 stays at rank 7.
+            int rank = BigDecimal.valueOf(fraction).multiply(BigDecimal.valueOf(sorted.length))
+                    .setScale(0, RoundingMode.CEILING).intValueExact();
+            return sorted[rank - 1];
         }
     }
 

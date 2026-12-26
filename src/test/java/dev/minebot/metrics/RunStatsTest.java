@@ -15,6 +15,32 @@ import org.junit.jupiter.api.Test;
 class RunStatsTest {
     private long nanos;
 
+    @Test void integerPercentilesUseNearestRankForLiveAndSnapshotSamples() {
+        for (int size : List.of(100, 25, 75, 200, 400, 500, 16_384, 12_000, 12_001, 16_383, 9_999, 1, 2)) {
+            var stats = new RunStats();
+            for (int i = size; i > 0; i--) stats.record(i);
+            var samples = stats.snapshot().tickNanos();
+            var original = samples.values();
+            for (int p = 1; p <= 100; p++) {
+                int rank = (p * size + 99) / 100;
+                String at = "P" + p + " of " + size;
+                assertEquals(rank, stats.percentile(p / 100.0), at);
+                assertEquals(rank, samples.percentile(p / 100.0), at);
+            }
+            assertArrayEquals(original, samples.values());
+        }
+    }
+
+    @Test void percentileDistinguishesAdjacentFractionsAtDecimalBoundaries() {
+        var stats = new RunStats();
+        for (int i = 1; i <= 100; i++) stats.record(i);
+        assertEquals(1, stats.percentile(Double.MIN_VALUE));
+        assertEquals(7, stats.percentile(Math.nextDown(0.07)));
+        assertEquals(7, stats.percentile(0.07));
+        assertEquals(8, stats.percentile(Math.nextUp(0.07)));
+        assertEquals(36, stats.percentile(Math.nextUp(0.35)));
+    }
+
     @Test void countSlowAndFailed() {
         var stats = new RunStats();
         for (long i = 1; i <= 100; i++) stats.record(i);
@@ -39,7 +65,7 @@ class RunStatsTest {
         assertEquals(4, before.percentile(0.5));
         assertEquals(7, before.percentile(0.61));
         assertEquals(0, before.percentile(0.01));
-        for (double bad : List.of(0.0, -0.1, 1.001, Double.NaN))
+        for (double bad : List.of(0.0, -0.1, Math.nextUp(1.0), Double.NaN, Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY))
             assertThrows(IllegalArgumentException.class, () -> stats.percentile(bad));
         for (int i = 0; i < 16384; i++) stats.record(1);
         stats.record(800_000_000L);
