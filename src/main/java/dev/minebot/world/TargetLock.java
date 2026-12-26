@@ -26,6 +26,7 @@ public final class TargetLock implements AutoCloseable {
     private final Map<BlockPos, Long> generations = new LinkedHashMap<>();
     private List<BlockPos> positions = List.of();
     private boolean bridge;
+    private int requested;
 
     TargetLock(SessionManager sessions, Ticket issued, ServerLevel level) {
         this.sessions = sessions;
@@ -34,6 +35,7 @@ public final class TargetLock implements AutoCloseable {
     }
 
     void capture(ServerPlayer owner, int limit) {
+        requested = limit;
         var eye = owner.getEyePosition();
         double reach = Math.min(5, owner.blockInteractionRange());
         var pointed = trace(owner, eye, eye.add(owner.getLookAngle().scale(reach)));
@@ -57,6 +59,7 @@ public final class TargetLock implements AutoCloseable {
     /** Lock the original lip and each empty destination, even while awaiting supplies. */
     void captureBridge(ServerPlayer owner, int length) {
         bridge = true;
+        requested = length;
         var eye = owner.getEyePosition();
         var end = eye.add(owner.getLookAngle().scale(Math.min(5, owner.blockInteractionRange())));
         if (!WorldWatch.loaded(level, new AABB(eye, end))) return;
@@ -114,6 +117,12 @@ public final class TargetLock implements AutoCloseable {
 
     /** Pointed first. This list never expands and does not authorize an effect. */
     public List<BlockPos> positions() { return positions; }
+
+    boolean matches(Ticket ticket, boolean forBridge, int count) {
+        return issued.equals(ticket) && bridge == forBridge && count == requested
+                && positions.stream().allMatch(pos -> generations.getOrDefault(pos, -1L) == 0L
+                        && sessions.workZone().permits(ticket.bot(), pos));
+    }
 
     /** Originality and live permission for planning and resupply, including while paused. */
     public boolean valid(BlockPos pos) {

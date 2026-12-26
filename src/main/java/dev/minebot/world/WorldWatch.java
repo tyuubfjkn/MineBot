@@ -130,6 +130,13 @@ public final class WorldWatch {
         return Optional.of(lock);
     }
 
+    /** Resolve an existing sample only. A later reply can never take a new ray. */
+    public Optional<TargetLock> pendingTarget(Ticket ticket, boolean bridge, int count) {
+        var slot = sessions.task(ticket.bot()).orElse(null);
+        if (slot == null || !ticket.equals(slot.pending().orElse(null))) return Optional.empty();
+        return targets.stream().filter(lock -> lock.matches(ticket, bridge, count)).findFirst();
+    }
+
     public void changed(ServerLevel level, BlockPos pos) {
         if (targets.isEmpty()) return;
         for (var lock : targets) lock.changed(level, pos);

@@ -4,6 +4,7 @@ import dev.minebot.bot.BotId;
 import dev.minebot.survival.LawPolicy;
 import dev.minebot.survival.Needs.Kind;
 import dev.minebot.task.Outcome.State;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -172,11 +173,27 @@ public final class TaskSlot {
 
     public void waitHere() { hold(State.IDLE, "waiting"); }
 
+    /** Bind a handoff to the verified pickup balance when its turn comes. */
+    void deliveryAmount(Ticket ticket, int count) {
+        if (!isCurrent(ticket) || !plan.getFirst().equals(new Step("deliver", "owner", 0)) || count < 1)
+            throw new IllegalArgumentException("Invalid delivery.");
+        var bound = new ArrayList<>(plan);
+        bound.set(0, new Step("deliver", "owner", count));
+        plan = List.copyOf(bound);
+    }
+
     /** End only the running task. A separate request still being resolved retains its ticket. */
     public boolean finish(Ticket ticket, State state, String reason) {
         if (!isCurrent(ticket) || state != State.DONE && state != State.BLOCKED && state != State.FAILED)
             return false;
-        retirePlan(state, reason);
+        if (state == State.DONE && plan.size() > 1) {
+            // Invalidate every delayed input before releasing the previous step. A stop in
+            // the release callback must also retire the tail. Only the next tick may start it.
+            plan = plan.subList(1, plan.size());
+            executing = new Ticket(bot, session, ++revision, ticket.requestId());
+            outcome = new Outcome(State.RUNNING, plan.getFirst().action(), 0);
+            release.run();
+        } else retirePlan(state, reason);
         return true;
     }
 

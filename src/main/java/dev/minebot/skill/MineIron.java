@@ -10,6 +10,8 @@ import dev.minebot.task.Ticket;
 import dev.minebot.world.ActionGuard;
 import dev.minebot.world.TargetLock;
 import dev.minebot.world.WorldWatch;
+import java.util.HashSet;
+import java.util.Set;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -28,6 +30,7 @@ public final class MineIron {
     // Neither reaching the stance nor a stock increase proves we collected a particular drop.
     private final MiningDrops drops;
     private boolean warned;
+    private final Set<BlockPos> failedStances = new HashSet<>();
     private BlockPos stance;
     private BlockPos pickup;
     private int brokenAt;
@@ -66,7 +69,16 @@ public final class MineIron {
             if (stance == null && !clear(bot, bot.getEyePosition(), pos)) stance = approach(bot, pos);
             if (stance != null) {
                 var walked = movement.walkTo(t, owner, stance);
-                if (walked.state() == State.BLOCKED) return finish(slot, t, State.BLOCKED, "No safe mining route");
+                if (walked.state() == State.BLOCKED) {
+                    if (!slot.isCurrent(t)) return slot.outcome();
+                    failedStances.add(stance);
+                    stance = null;
+                    // Retry only a genuine route failure. Next tick repeats every live check.
+                    if (failedStances.size() < 4 && sessions.guard().safeToResume(t.bot())
+                            && target.valid(t, pos) && remainingValid(target, done + 1, limit)
+                            && approach(bot, pos) != null) return slot.outcome();
+                    return finish(slot, t, State.BLOCKED, "No safe mining route");
+                }
                 if (walked.state() != State.DONE) return slot.outcome();
                 stance = null;
             }
@@ -85,6 +97,7 @@ public final class MineIron {
             if (!slot.progress(t, done + 1)) return slot.outcome();
             sessions.guard().release(t);
             tool = null;
+            failedStances.clear();
             brokenAt = bot.tickCount;
             pickup = landing(bot, pos);
             if (pickup == null && !warned && slot.isCurrent(t)) {
@@ -117,18 +130,34 @@ public final class MineIron {
         var ore = bot.level().getBlockState(pos);
         int limit = slot.plan().getFirst().count();
         slot.pauseForSupplies(t, owner.getUUID(), done, left -> MiningTool.choose(bot, ore, drops.ledger.reserved()).gaps(),
-                () -> sessions.guard().safeToResume(t.bot()) && remainingValid(target, done, limit)
-                        && !ActionGuard.unstable(bot, pos));
+                () -> {
+                    if (!remainingValid(target, done, limit)) {
+                        if (slot.active().filter(t::equals).isPresent() && sessions.owner(t.bot()).orElse(null) == owner) {
+                            String message = "Original ore changed or is protected. Mined " + done + " of " + limit + ".";
+                            slot.interrupt(message);
+                            tell(t, owner, message);
+                        }
+                        return false;
+                    }
+                    return sessions.guard().safeToResume(t.bot()) && !ActionGuard.unstable(bot, pos);
+                });
         return slot.outcome();
     }
 
     private Outcome finish(TaskSlot slot, Ticket t, State state, String reason) {
         var owner = sessions.owner(t.bot()).orElse(null);
-        var message = reason + ". Mined " + slot.outcome().completed() + " iron ore.";
-        if (slot.finish(t, state, message) && owner != null)
+        if (!slot.isCurrent(t)) return slot.outcome();
+        var message = reason + ". Mined " + slot.outcome().completed() + " of " + slot.plan().getFirst().count() + ".";
+        if (drops.ledger.frozen()) message += " Pickup count unverified.";
+        else message += " Collected " + Deliver.quantity(drops.ledger.total()) + ".";
+        if (slot.finish(t, state, message)) tell(t, owner, message);
+        return slot.outcome();
+    }
+
+    private void tell(Ticket t, ServerPlayer owner, String message) {
+        if (owner != null && sessions.owner(t.bot()).orElse(null) == owner)
             owner.sendSystemMessage(Component.literal(sessions.registry().displayName(owner.getUUID(), t.bot())
                     + " · " + message));
-        return slot.outcome();
     }
 
     private static boolean clear(ServerPlayer bot, Vec3 eye, BlockPos pos) {
@@ -140,11 +169,12 @@ public final class MineIron {
         return hit.getType() == HitResult.Type.BLOCK && pos.equals(hit.getBlockPos());
     }
 
-    private static BlockPos approach(ServerPlayer bot, BlockPos pos) {
+    private BlockPos approach(ServerPlayer bot, BlockPos pos) {
         BlockPos best = null;
         for (var direction : Direction.Plane.HORIZONTAL) {
             var feet = landing(bot, pos.relative(direction));
-            if (feet != null && clear(bot, Vec3.atBottomCenterOf(feet).add(0, bot.getEyeHeight(), 0), pos)
+            if (feet != null && !failedStances.contains(feet)
+                    && clear(bot, Vec3.atBottomCenterOf(feet).add(0, bot.getEyeHeight(), 0), pos)
                     && (best == null || feet.distSqr(bot.blockPosition()) < best.distSqr(bot.blockPosition())))
                 best = feet;
         }

@@ -9,6 +9,7 @@ import dev.minebot.bot.SessionManager;
 import dev.minebot.carpet.CarpetBody;
 import dev.minebot.display.StatusText;
 import dev.minebot.mixin.ListenerConnection;
+import dev.minebot.skill.Deliver;
 import dev.minebot.survival.LawPolicy;
 import dev.minebot.survival.Needs;
 import dev.minebot.survival.Vitals;
@@ -61,13 +62,9 @@ public final class AiCommand {
             UUID owner = source.getUUID();
             String result = route(manager.registry(), owner, tail,
                     (id, action) -> session(manager, owner, id, action),
-                    (id, step) -> switch (step.action()) {
-                        case "deliver" -> manager.deliver(owner, id);
-                        case "mine_iron" -> manager.mine(owner, id, step.count());
-                        case "bridge" -> manager.bridge(owner, id, step.count());
-                        case "confirm" -> manager.confirm(owner, id);
-                        default -> throw new IllegalArgumentException("Unknown skill.");
-                    });
+                    (id, step) -> step.action().equals("confirm")
+                            ? manager.runner().confirm(owner, id)
+                            : manager.runner().issue(owner, id, step));
             source.sendSystemMessage(Component.literal(result));
             return 1;
         } catch (IllegalArgumentException rejected) {
@@ -80,9 +77,16 @@ public final class AiCommand {
         switch (action) {
             case JOIN -> manager.join(owner, id);
             case LEAVE -> manager.leave(owner, id);
-            case STOP -> manager.stop(owner, id);
-            case WAIT -> manager.waitHere(owner, id);
-            case FOLLOW, RETURN, RETREAT -> manager.navigate(owner, id, action.name().toLowerCase(Locale.ROOT));
+            case STOP, WAIT -> {
+                var slot = manager.task(id).orElse(null);
+                int tossed = slot != null && !slot.plan().isEmpty() && slot.plan().getFirst().action().equals("deliver")
+                        ? slot.outcome().completed() : 0;
+                if (action == SessionAction.STOP) manager.stop(owner, id);
+                else manager.waitHere(owner, id);
+                if (tossed > 0) return slot.status() + ". Tossed " + Deliver.quantity(tossed) + ".";
+            }
+            case FOLLOW, RETURN, RETREAT -> manager.runner().issue(owner, id,
+                    new Step(action.name().toLowerCase(Locale.ROOT), "owner", 0));
             case RESUME, STATUS -> {
                 if (action == SessionAction.RESUME) {
                     var preview = manager.resume(owner, id);

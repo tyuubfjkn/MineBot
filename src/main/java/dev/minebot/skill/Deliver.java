@@ -58,13 +58,18 @@ public final class Deliver {
                 }
             }
             ledger.freeze();
-            break;
+            return report(slot, t, owner, State.BLOCKED, "Verified " + quantity(slot.outcome().completed())
+                    + " tossed. The last throw's result is unknown. I won't retry it.");
         }
         return finish(slot, t, owner, State.BLOCKED, "I cannot verify the remaining drops");
     }
 
     private Outcome finish(TaskSlot slot, Ticket t, ServerPlayer owner, State state, String reason) {
         var message = "Tossed " + quantity(slot.outcome().completed()) + ". " + reason + ".";
+        return report(slot, t, owner, state, message);
+    }
+
+    private Outcome report(TaskSlot slot, Ticket t, ServerPlayer owner, State state, String message) {
         if (slot.finish(t, state, message) && sessions.owner(t.bot()).orElse(null) == owner)
             owner.sendSystemMessage(Component.literal(sessions.registry().displayName(owner.getUUID(), t.bot())
                     + " · " + message));

@@ -160,7 +160,10 @@ public final class DeliveryTest {
                     owner.player.snapTo(Vec3.atBottomCenterOf(root.west().north(3)), 0, 0);
                     test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 1, owner.message);
                 }).thenWaitUntil(() -> test.assertValueEqual(slot.outcome().completed(), 1, slot.status()))
-                .thenExecute(() -> test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {stop}"), 1, "Stop"))
+                .thenExecute(() -> {
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {stop}"), 1, "Stop");
+                    test.assertTrue(owner.message.contains("Tossed 1 item"), owner.message);
+                })
                 .thenExecuteAfter(2, () -> {
                     test.assertValueEqual(inv.countItem(Items.RAW_IRON) + inv.countItem(Items.DEEPSLATE_IRON_ORE),
                             1, "Second throw after stop");

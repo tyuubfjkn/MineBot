@@ -149,4 +149,39 @@ class TaskSlotTest {
         assertTrue(current.plan().isEmpty());
         assertEquals(Outcome.State.CANCELLED, current.outcome().state());
     }
+
+    @Test void completedStepRevokesOldInputButFailureDiscardsTheTail() {
+        var first = slot.begin(UUID.randomUUID());
+        var back = new Step("return_to_owner", "owner", 0);
+        var give = new Step("deliver", "owner", 0);
+        assertTrue(slot.accept(first, List.of(new Step("mine_iron", "pointed", 3), back, give)));
+        assertTrue(slot.progress(first, 3));
+        assertTrue(slot.finish(first, Outcome.State.DONE, "mined"));
+        assertEquals(List.of(back, give), slot.plan());
+        assertEquals(0, slot.outcome().completed());
+        assertFalse(slot.finish(first, Outcome.State.DONE, "stale"));
+        slot.runIfCurrent(first, () -> fail("Old action ran during return"));
+        var returning = slot.active().orElseThrow();
+        assertEquals(first.requestId(), returning.requestId());
+        assertTrue(slot.finish(returning, Outcome.State.BLOCKED, "wall"));
+        assertTrue(slot.plan().isEmpty());
+        assertTrue(slot.active().isEmpty());
+        assertEquals("wall", slot.status());
+    }
+
+    @Test void stopInsideStepReleaseCancelsTheRemainingPlan() {
+        var onRelease = new AtomicReference<Runnable>();
+        var current = new TaskSlot(id, () -> {
+            var action = onRelease.getAndSet(null);
+            if (action != null) action.run();
+        });
+        var ticket = current.begin(UUID.randomUUID());
+        assertTrue(current.accept(ticket, List.of(new Step("return_to_owner", "owner", 0),
+                new Step("deliver", "owner", 0))));
+        onRelease.set(current::stop);
+        current.finish(ticket, Outcome.State.DONE, "arrived");
+        assertTrue(current.plan().isEmpty());
+        assertTrue(current.active().isEmpty());
+        assertEquals(Outcome.State.CANCELLED, current.outcome().state());
+    }
 }
