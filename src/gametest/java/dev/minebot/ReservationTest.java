@@ -31,6 +31,7 @@ public final class ReservationTest {
     private static final BotId MINER = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000221"));
     private static final BotId NOVA = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000222"));
     private Viewer owner;
+    private List<CompletableFuture<String>> attempts;
     private GameTestHelper test;
 
     @GameTest(environment = "minebot-gametest:reservation", maxTicks = 1200)
@@ -76,7 +77,17 @@ public final class ReservationTest {
                 owner.fixture.loadCourse(test, camp.offset(-6, 0, -4), camp.offset(6, 0, 14))
                         .thenExecuteAfter(1, () -> owner.fixture.joinActive(MINER))
                         .thenWaitUntil(() -> test.assertTrue(sessions.body(MINER).isPresent(), "Joining lead"))
-                        .thenExecute(() -> {
+                        .thenExecuteAfter(3, () -> {
+                            // The first available worker samples the vein only after the offline worker's share.
+                            attempts = DelayedPlanTest.enroll(owner);
+                            var first = sessions.task(MINER).orElseThrow();
+                            command("MB-Lead {Please follow me.}", 1);
+                            var pending = first.pending().orElseThrow();
+                            owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore));
+                            command("MB-Mate,MB-Lead {mine iron 2}", 0);
+                            test.assertTrue(first.pending().filter(pending::equals).isPresent()
+                                    && !attempts.getLast().isCancelled(), "Lost harmless request " + owner.message);
+                            test.assertTrue(owner.message.contains("MB-Lead · No ore assigned."), owner.message);
                             owner.fixture.joinActive(NOVA);
                             command("all {stop}", 1);
                         })
@@ -86,6 +97,57 @@ public final class ReservationTest {
 
     private void command(String order, int expected) {
         test.assertValueEqual(AiCommand.dispatch(owner.player, order), expected, order + " -> " + owner.message);
+    }
+
+    private void unassigned(SessionManager sessions, BlockPos ore) {
+        var first = sessions.task(MINER).orElseThrow();
+        var second = sessions.task(NOVA).orElseThrow();
+        var other = ore.west(4);
+        test.getLevel().setBlockAndUpdate(other, Blocks.IRON_ORE.defaultBlockState());
+        String team = "MB-Lead,MB-Mate {mine iron 1}";
+        for (int total : List.of(1, 2)) {
+            owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(other));
+            command("MB-Mate {mine iron 1}", 1);
+            var old = second.active().orElseThrow();
+            test.assertTrue(sessions.reservations().owns(old, other), "Missing original claim");
+            owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore));
+            command("MB-Lead,MB-Mate {mine iron " + total + "}", 1);
+            test.assertTrue(second.active().isEmpty() && !sessions.reservations().owns(old, other),
+                    "Unassigned miner retained the old claim " + owner.message);
+            test.assertTrue(owner.message.contains("MB-Mate · No ore assigned.") && owner.message.contains("stopped"),
+                    owner.message);
+            test.assertTrue(sessions.reservations().owns(first.active().orElseThrow(), ore), "Lost lead claim");
+            test.assertValueEqual(sessions.reservations().size(), 1, "Old site leaked");
+            test.assertValueEqual(first.plan().getFirst().count(), 1, "Enlarged assignment");
+            command("MB-Lead {stop}", 1);
+        }
+        test.getLevel().removeBlock(other, false);
+        var inventory = sessions.body(NOVA).orElseThrow().getInventory();
+        inventory.setItem(0, ItemStack.EMPTY);
+        command("MB-Mate {mine iron 1}", 1);
+        sessions.runner().tick(NOVA);
+        test.assertTrue(second.pause().isPresent(), second.status());
+        command(team, 1);
+        inventory.setItem(0, new ItemStack(Items.IRON_PICKAXE));
+        test.assertTrue(second.pause().isEmpty() && second.active().isEmpty(), "Kept an old supply pause");
+        command("MB-Mate {resume}", 0);
+        command("MB-Lead {stop}", 1);
+        command("MB-Mate {follow}", 1);
+        var follow = second.active().orElseThrow();
+        command("MB-Mate {Mine the iron block I'm pointing at.}", 1);
+        command(team, 1);
+        test.assertTrue(second.isCurrent(follow) && second.pending().isEmpty() && attempts.getLast().isCancelled(),
+                "Pending mining survived or follow was lost");
+        command("MB-Mate {Please follow me.}", 1);
+        var pending = second.pending().orElseThrow();
+        owner.player.setXRot(-85);
+        command(team, 0);
+        test.assertTrue(first.active().isEmpty(), "Old mining survived an empty aim");
+        owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore));
+        command(team, 1);
+        test.assertTrue(second.isCurrent(follow) && second.pending().orElseThrow().equals(pending)
+                && !attempts.getLast().isCancelled(), "Lost harmless follow");
+        command("all {stop}", 1);
     }
 
     private void exercise(SessionManager sessions, BlockPos camp, BlockPos ore) {
@@ -98,6 +160,7 @@ public final class ReservationTest {
         mate.getInventory().setItem(0, new ItemStack(Items.IRON_PICKAXE));
         lead.getInventory().setItem(1, new ItemStack(Items.COBBLESTONE, 3));
         mate.getInventory().setItem(1, new ItemStack(Items.COBBLESTONE, 3));
+        unassigned(sessions, ore);
 
         var lip = camp.west(2).south(2).below();
         for (int i = 1; i <= 3; i++) level.removeBlock(lip.south(i), false);
@@ -113,7 +176,19 @@ public final class ReservationTest {
                 "Group bridge must have one named builder");
         command("all {confirm}", 0);
         command("MB-Mate {confirm}", 1);
-        command("all {stop}", 1);
+        owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore));
+        command("MB-Lead,MB-Mate {mine iron 1}", 1);
+        test.assertTrue(second.active().isEmpty(), "Unassigned builder kept a confirmed bridge");
+        test.assertValueEqual(sessions.reservations().size(), 1, "Bridge site leaked");
+        command("MB-Mate {confirm}", 0);
+        owner.player.setYRot(0);
+        owner.player.setXRot(36);
+        command("MB-Mate {bridge 3}", 1);
+        test.assertValueEqual(second.outcome().state(), State.AWAIT_CONFIRM, "Missing preview");
+        owner.player.setXRot(-85);
+        command("MB-Lead,MB-Mate {mine iron 1}", 0);
+        test.assertTrue(first.active().isEmpty() && second.active().isEmpty(), "Stale orders after empty aim");
+        command("MB-Mate {confirm}", 0);
         for (int i = 1; i <= 3; i++) level.setBlockAndUpdate(lip.south(i), Blocks.STONE.defaultBlockState());
 
         owner.player.snapTo(Vec3.atBottomCenterOf(camp.west(2)), 0, 0);
@@ -157,6 +232,10 @@ public final class ReservationTest {
                     command("all {stop}", 1);
                     lead.snapTo(Vec3.atBottomCenterOf(camp.north(3)), 0, 0);
                     owner.player.snapTo(Vec3.atBottomCenterOf(camp.east(4)), 0, 0);
+                    command("MB-Mate {deliver}", 1);
+                    owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore.east(2)));
+                    command("MB-Lead,MB-Mate {mine iron 1}", 1);
+                    test.assertTrue(second.active().isEmpty(), "Unassigned courier kept tossing");
                     command("MB-Mate {deliver}", 1);
                     command("all {stop}", 1);
                     lead.snapTo(Vec3.atBottomCenterOf(camp), 0, 0);

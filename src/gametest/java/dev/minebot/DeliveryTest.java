@@ -7,6 +7,7 @@ import dev.minebot.task.Outcome;
 import dev.minebot.task.TaskSlot;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
@@ -146,6 +147,7 @@ public final class DeliveryTest {
                     test.assertValueEqual(attempts.size(), 2, "Submitted rejected handoff");
                 }).thenExecuteAfter(2, () ->
                         test.assertValueEqual(inventory.countItem(Items.RAW_IRON), 9, "Tossed on replay"));
+        nextTrip(test, seq, manager, owner, root, attempts);
         resupply(test, seq, owner, bot, slot, root, "MB-Give");
         resupply(test, seq, owner, bot, slot, root, "all");
         tight(test, seq, owner, bot, slot, root);
@@ -153,6 +155,59 @@ public final class DeliveryTest {
         mixed(test, seq, owner, bot, slot, root);
         transition(test, seq, manager, owner, bot, slot, root);
         seq.thenSucceed();
+    }
+
+    private static void nextTrip(GameTestHelper test, GameTestSequence seq, SessionManager manager,
+                                 OverheadTest.Viewer owner, BlockPos root, List<CompletableFuture<String>> attempts) {
+        var bot = manager.body(ID).orElseThrow();
+        var slot = manager.task(ID).orElseThrow();
+        var inventory = bot.getInventory();
+        var next = root.west();
+        String order = "MB-Give {Come back to me, then mine the iron block I'm pointing at.}";
+        seq.thenExecute(() -> {
+            prepare(owner, bot, root);
+            inventory.setSelectedItem(new ItemStack(Items.IRON_PICKAXE));
+            inventory.setItem(5, new ItemStack(Items.RAW_IRON, 5));
+            test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {mine iron 1}"), 1, owner.message);
+        }).thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
+                .thenExecute(() -> {
+                    test.assertValueEqual(inventory.countItem(Items.RAW_IRON), 6, "First trip pickup");
+                    bot.level().setBlockAndUpdate(next, Blocks.IRON_ORE.defaultBlockState());
+                    bot.snapTo(Vec3.atBottomCenterOf(next.north(3)), 0, 0);
+                    bot.setOnGround(true);
+                    owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(next));
+                    for (var reply : List.of("{\"plans\":{}}", """
+                            {"plans":{"b1":[{"action":"clarify","target":"self","count":0}]}}""")) {
+                        test.assertValueEqual(AiCommand.dispatch(owner.player, order), 1, owner.message);
+                        attempts.getLast().complete(reply);
+                        manager.requests().tick();
+                        test.assertTrue(slot.pending().isEmpty() && slot.active().isEmpty(), slot.status());
+                        test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 1, owner.message);
+                        test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {stop}"), 1, owner.message);
+                    }
+                    bot.snapTo(Vec3.atBottomCenterOf(root.east(2).south()), 0, 0);
+                    bot.setOnGround(true);
+                    test.assertTrue(bot.distanceToSqr(owner.player) > 12.25, "Already home");
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, order), 1, owner.message);
+                    attempts.getLast().complete("""
+                            {"plans":{"b1":[{"action":"return_to_owner","target":"owner","count":0},
+                            {"action":"mine_iron","target":"pointed","count":1}]}}""");
+                    manager.requests().tick();
+                    test.assertValueEqual(slot.plan().size(), 2, slot.status());
+                    test.assertValueEqual(slot.plan().getFirst().action(), "return_to_owner", slot.status());
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {stop}"), 1, owner.message);
+                    owner.player.snapTo(Vec3.atBottomCenterOf(root.east(2)), 0, 0);
+                }).thenExecuteAfter(3, () -> {
+                    test.assertTrue(manager.guard().allowHandoff(ID, null), "Handoff obstructed");
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 0, owner.message);
+                    test.assertTrue(owner.message.contains("No verified mining drops"), owner.message);
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 0, "Replay");
+                }).thenExecuteAfter(2, () -> {
+                    test.assertValueEqual(inventory.countItem(Items.RAW_IRON), 6, "Tossed a previous trip's drops");
+                    test.assertTrue(bot.level().getBlockState(next).is(Blocks.IRON_ORE), "Mined after stop");
+                    test.assertTrue(bot.level().getEntitiesOfClass(ItemEntity.class, new AABB(root).inflate(5)).isEmpty(),
+                            "Unexpected drop");
+                });
     }
 
     private static void prepare(OverheadTest.Viewer owner, ServerPlayer bot, BlockPos root) {

@@ -24,6 +24,7 @@ import net.minecraft.server.level.ServerPlayer;
 /** Server thread only. Fixed orders and resolved plans share acceptance, preparation and execution. */
 public final class Runner {
     private static final String STOPPED = " Previous construction, mining or delivery stopped for safety.";
+    private static final String NO_ORE = "No ore assigned.";
     private enum Phase { IDLE, NEXT, STARTED }
 
     /** Owned by the online session. Receipts survive a change of task but never a new lifetime. */
@@ -86,19 +87,23 @@ public final class Runner {
             int share = total / ids.size() + (i < total % ids.size() ? 1 : 0);
             int start = assigned;
             assigned += share;
-            if (share == 0 || vein != null && start >= vein.size()) {
-                messages.add(name + " · No ore assigned.");
-                continue;
-            }
-            if (slot == null || !sessions.guard().safeToResume(id)) {
-                messages.add(name + " · Offline or unsafe to mine.");
+            boolean unassigned = share == 0 || vein != null && start >= vein.size();
+            if (unassigned || slot == null || !sessions.guard().safeToResume(id)) {
+                // A named change of orders withdraws hazardous work even without a new assignment.
+                boolean stopped = slot != null && slot.refuse(slot.prepare(request));
+                String reason = unassigned ? NO_ORE : "Offline or unsafe to mine.";
+                messages.add(name + " · " + reason + (stopped ? STOPPED : ""));
                 continue;
             }
             var ticket = slot.prepare(request);
             try {
                 var order = new Step("mine_iron", "pointed", total);
                 var lock = capture(ticket, order, false);
-                if (vein == null) vein = lock.positions();
+                if (vein == null) {
+                    vein = lock.positions();
+                    // Earlier unavailable workers still count toward the offset of this first sample.
+                    if (start >= vein.size()) throw new IllegalArgumentException(NO_ORE);
+                }
                 if (!slot.promote(ticket, List.of(order))) throw invalid();
                 if (!lock.assign(ticket, vein, start, Math.min(assigned, vein.size()))) throw invalid();
                 var step = new Step("mine_iron", "pointed", lock.positions().size());
@@ -256,7 +261,10 @@ public final class Runner {
             }
             if (!slot.accept(ticket, plan)) throw invalid();
             job.target = target;
-            return start(slot, ticket, job);
+            String message = start(slot, ticket, job);
+            // A return before mining starts a new trip too. Direct mining replaces drops only after its claim.
+            if (plan.stream().skip(1).anyMatch(step -> step.action().equals("mine_iron"))) job.forgetDrops();
+            return message;
         } catch (IllegalArgumentException failure) {
             slot.reject(ticket);
             slot.finish(ticket, State.BLOCKED, failure.getMessage());
