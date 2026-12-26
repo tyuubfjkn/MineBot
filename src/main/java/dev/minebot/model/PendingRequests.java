@@ -148,14 +148,26 @@ public final class PendingRequests {
                         if (!request.validTarget()) continue;
                         request.retried = true;
                         request.send();
-                    } else if (problem instanceof ModelClient.Failure failure
-                            && failure.kind() == ModelClient.Kind.BUSY) request.fail("Service busy.");
-                    else request.fail("Request failed.");
+                    } else request.fail(ownerReason(problem));
                 }
                 case CANCELLED -> request.fail("Request cancelled.");
                 case RUNNING -> { }
             }
         }
+    }
+
+    /** Owner-facing reasons never include provider diagnostics or administrator-only states. */
+    private static String ownerReason(Throwable problem) {
+        if (!(problem instanceof ModelClient.Failure failure)) return "Request failed.";
+        return switch (failure.kind()) {
+            case BUSY -> "Service busy.";
+            case BUDGET -> "Request allowance unavailable.";
+            case TIMEOUT -> "Request timed out.";
+            case RESPONSE -> "Unusable response.";
+            case CONNECTION -> "Request interrupted.";
+            case TEMPORARY -> "Service temporarily unavailable.";
+            default -> "Request failed.";
+        };
     }
 
     public void finish(UUID requestId, String result) {

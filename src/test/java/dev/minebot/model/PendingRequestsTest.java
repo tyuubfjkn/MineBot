@@ -118,7 +118,38 @@ class PendingRequestsTest implements PendingRequests.Access {
         assertTrue(slot.isCurrent(follow));
         assertEquals(1, notices.size());
         assertTrue(notices.getFirst().contains("{follow}"));
-        assertFalse(requests.status(slot).isBlank());
+        assertTrue(requests.status(slot).contains("timed out"));
+        assertTrue(notices.getFirst().contains("timed out"));
+    }
+
+    @Test void ownerSeesFailureReasonWithoutProviderDetails() {
+        checkFailure(Kind.BUDGET, 1, "Request allowance unavailable.");
+        checkFailure(Kind.RESPONSE, 1, "Unusable response.");
+        checkFailure(Kind.CONNECTION, 2, "Request interrupted.");
+        checkFailure(Kind.TEMPORARY, 2, "Service temporarily unavailable.");
+        checkFailure(Kind.BUSY, 1, "Service busy.");
+        checkFailure(Kind.AUTHENTICATION, 1, "Request failed.");
+        checkFailure(Kind.RATE_LIMITED, 1, "Request failed.");
+
+        order();
+        sent.getLast().reply.completeExceptionally(new IllegalStateException("private provider detail"));
+        requests.tick();
+        assertEquals(" · Request failed.", requests.status(slot));
+        assertFalse(notices.getLast().contains("private provider detail"));
+    }
+
+    private void checkFailure(Kind kind, int attempts, String reason) {
+        int before = sent.size();
+        int messages = notices.size();
+        order();
+        for (int i = 0; i < attempts; i++) {
+            assertTrue(sent.getLast().reply.completeExceptionally(new ModelClient.Failure(kind)));
+            requests.tick();
+        }
+        assertEquals(before + attempts, sent.size());
+        assertEquals(messages + 1, notices.size());
+        assertEquals(" · " + reason, requests.status(slot));
+        assertEquals(reason + " Try a fixed command such as {follow} or {stop}.", notices.getLast());
     }
 
     @Test void noRetryForAuthBudgetBadDataOrObsoleteOrders() {
