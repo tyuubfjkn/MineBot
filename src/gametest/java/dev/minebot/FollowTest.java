@@ -4,6 +4,7 @@ import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.command.AiCommand;
 import dev.minebot.nav.FollowTask;
+import dev.minebot.nav.TimedFollow;
 import dev.minebot.task.Outcome.State;
 import dev.minebot.task.Step;
 import dev.minebot.task.Ticket;
@@ -113,6 +114,23 @@ public final class FollowTest {
         test.assertValueEqual(slot.outcome().state(), State.BLOCKED, "Did not report blocked path");
         var view = manager.watch().capture(owner.player, id);
         test.assertTrue(view.terrain().get(start.east().below()).hazard(), "Ice missing from snapshot");
+        var ticket = slot.begin(UUID.randomUUID());
+        test.assertTrue(slot.accept(ticket, List.of(new Step("follow", "owner", 0))), "Follow rejected");
+        owner.message = "";
+        slowDeadEnd(test, new TimedFollow(manager), ticket, 0);
+    }
+
+    private void slowDeadEnd(GameTestHelper test, TimedFollow walk, Ticket ticket, int age) {
+        var slot = manager.task(ticket.bot()).orElseThrow();
+        var bot = manager.body(ticket.bot()).orElseThrow();
+        var result = walk.tick(ticket, owner.player, 200);
+        test.assertTrue(bot.blockPosition().equals(start) && bot.zza == 0, "Entered ice during slow ticks");
+        if (result.state() != State.BLOCKED) {
+            test.assertTrue(age < 24 && slot.isCurrent(ticket), "Missed dead end at five ticks per second");
+            test.runAfterDelay(1, () -> slowDeadEnd(test, walk, ticket, age + 1));
+            return;
+        }
+        test.assertTrue(age >= 15 && owner.message.contains("safe route"), "Early or silent dead end");
         for (int x = 1; x <= 7; x++)
             test.getLevel().setBlockAndUpdate(start.east(x).below(), Blocks.STONE.defaultBlockState());
         test.startSequence().thenExecuteAfter(5, () -> {
@@ -282,10 +300,44 @@ public final class FollowTest {
                     && !slot.finish(ticket, State.BLOCKED, "stale") && slot.isCurrent(replacement),
                     "An old skill interrupted retreat");
             command(test, "stop");
-            test.succeed();
+            resumeAfterServerGap(test);
             return;
         }
         test.assertTrue(ticks < 80 && result.state() == State.RUNNING, "Cannot approach " + result);
         test.runAfterDelay(1, () -> stance(test, movement, ticket, ticks + 1));
+    }
+
+    private void resumeAfterServerGap(GameTestHelper test) {
+        // Reopen the road and issue a fresh follow. The previous retreat must stay stopped.
+        for (int z = -3; z <= 3; z++)
+            for (int y = 0; y <= 1; y++)
+                test.getLevel().setBlockAndUpdate(start.offset(94, y, z), Blocks.AIR.defaultBlockState());
+        var bot = manager.body(ID).orElseThrow();
+        var slot = manager.task(ID).orElseThrow();
+        var ticket = slot.begin(UUID.randomUUID());
+        test.assertTrue(slot.accept(ticket, List.of(new Step("follow", "owner", 0))), "Follow rejected");
+        var walk = new TimedFollow(manager);
+        var initial = bot.position();
+        test.runAfterDelay(1, () -> checkGap(test, walk, ticket, initial, 1));
+    }
+
+    private void checkGap(GameTestHelper test, TimedFollow walk, Ticket ticket, Vec3 initial, int tick) {
+        var slot = manager.task(ID).orElseThrow();
+        var bot = manager.body(ID).orElseThrow();
+        int elapsed = tick == 12 ? 3250 : 50;
+        if (tick == 12) test.assertTrue(bot.position().distanceTo(initial) > 1,
+                "Expected active movement before scheduling gap");
+        walk.tick(ticket, owner.player, elapsed);
+        test.assertTrue(slot.isCurrent(ticket), "Follow stopped after " + elapsed + " ms: " + slot.status());
+        if (tick <= 12 || bot.distanceToSqr(owner.player) > 12.25) {
+            test.assertTrue(tick < 160, "Did not reach owner after scheduling gap");
+            test.runAfterDelay(1, () -> checkGap(test, walk, ticket, initial, tick + 1));
+            return;
+        }
+        command(test, "stop");
+        test.assertValueEqual(walk.tick(ticket, owner.player, 3250).state(), State.CANCELLED,
+                "Stopped follow restarted");
+        test.assertTrue(slot.held() && bot.zza == 0, "Stopped follow still moving");
+        test.succeed();
     }
 }
