@@ -4,6 +4,7 @@ import dev.minebot.bot.BotRegistry.Binding;
 import dev.minebot.carpet.ActionDriver;
 import dev.minebot.carpet.CarpetBody;
 import dev.minebot.display.OverheadStatus;
+import dev.minebot.model.ModelClient;
 import dev.minebot.skill.Bridge;
 import dev.minebot.survival.Needs;
 import dev.minebot.survival.Vitals;
@@ -39,9 +40,10 @@ public final class SessionManager {
         private final BodyIdentity identity;
         private final BotRegistry registry;
         private final WorkPolicy policy;
+        private final ModelClient model;
         private boolean bound;
 
-        private Prepared(Path config, Path world) throws IOException {
+        private Prepared(Path config, Path world, Path data) throws IOException {
             this.world = world;
             identity = new BodyIdentity(world);
             profiles = ProfileStore.open(world);
@@ -49,8 +51,9 @@ public final class SessionManager {
                 var key = world.getFileName().toString();
                 registry = BotRegistry.load(config, key, profiles, identity);
                 policy = WorkPolicy.load(config.resolveSibling("policy.json"), key);
+                model = ModelClient.open(config.resolveSibling("policy.json"), data);
             } catch (IOException | RuntimeException ex) {
-                close();
+                profiles.close();
                 throw ex;
             }
         }
@@ -64,12 +67,19 @@ public final class SessionManager {
             return new SessionManager(server, this, io);
         }
 
-        @Override public void close() { profiles.close(); }
+        @Override public void close() {
+            model.close();
+            profiles.close();
+        }
     }
 
     /** IO worker only. Bind on the server thread when ready, or close off-thread if the server stopped first. */
     public static Prepared prepare(Path config, Path world) throws IOException {
-        return new Prepared(config, world.toAbsolutePath().normalize());
+        return prepare(config, world, world.toAbsolutePath().normalize().resolveSibling("minebot-data"));
+    }
+
+    public static Prepared prepare(Path config, Path world, Path data) throws IOException {
+        return new Prepared(config, world.toAbsolutePath().normalize(), data);
     }
 
     private final class Session {
@@ -121,6 +131,7 @@ public final class SessionManager {
     }
 
     public BotRegistry registry() { requireThread(); return data.registry; }
+    public ModelClient model() { requireThread(); return data.model; }
     public Runner runner() { requireThread(); return runner; }
     public WorldWatch watch() { requireThread(); return watch; }
     public WorkZone workZone() { requireThread(); return workZone; }
@@ -353,6 +364,7 @@ public final class SessionManager {
         requireThread();
         if (stopped) return;
         stopped = true;
+        data.model.close();
         for (Session session : List.copyOf(sessions.values())) {
             // A crash also calls stopServer, but without halt() clearing the running flag.
             if (server.isStopped() && server.isRunning()) finish(session);

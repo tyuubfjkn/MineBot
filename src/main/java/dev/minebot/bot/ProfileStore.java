@@ -83,7 +83,12 @@ public final class ProfileStore implements AutoCloseable {
 
     /** Strict startup configuration. Duplicate members are ambiguous even inside a deny list. */
     public static JsonObject readObject(Path file) throws IOException {
-        try (var reader = new JsonReader(Files.newBufferedReader(file))) {
+        return readObject(Files.newBufferedReader(file));
+    }
+
+    /** Consumes and closes a strict JSON source, rejecting duplicate keys at any depth. */
+    public static JsonObject readObject(java.io.Reader source) throws IOException {
+        try (var reader = new JsonReader(source)) {
             reader.setStrictness(Strictness.STRICT);
             JsonElement document = readValue(reader, 0);
             if (reader.peek() != JsonToken.END_DOCUMENT || !document.isJsonObject())

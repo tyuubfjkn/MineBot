@@ -73,9 +73,10 @@ public final class TripTest {
                          "camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}}]}
                         """.formatted(name, ID.value(), ownerId, camp.getX(), camp.getY(), camp.getZ()));
                 Files.writeString(dir.resolve("policy.json"), """
-                        {"enableAI":false,"allowedWorlds":["%s"],"allowedRegions":[{"world":"%s","dimension":"minecraft:overworld",
+                        {"enableAI":false,"administrators":["%s"],"allowedWorlds":["%s"],
+                        "allowedRegions":[{"world":"%s","dimension":"minecraft:overworld",
                         "min":[%d,%d,%d],"max":[%d,%d,%d]}],"deniedRegions":[]}
-                        """.formatted(name, name, camp.getX() - 6, camp.getY() - 1, camp.getZ() - 5,
+                        """.formatted(ownerId, name, name, camp.getX() - 6, camp.getY() - 1, camp.getZ() - 5,
                                 camp.getX() + 11, camp.getY() + 2, camp.getZ() + 7));
                 return SessionManager.prepare(config, world);
             } catch (IOException ex) {
@@ -116,6 +117,9 @@ public final class TripTest {
             @Override public void connectFailed(URI uri, SocketAddress address, IOException failure) {}
         });
         command("status", 1);
+        test.assertTrue(owner.message.contains("Not configured"), "Missing local model status for administrator");
+        test.assertValueEqual(AiCommand.dispatch(visitor.player, "MineBot {status}"), 0, "Visitor received status");
+        test.assertFalse(visitor.message.contains("Not configured"), "Visitor saw administrator-only details");
         command("follow", 1);
         command("wait", 1);
         command("return", 1);

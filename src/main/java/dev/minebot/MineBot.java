@@ -37,10 +37,11 @@ public final class MineBot implements ModInitializer {
         CommandRegistrationCallback.EVENT.register((dispatcher, context, selection) -> AiCommand.register(dispatcher));
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
             Path config = FabricLoader.getInstance().getConfigDir().resolve("minebot/bots.json");
+            Path data = FabricLoader.getInstance().getGameDir().resolve("minebot-data");
             Path world = server.getWorldPath(LevelResource.ROOT);
             LOADING.put(server, CompletableFuture.supplyAsync(() -> {
                 try {
-                    return Files.notExists(config) ? null : SessionManager.prepare(config, world);
+                    return Files.notExists(config) ? null : SessionManager.prepare(config, world, data);
                 } catch (IOException ex) {
                     throw new UncheckedIOException(ex);
                 }

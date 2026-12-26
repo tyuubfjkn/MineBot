@@ -92,6 +92,8 @@ public final class AiCommand {
                     var preview = manager.resume(owner, id);
                     if (preview != null) return "awaiting confirmation. " + preview;
                 }
+                String model = action == SessionAction.STATUS
+                        ? manager.model().status(owner).map(text -> " · Model · " + text).orElse("") : "";
                 var bot = manager.body(id).orElse(null);
                 if (bot != null) {
                     var slot = manager.task(id).orElseThrow();
@@ -99,8 +101,11 @@ public final class AiCommand {
                     var gaps = Needs.observe(bot, vitals, slot.pause().map(SupplyPause::gaps).orElse(Map.of()));
                     return "online · " + StatusText.details(slot, vitals, manager.guard().alert(id).name())
                             + (gaps.isEmpty() ? "" : " · " + Needs.describe(gaps))
-                            + " · " + Vitals.equipment(bot);
+                            + " · " + Vitals.equipment(bot) + model;
                 }
+                var state = manager.state(id);
+                return (state == SessionManager.State.ONLINE ? "unavailable" : state.name().toLowerCase(Locale.ROOT))
+                        + model;
             }
         }
         var state = manager.state(id);

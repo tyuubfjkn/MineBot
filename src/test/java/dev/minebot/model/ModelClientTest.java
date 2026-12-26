@@ -1,0 +1,353 @@
+package dev.minebot.model;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import com.google.gson.JsonParser;
+import dev.minebot.command.Envelope;
+import dev.minebot.model.ModelClient.Kind;
+import dev.minebot.world.Observation;
+import java.net.http.HttpClient;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.*;
+import javax.net.ssl.SSLContext;
+import net.minecraft.world.phys.Vec3;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class ModelClientTest {
+    private static final UUID ADMIN = UUID.randomUUID();
+    private static final UUID PLAYER = UUID.randomUUID();
+    private static final String POLICY = """
+            {"administrators":["%s"],"allowedPlayers":["%s"],"enableAI":true,
+             "maxConcurrentRequests":1,"dailyRequestLimit":2,"maxOutputTokens":173}
+            """.formatted(ADMIN, PLAYER);
+    private static final String CANARY = UUID.randomUUID().toString();
+    private static final IntentInput INPUT = IntentInput.from(new Envelope("Lime,Blue", "Lime, follow me. Blue, wait here."),
+            new Observation(Vec3.ZERO, new Vec3(10002, 53, 10003), 0, 0, Map.of()));
+    private static final String PLAN = """
+            {"plans":{"b1":[{"action":"follow","target":"owner","count":0}],"b2":[{"action":"wait","target":"self","count":0}]}}""";
+    private static final String REPLY = """
+            {"choices":[{"message":{"content":"%s"}}]}""".formatted(PLAN.replace("\"", "\\\""));
+    private static SSLContext tls;
+    @TempDir Path dir;
+
+    @BeforeAll static void certificate(@TempDir Path temp) throws Exception {
+        tls = FakeEndpoint.tls(temp);
+    }
+
+    private ModelClient open(FakeEndpoint server, String policy) throws Exception {
+        var file = Files.writeString(dir.resolve("policy.json"), policy);
+        return ModelClient.open(file, dir.resolve("data"), () -> dir,
+                () -> HttpClient.newBuilder().sslContext(server.context));
+    }
+
+    private void pair(String url, boolean verified) throws Exception {
+        var id = UUID.randomUUID();
+        Files.writeString(dir.resolve("provider.json"), """
+                {"id":"%s","endpoint":"%s","model":"test-v1","verified":%s}
+                """.formatted(id, url, verified));
+        Files.writeString(dir.resolve("api-key"), id + "\n" + CANARY + "\n");
+    }
+
+    private void checkStatus(ModelClient client, String expected) {
+        assertEquals(expected, client.status(ADMIN).orElseThrow());
+        assertTrue(client.status(PLAYER).isEmpty());
+        assertTrue(client.status(UUID.randomUUID()).isEmpty());
+    }
+
+    @Test void statusDoesNotSpend() throws Exception {
+        try (var server = new FakeEndpoint(tls)) {
+            pair(server.url(), false);
+            try (var client = open(server, POLICY)) {
+                for (int i = 0; i < 10; i++) checkStatus(client, "Configured, unverified");
+                assertEquals(0, server.requests.size());
+                assertFalse(Files.exists(dir.resolve("data/usage.json")));
+                assertFalse(client.allowed(ADMIN));
+                assertTrue(client.allowed(PLAYER));
+            }
+        }
+    }
+
+    private CompletableFuture<String> send(ModelClient client) {
+        return client.submit(PLAYER, UUID.randomUUID(), INPUT).toCompletableFuture();
+    }
+
+    private void fails(CompletableFuture<String> result, Kind kind, boolean retryable) {
+        var error = assertThrows(ExecutionException.class, () -> result.get(8, TimeUnit.SECONDS));
+        var failure = assertInstanceOf(ModelClient.Failure.class, error.getCause());
+        assertEquals(kind, failure.kind());
+        assertEquals(retryable, failure.retryable());
+        assertNull(failure.getCause());
+        var logged = new java.io.StringWriter();
+        error.printStackTrace(new java.io.PrintWriter(logged));
+        assertFalse(logged.toString().contains(CANARY));
+    }
+
+    @Test void noProviderAccessWithMissingOrUnsafePolicy() throws Exception {
+        for (var policy : List.of("{}", POLICY.replace("true", "false"), POLICY.replace("true", "\"true\""),
+                POLICY.replace(":173", ":0"), POLICY.replace(":1,", ":0,"),
+                POLICY.replace(":2,", ":0,"), POLICY.replace(":2,", ":1.2,"),
+                POLICY.replace("\"dailyRequestLimit\":2,", ""), POLICY.replace(":2,", ":\"2\","),
+                POLICY.replace(":2,", ":2,\"dailyRequestLimit\":1,"),
+                POLICY.replace(PLAYER.toString(), "1-1-1-1-1"), POLICY.replace(PLAYER.toString(), ""))) {
+            var path = Files.writeString(dir.resolve("policy.json"), policy);
+            try (var client = ModelClient.open(path, dir.resolve("data"),
+                    () -> fail("Provider path touched"), () -> fail("HTTP initialized"))) {
+                assertFalse(client.allowed(PLAYER));
+                fails(send(client), Kind.DISABLED, false);
+            }
+        }
+        assertFalse(Files.exists(dir.resolve("data")));
+    }
+
+    @Test void missingMismatchedAndInsecureProvidersStayDisabled() throws Exception {
+        try (var server = new FakeEndpoint(tls)) {
+            for (var invalid : List.of("missing", "mismatch", "extra", "insecure", "query", "duplicate")) {
+                var key = dir.resolve("api-key");
+                pair(server.url(), true);
+                switch (invalid) {
+                    case "missing" -> Files.delete(key);
+                    case "mismatch" -> Files.writeString(key, UUID.randomUUID() + "\n" + CANARY + "\n");
+                    case "extra" -> Files.writeString(key, Files.readString(key) + "x\n");
+                    case "insecure" -> pair(server.url().replace("https:", "http:"), true);
+                    case "query" -> pair(server.url() + "?debug=true", true);
+                    case "duplicate" -> {
+                        var file = dir.resolve("provider.json");
+                        Files.writeString(file, Files.readString(file).replace("{", "{\"verified\":true,"));
+                    }
+                }
+                try (var client = open(server, POLICY)) {
+                    checkStatus(client, "Not configured");
+                    fails(send(client), Kind.DISABLED, false);
+                }
+            }
+            assertTrue(server.requests.isEmpty());
+        }
+    }
+
+    @Test void sendsOnlyMaskedAssignmentsAndHonorsTheTokenCeiling() throws Exception {
+        try (var server = new FakeEndpoint(tls)) {
+            pair(server.url(), false);
+            server.replies.add(new FakeEndpoint.Reply(200, REPLY, null, null));
+            try (var client = open(server, POLICY)) {
+                fails(client.submit(ADMIN, UUID.randomUUID(), INPUT).toCompletableFuture(), Kind.DENIED, false);
+                assertEquals(PLAN, send(client).get(8, TimeUnit.SECONDS));
+                checkStatus(client, "Last request succeeded");
+            }
+            assertEquals(1, server.requests.size());
+            var req = server.requests.remove();
+            assertEquals("POST", req.method());
+            assertTrue(("Bearer " + CANARY).equals(req.bearer()));
+            var body = JsonParser.parseString(req.body()).getAsJsonObject();
+            assertEquals("test-v1", body.get("model").getAsString());
+            assertEquals(173, body.get("max_tokens").getAsInt());
+            var messages = body.getAsJsonArray("messages");
+            assertEquals("system", messages.get(0).getAsJsonObject().get("role").getAsString());
+            assertEquals("b1, follow me. b2, wait here.", messages.get(1).getAsJsonObject().get("content").getAsString());
+            for (var hidden : List.of(CANARY, "Blue", "Lime", "10002", "10003", PLAYER.toString(), ADMIN.toString()))
+                assertFalse(req.body().contains(hidden));
+            pair(server.url(), false);
+            try (var rotated = open(server, POLICY)) { checkStatus(rotated, "Configured, unverified"); }
+            pair(server.url(), true);
+            try (var verified = open(server, POLICY)) { checkStatus(verified, "Last request succeeded"); }
+            assertTrue(server.requests.isEmpty());
+        }
+    }
+
+    @Test void errorsCannotLeakOrRedirect() throws Exception {
+        try (var server = new FakeEndpoint(tls); var other = new FakeEndpoint(tls)) {
+            pair(server.url(), false);
+            try (var client = open(server, POLICY.replace(":2,", ":12,"))) {
+                for (int code : List.of(401, 403, 429, 307, 308, 400, 503, 200)) {
+                    server.replies.add(new FakeEndpoint.Reply(code, CANARY, other.url(), null));
+                    fails(send(client), switch (code) {
+                        case 401, 403 -> Kind.AUTHENTICATION;
+                        case 429 -> Kind.RATE_LIMITED;
+                        case 503 -> Kind.TEMPORARY;
+                        default -> Kind.RESPONSE;
+                    }, code == 503);
+                    checkStatus(client, switch (code) {
+                        case 401, 403 -> "Authentication failed";
+                        case 429 -> "Rate limited";
+                        default -> "Connection failed";
+                    });
+                }
+            }
+            assertEquals(8, server.requests.size());
+            assertTrue(other.requests.isEmpty());
+        }
+    }
+
+    @Test void refusedConnectionIsBoundedAndCharged() throws Exception {
+        var server = new FakeEndpoint(tls);
+        try (server) { pair(server.url(), false); }
+        try (var client = open(server, POLICY.replace(":2,", ":1,"))) {
+            fails(send(client), Kind.CONNECTION, true);
+            checkStatus(client, "Connection failed");
+            fails(send(client), Kind.BUDGET, false);
+        }
+    }
+
+    @Test void prechargesRetriesAcrossRestartAndFailsClosedOnCorruption() throws Exception {
+        try (var server = new FakeEndpoint(tls)) {
+            pair(server.url(), true);
+            var id = UUID.randomUUID();
+            var file = dir.resolve("data/usage.json");
+            for (int n = 1; n <= 2; n++) {
+                server.replies.add(new FakeEndpoint.Reply(503, CANARY, null, null));
+                try (var client = open(server, POLICY)) {
+                    fails(client.submit(PLAYER, id, INPUT).toCompletableFuture(), Kind.TEMPORARY, true);
+                }
+                var json = JsonParser.parseString(Files.readString(file)).getAsJsonObject();
+                assertEquals(n, json.get("requests").getAsInt());
+                assertEquals(2, json.size());
+            }
+            try (var client = open(server, POLICY)) { fails(send(client), Kind.BUDGET, false); }
+            Files.writeString(file, "{\"date\":\"2025-01-01\",\"requests\":-1}");
+            try (var client = open(server, POLICY)) { fails(send(client), Kind.BUDGET, false); }
+            assertEquals(2, server.requests.size());
+        }
+    }
+
+    @Test void utcBoundaryRollsForwardButClockRollbackNeverReopens() {
+        var id = UUID.randomUUID();
+        var clock = Clock.fixed(Instant.parse("2026-12-31T23:59:59Z"), ZoneOffset.ofHours(8));
+        var first = new Budget(dir, 1, clock);
+        assertTrue(first.tryAcquire(PLAYER, id));
+        assertFalse(first.tryAcquire(PLAYER, id));
+        assertTrue(new Budget(dir, 1, Clock.offset(clock, java.time.Duration.ofSeconds(1))).tryAcquire(PLAYER, id));
+        assertFalse(first.tryAcquire(PLAYER, id));
+    }
+
+    @Test void stalledBodyTimesOutBusyIsImmediateAndCapacityRecovers() throws Exception {
+        try (var server = new FakeEndpoint(tls)) {
+            pair(server.url(), true);
+            var hold = new CountDownLatch(1);
+            server.replies.add(new FakeEndpoint.Reply(200, REPLY, null, hold));
+            server.replies.add(new FakeEndpoint.Reply(200, REPLY, null, null));
+            try (var client = open(server, POLICY.replace("{", "{\"noResponseTimeoutMs\":1500,"))) {
+                assertEquals(1500, client.noResponseTimeoutMs());
+                var pending = send(client);
+                assertNotNull(server.requests.poll(5, TimeUnit.SECONDS));
+                assertFalse(pending.isDone());
+                assertTrue(Files.exists(dir.resolve("data/usage.json")));
+                var busy = send(client);
+                assertTrue(busy.isDone());
+                fails(busy, Kind.BUSY, false);
+                fails(pending, Kind.TIMEOUT, true);
+                assertEquals(PLAN, send(client).get(5, TimeUnit.SECONDS));
+                hold.countDown();
+                checkStatus(client, "Last request succeeded");
+                assertEquals(1, server.requests.size());
+            } finally {
+                hold.countDown();
+            }
+        }
+    }
+
+    @Test void malformedAndOversizedRepliesCannotBecomePlans() throws Exception {
+        try (var server = new FakeEndpoint(tls)) {
+            pair(server.url(), false);
+            try (var client = open(server, POLICY.replace(":2,", ":10,"))) {
+                var full = REPLY + " ".repeat(65536 - REPLY.length());
+                server.replies.add(new FakeEndpoint.Reply(200, full, null, null));
+                assertEquals(PLAN, send(client).get(5, TimeUnit.SECONDS));
+                for (var bad : List.of(full + " ", REPLY + "{}", REPLY.replace("{\"choices\"", "{\"choices\":[],\"choices\""),
+                        REPLY.replace("\"message\"", "\"finish_reason\":\"length\",\"message\""),
+                        "{\"choices\":[{\"message\":{\"content\":42}}]}")) {
+                    server.replies.add(new FakeEndpoint.Reply(200, bad, null, null));
+                    fails(send(client), Kind.RESPONSE, false);
+                }
+            }
+        }
+    }
+
+    @Test void stalledUnauthorizedBodyDoesNotTriggerARetry() throws Exception {
+        try (var server = new FakeEndpoint(tls)) {
+            pair(server.url(), true);
+            var hold = new CountDownLatch(1);
+            server.replies.add(new FakeEndpoint.Reply(401, CANARY, null, hold));
+            try (var client = open(server, POLICY.replace("{", "{\"noResponseTimeoutMs\":1500,"))) {
+                fails(send(client), Kind.AUTHENTICATION, false);
+                checkStatus(client, "Authentication failed");
+                assertEquals(1, server.requests.size());
+            } finally {
+                hold.countDown();
+            }
+        }
+    }
+
+    @Test void parallelAttemptsCannotRaceTheLastAllowance() throws Exception {
+        try (var server = new FakeEndpoint(tls)) {
+            pair(server.url(), false);
+            server.replies.add(new FakeEndpoint.Reply(200, REPLY, null, null));
+            try (var client = open(server, POLICY.replace(":1,", ":6,").replace(":2,", ":1,"))) {
+                var requests = java.util.stream.IntStream.range(0, 6).mapToObj(i -> send(client)).toList();
+                int accepted = 0;
+                for (var request : requests) {
+                    try {
+                        assertEquals(PLAN, request.get(8, TimeUnit.SECONDS));
+                        accepted++;
+                    } catch (ExecutionException refused) {
+                        fails(request, Kind.BUDGET, false);
+                    }
+                }
+                assertEquals(1, accepted);
+                assertEquals(1, server.requests.size());
+            }
+        }
+    }
+
+    @Test void rejectsAnErrorDisguisedAsAnHttpSuccess() throws Exception {
+        try (var server = new FakeEndpoint(tls)) {
+            pair(server.url(), true);
+            var bad = REPLY.replaceFirst("\\{", "{\"error\":{\"message\":\"" + CANARY + "\"},");
+            server.replies.add(new FakeEndpoint.Reply(200, bad, null, null));
+            try (var client = open(server, POLICY)) {
+                fails(send(client), Kind.RESPONSE, false);
+                checkStatus(client, "Connection failed");
+            }
+        }
+    }
+
+    @Test void prematureEofIsADisconnectEvenAfterSuccessHeaders() throws Exception {
+        try (var server = new FakeEndpoint(tls)) {
+            pair(server.url(), false);
+            server.replies.add(new FakeEndpoint.Reply(200, REPLY, null, null, 5000));
+            try (var client = open(server, POLICY)) {
+                fails(send(client), Kind.CONNECTION, true);
+                checkStatus(client, "Connection failed");
+                assertEquals(1, server.requests.size());
+            }
+        }
+    }
+
+    @Test void cancellationAndShutdownDoNotWaitForTheProvider() throws Exception {
+        try (var server = new FakeEndpoint(tls)) {
+            pair(server.url(), false);
+            var hold = new CountDownLatch(1);
+            var client = open(server, POLICY);
+            try (client) {
+                for (int i = 0; i < 2; i++) {
+                    server.replies.add(new FakeEndpoint.Reply(200, REPLY, null, hold));
+                    var pending = send(client);
+                    assertNotNull(server.requests.poll(5, TimeUnit.SECONDS));
+                    if (i == 0) assertTrue(pending.cancel(true));
+                    else client.close();
+                    assertTrue(pending.isCancelled());
+                }
+                fails(send(client), Kind.CLOSED, false);
+            } finally {
+                hold.countDown();
+            }
+        }
+    }
+}
