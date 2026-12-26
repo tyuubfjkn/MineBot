@@ -41,7 +41,7 @@
 
 ## 多个伙伴
 
-多个名字用英文逗号分隔，逗号两侧不加空格。`all` 代表你有权控制的所有伙伴。以下示例假定你有两名伙伴，分别叫 MineBot 和 Nova。
+多个名字用英文逗号分隔，逗号两侧不加空格。`all` 代表你有权控制的所有伙伴。以下示例假定你已[登记并分别叫来两名伙伴](testing/team.md)，分别叫 MineBot 和 Nova。
 
 ```text
 /ai MineBot {follow}
@@ -49,14 +49,18 @@
 /ai MineBot,Nova {follow}
 /ai all {follow}
 /ai MineBot {stop}
+/ai Nova {status}
 /ai all {stop}
+/ai all {leave}
 ```
 
-`/ai MineBot {stop}` 只停指定伙伴。`/ai all {stop}` 停止你有权控制的所有伙伴，无需等模型回复。
+`/ai MineBot {stop}` 只停指定伙伴。`/ai all {stop}` 停止你有权控制的所有伙伴，无需等模型回复。即使你在等多人任务的回复，也可以先停一位，其他人的任务继续。
+
+名单里的同一个名字只算一次。有空项、陌生名字或别人的伙伴时，整条指令都会被拒绝。可一起下达 `follow`、`return`、`retreat`、`wait`、`stop`、`status`、`deliver` 和 `leave`。上线、改名、恢复原名、皮肤管理、缺料续作和确认搭桥时只点名一位。这样可以明确谁要上线、换肤或动用背包。
 
 ## 英文自然语言
 
-服主先[配置模型和用量](api-key.md)。想验证连接，先试 `/ai MineBot {Please follow me.}`。第一次用一句话采铁，请参照[站位和拾取说明](testing/english.md)。两个伙伴同时分工还需要多人调度功能。
+服主先[配置模型和用量](api-key.md)。想验证连接，先试 `/ai MineBot {Please follow me.}`。第一次用一句话采铁，请参照[站位和拾取说明](testing/english.md)。多人分工时，把两个名字都写在花括号前，再在里面用英文分别说清要做的事。先把准星对准被允许开采的铁矿。
 
 ```text
 /ai MineBot {Mine three blocks from this iron vein, then come back and give me the drops.}
