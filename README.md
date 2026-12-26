@@ -26,6 +26,7 @@ MineBot 是面向 Minecraft Java 版的 Fabric 服务端模组。玩家用英文
 | P1 行走 | 跟随、等待、返回、撤离、行走中改名和急停。已在主世界实测门洞、打开的木门、整格台阶、断崖和临时封路 | [路线与实测](docs/testing/navigation.md) |
 | P2 施工权限 | 允许区、禁区、准星选矿、原位换矿和区块重载。默认关闭方块改动 | [划定施工区](docs/testing/work-zone.md) |
 | P2 采铁 | 指向原矿后用 `/ai MineBot {mine iron 3}` 采铁。已验证生存挖掘、镐的消耗、补给、急停、物品容量和危险拦截 | [采矿说明与实测](docs/testing/mining.md) |
+| P2 交货 | 用 `/ai MineBot {deliver}` 交出最近一次采矿捡到的物品。已验证赠物分离、部分拾取、混堆、断线和重复交货 | [交货说明与实测](docs/testing/delivery.md) |
 
 [双客户端验收单](docs/testing/vanilla-clients.md)单独记录原版游戏画面。服务端观察连接无法判断名牌遮挡、皮肤和客户端实际渲染。测试均在本机隔离环境中进行。
 

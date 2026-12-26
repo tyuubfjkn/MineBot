@@ -4,7 +4,7 @@
 
 **每次输入 `/ai [BotName] {message}`**。把 `[BotName]` 换成当前名字，不输入方括号。保留英文花括号，里面填写英文口令或一句话。即使只有一个伙伴也要点名。
 
-从[示例配置](testing/first-join.md)开始时，第一条可以输入 `/ai MB-Scout {rename MineBot}`。当前已接入上线、改名、查询、[跟随和撤离](testing/navigation.md)、[急停](testing/stopping.md)、[补给续作](testing/supplies.md)与[采铁](testing/mining.md)。下表也列出开发中的玩法，[项目主页](../README.md)记录实际进度。
+从[示例配置](testing/first-join.md)开始时，第一条可以输入 `/ai MB-Scout {rename MineBot}`。当前已接入上线、改名、查询、[跟随和撤离](testing/navigation.md)、[急停](testing/stopping.md)、[补给续作](testing/supplies.md)、[采铁](testing/mining.md)与[交货](testing/delivery.md)。下表也列出开发中的玩法，[项目主页](../README.md)记录实际进度。
 
 普通聊天不会送给模型。名字不存在、没有权限、缺少花括号或内容为空时，服务器只提示用法。固定口令也不调用模型。只有通过检查的自然语言请求才需要推理。
 
@@ -24,7 +24,7 @@
 | `/ai MineBot {retreat}` | 放弃当前任务，跟随你撤离 |
 | `/ai MineBot {stop}` | 急停，清除该伙伴的动作、待处理的模型请求和施工确认 |
 | `/ai MineBot {mine iron 3}` | 从你指向的铁矿脉中最多挖 3 块，数量可选 1–8 |
-| `/ai MineBot {deliver}` | 交付本次采集到且尚未交付的物品 |
+| `/ai MineBot {deliver}` | 在主人 3.5 格以内[抛出本次已捡到、尚未交付的矿物](testing/delivery.md) |
 | `/ai MineBot {bridge 5}` | 预览一座 5 格长的圆石直桥，长度可选 1–5 |
 | `/ai MineBot {confirm}` | 在预览后 30 秒内确认搭桥 |
 
