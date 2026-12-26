@@ -31,6 +31,7 @@ MineBot 是面向 Minecraft Java 版的 Fabric 服务端模组。玩家用英文
 | P2 全程试玩 | 关闭模型，用固定口令从下矿走到交货，再搭桥。另用测试入口核实采矿、返回、交付三步能依次完成，中断会报告实收数量 | [从上线到交货](docs/testing/offline-trip.md) |
 | P3 英文请求 | 本地核对模型回复中的角色、顺序、指向和数量。已测试英文表达、否定句、歧义和错误回复 | [怎样核对英文请求](docs/testing/intent.md) |
 | P3 密钥设置 | 独立 Linux 工具支持隐藏输入、可选连接测试和轮换。已在临时环境验证文件权限及失败时保留旧配置 | [怎样添加 API Key](docs/api-key.md) · [向导实测](docs/testing/setup.md) |
+| P3 模型接口 | 服务端异步请求、权限、并发、用量和六种服主状态。已验证两次调用共用连接、慢回复、取消和重启后的计数 | [模型适配与实测](docs/testing/model-provider.md) |
 
 [双客户端验收单](docs/testing/vanilla-clients.md)单独记录原版游戏画面。服务端观察连接无法判断名牌遮挡、皮肤和客户端实际渲染。测试均在本机隔离环境中进行。
 

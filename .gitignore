@@ -48,6 +48,8 @@ usercache.json
 *.token
 api-key
 provider.json
+usage.json
+/minebot-data/
 secrets/
 local.properties
 
