@@ -176,7 +176,15 @@ public final class DelayedPlanTest {
             guest.player.snapTo(Vec3.atBottomCenterOf(ore.north(6)), 0, 0);
         }).thenExecuteAfter(2, () -> {
             test.assertTrue(slot.pending().isEmpty(), "Retained a bridge through an occupied walkway");
+            guest.player.snapTo(Vec3.atBottomCenterOf(ore.north(6).below()), 0, 0);
+            command("Build a one-block bridge.", 1);
             guest.player.snapTo(Vec3.atBottomCenterOf(ore.east(5)), 0, 0);
+        }).thenExecuteAfter(2, () -> {
+            attempts.getLast().complete(MINE.replace("mine_iron", "bridge_preview"));
+        }).thenExecuteAfter(2, () -> {
+            test.assertTrue(slot.isCurrent(original) && slot.pending().isEmpty(),
+                    "Reauthorized a bridge occupied at issue " + slot.status());
+            command("confirm", 0);
             owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore));
             command("mine the iron block I'm pointing at.", 1);
             guest.player.snapTo(Vec3.atBottomCenterOf(ore.above()), 0, 0);

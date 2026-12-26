@@ -26,6 +26,7 @@ public final class TargetLock implements AutoCloseable {
     private final Map<BlockPos, Long> generations = new LinkedHashMap<>();
     private List<BlockPos> positions = List.of();
     private boolean bridge;
+    private boolean occupiedAtIssue;
     private int requested;
     private Vec3 rayStart, rayEnd;
 
@@ -57,7 +58,7 @@ public final class TargetLock implements AutoCloseable {
             generations.put(pos, 0L);
             for (var face : Direction.values()) queue.add(pos.relative(face));
         }
-        positions = List.copyOf(generations.keySet());
+        finishCapture();
     }
 
     /** Lock the original lip and each empty destination, even while awaiting supplies. */
@@ -75,7 +76,14 @@ public final class TargetLock implements AutoCloseable {
             if (!sessions.workZone().permits(issued.bot(), pos)) return;
             generations.put(pos, 0L);
         }
+        finishCapture();
+    }
+
+    private void finishCapture() {
         positions = List.copyOf(generations.keySet());
+        // A player can vacate before the first monitor tick. Defer rejection to that ticket's
+        // pending check so a shared request keeps its other roles and fixed commands keep live warnings.
+        occupiedAtIssue = !positions.isEmpty() && occupied(sessions.body(issued.bot()).orElseThrow(), 0);
     }
 
     /** Every finished cell must have exactly the single observed placement, all others zero writes. */
@@ -122,8 +130,9 @@ public final class TargetLock implements AutoCloseable {
     /** Pointed first. This list never expands and does not authorize an effect. */
     public List<BlockPos> positions() { return positions; }
 
-    /** Only the issuance ray matters while waiting, even after the owner turns away. */
-    boolean rayBlocked(ServerPlayer bot, ServerPlayer owner) {
+    /** Preserve the first sample and keep watching the original ray even after the owner turns away. */
+    boolean obstructed(ServerPlayer bot, ServerPlayer owner) {
+        if (occupiedAtIssue || occupied(bot, 0)) return true;
         if (bridge) return false;
         var area = new AABB(rayStart, rayEnd).inflate(1);
         return !WorldWatch.loaded(level, area) || !level.getEntitiesOfClass(ServerPlayer.class, area, player -> {

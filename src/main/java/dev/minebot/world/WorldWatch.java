@@ -182,7 +182,7 @@ public final class WorldWatch {
 
     boolean obstructed(Ticket pending, ServerPlayer bot, ServerPlayer owner) {
         var target = targets.get(pending);
-        return target != null && (target.occupied(bot, 0) || target.rayBlocked(bot, owner));
+        return target != null && target.obstructed(bot, owner);
     }
 
     public void changed(ServerLevel level, BlockPos pos) {

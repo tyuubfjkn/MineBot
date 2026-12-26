@@ -151,10 +151,21 @@ public final class TeamTest {
         }).thenExecuteAfter(2, () -> {
             test.assertTrue(miner.active().isEmpty() && nova.active().isPresent(), "Revived blocked role on retry");
             test.assertValueEqual(nova.plan(), List.of(new Step("follow", "owner", 0)), "Lost valid follow");
+            command("all {stop}", 1);
+            guest.player.snapTo(Vec3.atBottomCenterOf(ore.above()), 0, 0);
+            command("TeamNova,TeamMiner" + ORDER, 1);
+            // Vacate before the next monitor tick. No block or inventory changes mark this visit.
+            guest.player.snapTo(Vec3.atBottomCenterOf(ore.east(5)), 0, 0);
+        }).thenExecuteAfter(2, () -> {
+            test.assertTrue(attempts.getLast().complete(PLAN), "Cancelled the unaffected follow");
+        }).thenExecuteAfter(2, () -> {
+            test.assertTrue(miner.active().isEmpty() && miner.pending().isEmpty(),
+                    "Reauthorized ore occupied at issue " + miner.status());
+            test.assertValueEqual(nova.plan(), List.of(new Step("follow", "owner", 0)), "Lost shared follow");
             var direct = new Dispatcher(sessions).dispatch(owner.player.getUUID(),
                     new Envelope("TeamNova,TeamMiner,teamnova", "Please follow me."));
             test.assertValueEqual(List.copyOf(direct.keySet()), List.of(NOVA, MINER), "Recipient order");
-            test.assertValueEqual(attempts.size(), 6, "Split or duplicated group order");
+            test.assertValueEqual(attempts.size(), 7, "Split or duplicated group order");
             command("all {leave}", 1);
             test.assertTrue(sessions.body(MINER).isEmpty() && sessions.body(NOVA).isEmpty(), "Missed leave");
             test.assertTrue(attempts.getLast().isCancelled(), "Shared request survived logout");
@@ -174,7 +185,7 @@ public final class TeamTest {
             command("TeamMiner,TeamNova {TeamMiner, follow me. TeamNova, stop now.}", 1);
             test.assertTrue(current.held() && current.active().isEmpty(), "Offline model role swallowed stop");
             test.assertTrue(owner.message.contains("offline") && owner.message.contains("stopped"), owner.message);
-            test.assertValueEqual(attempts.size(), 6, "Billed offline group");
+            test.assertValueEqual(attempts.size(), 7, "Billed offline group");
         }).thenSucceed();
     }
 }
