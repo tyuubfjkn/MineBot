@@ -32,15 +32,25 @@ public final class Reservations {
 
     /** All-or-nothing, including the supporting lip of a bridge. */
     public boolean claimAll(Ticket ticket, List<BlockPos> positions) {
-        var dimension = currentDimension.apply(ticket);
-        if (dimension == null || positions.isEmpty()) return false;
+        var cells = availableCells(ticket, currentDimension.apply(ticket), positions);
+        if (cells.isEmpty()) return false;
+        cells.forEach(cell -> sites.put(cell, ticket));
+        return true;
+    }
+
+    /** A candidate owns nothing. Recheck on the live ticket when actually claiming the site. */
+    public boolean available(ResourceKey<Level> dimension, List<BlockPos> positions) {
+        return !availableCells(null, dimension, positions).isEmpty();
+    }
+
+    private List<Cell> availableCells(Ticket ticket, ResourceKey<Level> dimension, List<BlockPos> positions) {
+        if (dimension == null || positions.isEmpty()) return List.of();
         var cells = positions.stream().map(p -> new Cell(dimension, p.immutable())).toList();
         for (var cell : cells) {
             var holder = sites.get(cell);
-            if (holder != null && !holder.equals(ticket)) return false;
+            if (holder != null && !holder.equals(ticket)) return List.of();
         }
-        cells.forEach(cell -> sites.put(cell, ticket));
-        return true;
+        return cells;
     }
 
     public boolean owns(Ticket ticket, BlockPos pos) {

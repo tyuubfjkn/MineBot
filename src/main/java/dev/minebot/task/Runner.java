@@ -71,56 +71,97 @@ public final class Runner {
         this.work = work;
     }
 
+    private static final class OreShare {
+        final String name;
+        final TaskSlot slot;
+        final Ticket ticket;
+        final int start, end;
+        TargetLock lock;
+        boolean stopped;
+        String reply;
+
+        OreShare(String name, TaskSlot slot, UUID request, int start, int end) {
+            this.name = name;
+            this.slot = slot;
+            this.ticket = slot == null ? null : slot.prepare(request);
+            this.start = start;
+            this.end = end;
+        }
+    }
+
     /** Fixed team order. Never transfer an unavailable worker's share or enlarge the original sample. */
     public String mineTogether(UUID owner, List<BotId> ids, int total) {
         if (total < 1 || total > 8 || ids.isEmpty() || Set.copyOf(ids).size() != ids.size()) throw invalid();
         for (var id : ids) sessions.registry().binding(owner, id);
         var request = UUID.randomUUID();
-        var messages = new ArrayList<String>();
+        var shares = new ArrayList<OreShare>();
+        var order = new Step("mine_iron", "pointed", total);
         List<BlockPos> vein = null;
         int assigned = 0;
-        int accepted = 0;
-        for (int i = 0; i < ids.size(); i++) {
-            var id = ids.get(i);
-            String name = sessions.registry().displayName(owner, id);
-            var slot = sessions.task(id).orElse(null);
-            int share = total / ids.size() + (i < total % ids.size() ? 1 : 0);
-            int start = assigned;
-            assigned += share;
-            boolean unassigned = share == 0 || vein != null && start >= vein.size();
-            if (unassigned || slot == null || !sessions.guard().safeToResume(id)) {
-                // A named change of orders withdraws hazardous work even without a new assignment.
-                boolean stopped = slot != null && slot.refuse(slot.prepare(request));
-                String reason = unassigned ? NO_ORE : "Offline or unsafe to mine.";
-                messages.add(name + " · " + reason + (stopped ? STOPPED : ""));
-                continue;
-            }
-            var ticket = slot.prepare(request);
-            try {
-                var order = new Step("mine_iron", "pointed", total);
-                var lock = capture(ticket, order, false);
-                if (vein == null) {
-                    vein = lock.positions();
-                    // Earlier unavailable workers still count toward the offset of this first sample.
-                    if (start >= vein.size()) throw new IllegalArgumentException(NO_ORE);
+        try {
+            // Capture the original view per worker before releasing any old inputs.
+            for (int i = 0; i < ids.size(); i++) {
+                var id = ids.get(i);
+                int count = total / ids.size() + (i < total % ids.size() ? 1 : 0);
+                var share = new OreShare(sessions.registry().displayName(owner, id),
+                        sessions.task(id).orElse(null), request, assigned, assigned + count);
+                shares.add(share);
+                assigned += count;
+                if (count == 0 || vein != null && share.start >= vein.size()) share.reply = NO_ORE;
+                else if (share.slot == null || !sessions.guard().safeToResume(id))
+                    share.reply = "Offline or unsafe to mine.";
+                else {
+                    try {
+                        share.lock = capture(share.ticket, order, false);
+                        if (vein == null) vein = share.lock.positions();
+                        if (share.start >= vein.size()) share.reply = NO_ORE;
+                    } catch (IllegalArgumentException denied) {
+                        share.reply = denied.getMessage();
+                    }
                 }
-                if (!slot.promote(ticket, List.of(order))) throw invalid();
-                if (!lock.assign(ticket, vein, start, Math.min(assigned, vein.size()))) throw invalid();
-                var step = new Step("mine_iron", "pointed", lock.positions().size());
-                messages.add(name + " · " + accept(slot, ticket, List.of(step)));
-                accepted++;
-            } catch (IllegalArgumentException denied) {
-                messages.add(name + " · " + denied.getMessage() + (slot.refuse(ticket) ? STOPPED : ""));
-            } catch (RuntimeException failure) {
-                slot.refuse(ticket);
-                throw failure;
-            } finally {
-                slot.reject(ticket);
+            }
+            // Even a worker assigned no ore can hold the very site a teammate now needs.
+            for (var share : shares)
+                if (share.slot != null) share.stopped = share.slot.withdrawEffects(share.ticket);
+
+            int accepted = 0;
+            var messages = new ArrayList<String>();
+            for (var share : shares) {
+                if (share.reply == null) {
+                    try {
+                        share.reply = startShare(share, vein, order);
+                        accepted++;
+                    } catch (IllegalArgumentException denied) {
+                        share.reply = denied.getMessage();
+                    }
+                }
+                messages.add(share.name + " · " + share.reply + (share.stopped ? STOPPED : ""));
+            }
+            var receipt = String.join("\n", messages);
+            if (accepted == 0) throw new IllegalArgumentException(receipt);
+            return receipt;
+        } finally {
+            for (var share : shares) {
+                if (share.slot == null) continue;
+                share.slot.refuse(share.ticket);
+                share.slot.reject(share.ticket);
             }
         }
-        var receipt = String.join("\n", messages);
-        if (accepted == 0) throw new IllegalArgumentException(receipt);
-        return receipt;
+    }
+
+    private String startShare(OreShare share, List<BlockPos> vein, Step order) {
+        var ticket = share.ticket;
+        var id = ticket.bot();
+        if (!share.lock.positions().equals(vein) || !sessions.guard().safeToResume(id)) throw invalid();
+        int end = Math.min(share.end, vein.size());
+        var dimension = sessions.body(id).orElseThrow(Runner::invalid).level().dimension();
+        // A rejected claim must leave a harmless pending follow in place.
+        if (!sessions.reservations().available(dimension, vein.subList(share.start, end)))
+            throw new IllegalArgumentException("The ore is already reserved.");
+        if (!share.slot.promote(ticket, List.of(order)) || !share.lock.assign(ticket, vein, share.start, end))
+            throw invalid();
+        var step = new Step("mine_iron", "pointed", share.lock.positions().size());
+        return accept(share.slot, ticket, List.of(step));
     }
 
     public String issue(UUID owner, BotId id, Step step) {

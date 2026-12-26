@@ -206,6 +206,24 @@ class TaskSlotTest {
         assertEquals(List.of(miss, candidate), closed);
     }
 
+    @Test void stopDuringTeamWithdrawalInvalidatesTheSampleBeforePromotion() {
+        var onRelease = new AtomicReference<Runnable>();
+        var worker = new TaskSlot(id, () -> {
+            var action = onRelease.getAndSet(null);
+            if (action != null) action.run();
+        });
+        var old = worker.begin(UUID.randomUUID());
+        assertTrue(worker.accept(old, bridge));
+        var candidate = worker.prepare(UUID.randomUUID());
+        var closed = new ArrayList<Ticket>();
+        assertTrue(worker.trackTarget(candidate, () -> closed.add(candidate)));
+        onRelease.set(worker::stop);
+        assertTrue(worker.withdrawEffects(candidate));
+        assertFalse(worker.promote(candidate, List.of(new Step("mine_iron", "pointed", 1))));
+        assertTrue(worker.held() && worker.active().isEmpty() && worker.pending().isEmpty());
+        assertEquals(List.of(candidate), closed);
+    }
+
     @Test void completedStepRevokesOldInputButFailureDiscardsTheTail() {
         var first = slot.begin(UUID.randomUUID());
         var back = new Step("return_to_owner", "owner", 0);

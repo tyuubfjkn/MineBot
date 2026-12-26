@@ -112,13 +112,22 @@ public final class TaskSlot {
 
     /** Refusal of an authorized action still withdraws permission for hazardous work, including tails. */
     boolean refuse(Ticket ticket) {
+        return withdrawEffects(ticket, true);
+    }
+
+    /** Release the previous order's sites before a team tries to claim its newly sampled shares. */
+    boolean withdrawEffects(Ticket ticket) {
+        return withdrawEffects(ticket, false);
+    }
+
+    private boolean withdrawEffects(Ticket ticket, boolean discardCandidate) {
         requireThread();
         if (!ticket.equals(candidate)) return false;
         boolean stopPending = pendingEffects || pendingTarget != null;
         boolean stopActive = hasEffects(plan);
         if (stopPending) discardPending();
         if (!ticket.equals(candidate)) return stopPending;
-        clearCandidate();
+        if (discardCandidate) clearCandidate();
         if (stopActive) retirePlan(State.CANCELLED, "stopped after a change of orders");
         return stopPending || stopActive;
     }

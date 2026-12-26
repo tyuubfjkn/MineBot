@@ -59,9 +59,13 @@ public final class ReservationTest {
                          "camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}},
                          {"world":"%s","id":"%s","owner":"%s",
                          "body":"00000000-0000-8000-8000-000000000222","name":"MB-Mate",
+                         "camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}},
+                         {"world":"%s","id":"00000000-0000-4000-8000-000000000225","owner":"%s",
+                         "body":"00000000-0000-8000-8000-000000000225","name":"MB-Spare",
                          "camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}}]}
                         """.formatted(level, MINER.value(), ownerId, camp.getX(), camp.getY(), camp.getZ(),
-                                level, NOVA.value(), ownerId, camp.getX() + 2, camp.getY(), camp.getZ()));
+                                level, NOVA.value(), ownerId, camp.getX() + 2, camp.getY(), camp.getZ(),
+                                level, ownerId, camp.getX() + 4, camp.getY(), camp.getZ()));
                 Files.writeString(dir.resolve("policy.json"), """
                         {"enableAI":false,"allowedWorlds":["%s"],
                          "allowedRegions":[{"world":"%s","dimension":"minecraft:overworld",
@@ -99,11 +103,52 @@ public final class ReservationTest {
         test.assertValueEqual(AiCommand.dispatch(owner.player, order), expected, order + " -> " + owner.message);
     }
 
+    private void reassignSameOre(SessionManager sessions, BlockPos ore, BlockPos other) {
+        var lead = sessions.task(MINER).orElseThrow();
+        var mate = sessions.task(NOVA).orElseThrow();
+        owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore));
+        command("MB-Mate {mine iron 1}", 1);
+        var holder = mate.active().orElseThrow();
+
+        // The unmentioned miner still owns the site. Nobody can take this batch.
+        command("MB-Lead {Please follow me.}", 1);
+        var pending = lead.pending().orElseThrow();
+        String withoutMate = "MB-Lead,MB-Spare {mine iron 1}";
+        command(withoutMate, 0);
+        test.assertTrue(lead.pending().filter(pending::equals).isPresent() && !attempts.getLast().isCancelled(),
+                "Rejected batch cancelled a harmless follow");
+        test.assertTrue(sessions.reservations().owns(holder, ore), "Stole an unnamed miner's site");
+        attempts.getLast().complete("""
+                {"plans":{"b1":[{"action":"follow","target":"owner","count":0}]}}""");
+        sessions.requests().tick();
+        test.assertTrue(lead.isCurrent(pending), "Preserved follow never ran");
+
+        owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(other));
+        command("MB-Lead {mine iron 1}", 1);
+        owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore));
+        command(withoutMate, 0);
+        test.assertTrue(owner.message.lines().anyMatch(line -> line.startsWith("MB-Lead")
+                && line.contains("reserved") && line.contains("stopped")), owner.message);
+        test.assertTrue(lead.active().isEmpty() && sessions.reservations().owns(holder, ore)
+                && sessions.reservations().size() == 1, "Released the wrong claim");
+
+        // Now name the holder as well. Its old claim must not block the assigned miner.
+        command("MB-Lead {Please follow me.}", 1);
+        command("MB-Lead,MB-Mate {mine iron 1}", 1);
+        test.assertTrue(owner.message.lines().anyMatch(line -> line.startsWith("MB-Mate") && line.contains("stopped")),
+                owner.message);
+        test.assertTrue(lead.pending().isEmpty() && attempts.getLast().isCancelled()
+                && sessions.reservations().owns(lead.active().orElseThrow(), ore)
+                && mate.active().isEmpty() && sessions.reservations().size() == 1, "Wrong owner after handoff");
+        command("MB-Lead {stop}", 1);
+    }
+
     private void unassigned(SessionManager sessions, BlockPos ore) {
         var first = sessions.task(MINER).orElseThrow();
         var second = sessions.task(NOVA).orElseThrow();
         var other = ore.west(4);
         test.getLevel().setBlockAndUpdate(other, Blocks.IRON_ORE.defaultBlockState());
+        reassignSameOre(sessions, ore, other);
         String team = "MB-Lead,MB-Mate {mine iron 1}";
         for (int total : List.of(1, 2)) {
             owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(other));
