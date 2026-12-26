@@ -1,14 +1,26 @@
 plugins {
     id 'java'
+    id 'distribution'
 }
 
 repositories {
+    // Reuse the same Gson artifact as the game on offline builds.
+    maven {
+        url = 'https://libraries.minecraft.net/'
+        content { includeModule('com.google.code.gson', 'gson') }
+        metadataSources {
+            mavenPom()
+            artifact()
+            ignoreGradleMetadataRedirection()
+        }
+    }
     mavenCentral()
 }
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(25)
 
 dependencies {
+    implementation('com.google.code.gson:gson:2.15.0') { transitive = false }
     testImplementation platform("org.junit:junit-bom:${junit_version}")
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
@@ -16,4 +28,26 @@ dependencies {
 
 test {
     useJUnitPlatform()
+}
+
+distributions {
+    main {
+        distributionBaseName = 'minebot-admin'
+        contents {
+            from('bin') {
+                into 'bin'
+                filePermissions { unix('0755') }
+            }
+            into('lib') {
+                from tasks.jar
+                from configurations.runtimeClasspath
+            }
+            from rootProject.file('LICENSE')
+            from('licenses') { into 'licenses' }
+        }
+    }
+}
+
+tasks.named('distZip') {
+    archiveVersion = ''
 }

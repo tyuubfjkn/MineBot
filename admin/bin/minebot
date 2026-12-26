@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+umask 077
+ulimit -c 0
+base=$(/usr/bin/readlink -f -- "$0")
+lib=${base%/bin/minebot}/lib
+if [ "$(/usr/bin/id -u)" = 0 ]; then
+    exec /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/java -cp "$lib/*" dev.minebot.admin.Setup "$@"
+fi
+exec java -cp "$lib/*" dev.minebot.admin.Setup "$@"
