@@ -83,6 +83,18 @@ class LocalPathTest {
         assertEquals(goal, alternate.getLast());
     }
 
+    @Test void avoidWorkSitesAlongsideExistingObstacles() {
+        var origin = BlockPos.ZERO;
+        for (int x = 0; x <= 5; x++)
+            for (int z = -1; z <= 1; z++) floor(new BlockPos(x, 0, z));
+        var goal = origin.east(5);
+        var view = new Observation(Vec3.atBottomCenterOf(origin), Vec3.atBottomCenterOf(goal), 0, 0, map);
+        var path = new LocalPath.Search(view, goal, Set.of(origin.east(2).south()), goal,
+                Set.of(origin.east(2))).advance(64);
+        assertTrue(path.contains(origin.east(2).north()));
+        assertEquals(goal, path.getLast());
+    }
+
     @Test void preferRearApproachWhenBothSidesAreEquallyReachable() {
         for (int x = 0; x <= 4; x++)
             for (int z = 0; z <= 4; z++) floor(new BlockPos(x, 0, z));

@@ -12,6 +12,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.IntFunction;
 
 /** One online lifetime. Call only on its server thread, including when applying worker results. */
@@ -20,6 +21,7 @@ public final class TaskSlot {
     private final Thread thread = Thread.currentThread();
     private final BotId bot;
     private final Runnable release;
+    private final Consumer<Ticket> relinquish;
     private final long session = SESSIONS.incrementAndGet();
     private long revision;
     private Ticket pending;
@@ -36,6 +38,11 @@ public final class TaskSlot {
     private boolean closed;
 
     public TaskSlot(BotId bot, Runnable release) {
+        this(bot, release, ticket -> {});
+    }
+
+    public TaskSlot(BotId bot, Runnable release, Consumer<Ticket> relinquish) {
+        this.relinquish = Objects.requireNonNull(relinquish);
         this.bot = Objects.requireNonNull(bot);
         this.release = Objects.requireNonNull(release);
     }
@@ -174,6 +181,7 @@ public final class TaskSlot {
             return false;
         int left = step.count() - completed;
         if (inventory.apply(left).isEmpty() || !isCurrent(ticket)) return false;
+        relinquish.accept(ticket);
         pause = new SupplyPause(this, owner, ticket, left, inventory, Objects.requireNonNull(valid));
         outcome = new Outcome(State.BLOCKED, "MISSING_SUPPLIES", completed);
         release.run();
@@ -216,6 +224,7 @@ public final class TaskSlot {
         if (state == State.DONE && plan.size() > 1) {
             // Invalidate every delayed input before releasing the previous step. A stop in
             // the release callback must also retire the tail. Only the next tick may start it.
+            relinquish.accept(ticket);
             plan = plan.subList(1, plan.size());
             executing = new Ticket(bot, session, ++revision, ticket.requestId());
             outcome = new Outcome(State.RUNNING, plan.getFirst().action(), 0);
@@ -243,7 +252,7 @@ public final class TaskSlot {
     public TaskSlot transition(String reason) {
         requireThread();
         if (closed) throw new IllegalStateException("Session ended");
-        var next = new TaskSlot(bot, release);
+        var next = new TaskSlot(bot, release, relinquish);
         next.explicitHold = explicitHold;
         next.outcome = explicitHold ? outcome : new Outcome(State.CANCELLED, "stopped, " + reason, 0);
         close();
@@ -267,6 +276,7 @@ public final class TaskSlot {
 
     private void retirePlan(State state, String reason) {
         pause = null;
+        if (executing != null) relinquish.accept(executing);
         executing = null;
         plan = List.of();
         outcome = new Outcome(state, reason, outcome.completed());

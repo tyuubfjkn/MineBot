@@ -1,0 +1,232 @@
+package dev.minebot;
+
+import dev.minebot.OverheadTest.Viewer;
+import dev.minebot.bot.BotId;
+import dev.minebot.bot.SessionManager;
+import dev.minebot.command.AiCommand;
+import dev.minebot.nav.FollowTask;
+import dev.minebot.task.Outcome.State;
+import dev.minebot.task.Step;
+import dev.minebot.team.Reservations;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import net.fabricmc.fabric.api.gametest.v1.GameTest;
+import net.minecraft.commands.arguments.EntityAnchorArgument;
+import net.minecraft.core.BlockPos;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.storage.LevelResource;
+import net.minecraft.world.phys.Vec3;
+
+public final class ReservationTest {
+    private static final BotId MINER = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000221"));
+    private static final BotId NOVA = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000222"));
+    private Viewer owner;
+    private GameTestHelper test;
+
+    @GameTest(environment = "minebot-gametest:reservation", maxTicks = 1200)
+    public void oneBlockOneOwner(GameTestHelper test) throws ReflectiveOperationException {
+        this.test = test;
+        var server = test.getLevel().getServer();
+        server.setUsesAuthentication(true);
+        server.setUsingWhitelist(true);
+        server.setEnforceWhitelist(true);
+        var camp = test.absolutePos(new BlockPos(6, 78, 8)).immutable();
+        var ore = camp.south(3);
+        for (var pos : BlockPos.betweenClosed(camp.offset(-6, -1, -4), camp.offset(6, -1, 14)))
+            test.getLevel().setBlockAndUpdate(pos, Blocks.STONE.defaultBlockState());
+        test.getLevel().setBlockAndUpdate(ore, Blocks.IRON_ORE.defaultBlockState());
+        owner = new Viewer(test, camp.west(2), "WorkLeader");
+        var ownerId = owner.player.getUUID();
+        var world = server.getWorldPath(LevelResource.ROOT);
+        var loaded = CompletableFuture.supplyAsync(() -> {
+            try {
+                var dir = Files.createDirectory(world.resolve("reservation"));
+                var level = world.toAbsolutePath().normalize().getFileName();
+                var config = Files.writeString(dir.resolve("bots.json"), """
+                        {"bots":[{"world":"%s","id":"%s","owner":"%s",
+                         "body":"00000000-0000-8000-8000-000000000221","name":"MB-Lead",
+                         "camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}},
+                         {"world":"%s","id":"%s","owner":"%s",
+                         "body":"00000000-0000-8000-8000-000000000222","name":"MB-Mate",
+                         "camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}}]}
+                        """.formatted(level, MINER.value(), ownerId, camp.getX(), camp.getY(), camp.getZ(),
+                                level, NOVA.value(), ownerId, camp.getX() + 2, camp.getY(), camp.getZ()));
+                Files.writeString(dir.resolve("policy.json"), """
+                        {"enableAI":false,"allowedWorlds":["%s"],
+                         "allowedRegions":[{"world":"%s","dimension":"minecraft:overworld",
+                         "min":[%d,%d,%d],"max":[%d,%d,%d]}],"deniedRegions":[]}
+                        """.formatted(level, level, camp.getX() - 6, camp.getY() - 1, camp.getZ() - 4,
+                                camp.getX() + 6, camp.getY() + 2, camp.getZ() + 6));
+                return SessionFixture.prepareSession(config, world);
+            } catch (IOException ex) {
+                throw new AssertionError(ex);
+            }
+        });
+        owner.fixture.whenActive(test, loaded, sessions ->
+                owner.fixture.loadCourse(test, camp.offset(-6, 0, -4), camp.offset(6, 0, 14))
+                        .thenExecuteAfter(1, () -> owner.fixture.joinActive(MINER))
+                        .thenWaitUntil(() -> test.assertTrue(sessions.body(MINER).isPresent(), "Joining lead"))
+                        .thenExecute(() -> {
+                            owner.fixture.joinActive(NOVA);
+                            command("all {stop}", 1);
+                        })
+                        .thenWaitUntil(() -> test.assertTrue(sessions.body(NOVA).isPresent(), "Joining mate"))
+                        .thenExecuteAfter(3, () -> exercise(sessions, camp, ore)));
+    }
+
+    private void command(String order, int expected) {
+        test.assertValueEqual(AiCommand.dispatch(owner.player, order), expected, order + " -> " + owner.message);
+    }
+
+    private void exercise(SessionManager sessions, BlockPos camp, BlockPos ore) {
+        var lead = sessions.body(MINER).orElseThrow();
+        var mate = sessions.body(NOVA).orElseThrow();
+        var first = sessions.task(MINER).orElseThrow();
+        var second = sessions.task(NOVA).orElseThrow();
+        var level = test.getLevel();
+        lead.getInventory().setItem(0, new ItemStack(Items.IRON_PICKAXE));
+        mate.getInventory().setItem(0, new ItemStack(Items.IRON_PICKAXE));
+        lead.getInventory().setItem(1, new ItemStack(Items.COBBLESTONE, 3));
+        mate.getInventory().setItem(1, new ItemStack(Items.COBBLESTONE, 3));
+
+        var lip = camp.west(2).south(2).below();
+        for (int i = 1; i <= 3; i++) level.removeBlock(lip.south(i), false);
+        owner.player.snapTo(Vec3.atBottomCenterOf(lip.above()).add(0, 0, -2.25), 0, 36);
+        command("MB-Lead {bridge 3}", 1);
+        command("MB-Mate {bridge 3}", 1);
+        command("MB-Lead {confirm}", 1);
+        command("MB-Mate {confirm}", 0);
+        test.assertTrue(first.active().isPresent() && second.active().isEmpty(), "Approved span stolen");
+        command("all {stop}", 1);
+        command("MB-Mate,MB-Lead {bridge 3}", 1);
+        test.assertTrue(first.active().isEmpty() && second.outcome().state() == State.AWAIT_CONFIRM,
+                "Group bridge must have one named builder");
+        command("all {confirm}", 0);
+        command("MB-Mate {confirm}", 1);
+        command("all {stop}", 1);
+        for (int i = 1; i <= 3; i++) level.setBlockAndUpdate(lip.south(i), Blocks.STONE.defaultBlockState());
+
+        owner.player.snapTo(Vec3.atBottomCenterOf(camp.west(2)), 0, 0);
+        owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore));
+        command("MB-Lead {mine iron 1}", 1);
+        var stale = first.active().orElseThrow();
+        lead.getInventory().setItem(0, ItemStack.EMPTY);
+        sessions.runner().tick(MINER);
+        test.assertTrue(first.pause().isPresent(), first.status());
+        test.assertValueEqual(sessions.reservations().size(), 0, "Supply pause held the ore");
+        command("MB-Mate {mine iron 1}", 1);
+        var holder = second.active().orElseThrow();
+        lead.getInventory().setItem(0, new ItemStack(Items.IRON_PICKAXE));
+        command("MB-Lead {resume}", 0);
+        test.assertTrue(sessions.reservations().owns(holder, ore), "Resume stole an occupied cell");
+        command("all {stop}", 1);
+        command("MB-Lead {mine iron 1}", 1);
+        command("MB-Mate {mine iron 1}", 0);
+        command("MB-Lead {stop}", 1);
+        command("MB-Mate {mine iron 1}", 1);
+        var byDimension = new Reservations(t -> t.bot().equals(MINER) ? Level.OVERWORLD : Level.NETHER);
+        test.assertTrue(byDimension.claim(stale, ore) && byDimension.claim(holder, ore), "Dimensions collided");
+        test.assertFalse(sessions.reservations().claim(stale, ore.west()), "Accepted expired claim");
+        sessions.reservations().release(stale);
+        test.assertValueEqual(sessions.reservations().size(), 1, "Stale release stole the new claim");
+        test.startSequence().thenWaitUntil(() -> test.assertTrue(second.active().isEmpty(), second.status()))
+                .thenExecute(() -> {
+                    test.assertValueEqual(sessions.reservations().size(), 0, "Pickup claim leaked");
+                    test.assertValueEqual(second.outcome().completed(), 1, second.status());
+                    test.assertValueEqual(mate.getInventory().countItem(Items.RAW_IRON), 1, "Wrong collector");
+                    test.assertValueEqual(lead.getInventory().getItem(0).getDamageValue(), 0, "Cancelled miner dug");
+                    mate.snapTo(Vec3.atBottomCenterOf(camp.east(2)), 0, 0);
+                    for (int dx = -1; dx <= 2; dx++)
+                        level.setBlockAndUpdate(ore.east(dx), Blocks.IRON_ORE.defaultBlockState());
+                    level.setBlockAndUpdate(ore.south(), Blocks.DEEPSLATE_IRON_ORE.defaultBlockState());
+                }).thenExecuteAfter(4, () -> {
+                    owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore));
+                    command("MB-Lead {mine iron 1}", 1);
+                    command("MB-Mate {mine iron 1}", 0);
+                    // A rejected second order must not discard a prior verified pickup.
+                    command("all {stop}", 1);
+                    lead.snapTo(Vec3.atBottomCenterOf(camp.north(3)), 0, 0);
+                    owner.player.snapTo(Vec3.atBottomCenterOf(camp.east(4)), 0, 0);
+                    command("MB-Mate {deliver}", 1);
+                    command("all {stop}", 1);
+                    lead.snapTo(Vec3.atBottomCenterOf(camp), 0, 0);
+                    owner.player.snapTo(Vec3.atBottomCenterOf(camp.west(2)), 0, 0);
+                }).thenExecuteAfter(4, () -> {
+                    owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore));
+                    command("MB-Lead,MB-Mate {mine iron 3}", 1);
+                    test.assertValueEqual(first.plan().getFirst().count(), 2, "Lead share");
+                    test.assertValueEqual(second.plan().getFirst().count(), 1, "Mate share");
+                }).thenWaitUntil(() -> test.assertTrue(first.active().isEmpty() && second.active().isEmpty(),
+                        first.status() + ", " + second.status()))
+                .thenExecute(() -> {
+                    test.assertValueEqual(first.outcome().completed(), 2, first.status());
+                    test.assertValueEqual(second.outcome().completed(), 1, second.status());
+                    test.assertValueEqual(lead.getInventory().countItem(Items.RAW_IRON)
+                            + mate.getInventory().countItem(Items.RAW_IRON), 4, "Team drops");
+                    test.assertTrue(level.getBlockState(ore.east(2)).is(Blocks.IRON_ORE)
+                            && level.getBlockState(ore.south()).is(Blocks.DEEPSLATE_IRON_ORE), "Exceeded team quota");
+                    test.assertValueEqual(sessions.reservations().size(), 0, "Group claims leaked");
+                    level.removeBlock(ore.east(2), false);
+                    level.removeBlock(ore.south(), false);
+                    lead.snapTo(Vec3.atBottomCenterOf(camp), 0, 0);
+                    mate.snapTo(Vec3.atBottomCenterOf(camp.east(2)), 0, 0);
+                    owner.player.snapTo(Vec3.atBottomCenterOf(camp.south(12)), 180, 0);
+                    for (int dx = -6; dx <= 6; dx++) {
+                        if (dx == 0) continue;
+                        for (int z = 2; z <= 8; z++) {
+                            if (z != 4 && Math.abs(dx) != 1) continue;
+                            for (int dy = 0; dy < 3; dy++)
+                                level.setBlockAndUpdate(camp.offset(dx, dy, z), Blocks.STONE.defaultBlockState());
+                        }
+                    }
+                    sessions.watch().forget(MINER);
+                    sessions.watch().forget(NOVA);
+                }).thenExecuteAfter(3, () -> command("all {follow}", 1))
+                .thenWaitUntil(() -> test.assertTrue(lead.distanceToSqr(owner.player) <= 16
+                        && mate.distanceToSqr(owner.player) <= 16,
+                        "Narrow passage " + first.status() + lead.position() + second.status() + mate.position()))
+                .thenExecute(() -> {
+                    command("all {stop}", 1);
+                    lead.snapTo(Vec3.atBottomCenterOf(camp), 0, 0);
+                    mate.snapTo(Vec3.atBottomCenterOf(camp.south(10)), 180, 0);
+                    owner.player.snapTo(Vec3.atBottomCenterOf(camp.west(4)), 0, 0);
+                }).thenExecuteAfter(4, () -> opposite(sessions, camp));
+    }
+
+    private void opposite(SessionManager sessions, BlockPos camp) {
+        // The same guarded walk used to reach two fixed work stances, starting at opposite mouths.
+        var paths = new FollowTask[] {
+                new FollowTask(sessions), new FollowTask(sessions) };
+        var actors = List.of(MINER, NOVA);
+        var goals = List.of(camp.south(12).east(2), camp.north().west(2));
+        var tickets = actors.stream().map(id -> {
+            var slot = sessions.task(id).orElseThrow();
+            var ticket = slot.begin(UUID.randomUUID());
+            test.assertTrue(slot.accept(ticket, List.of(new Step("return", "owner", 0))), "Walk");
+            return ticket;
+        }).toList();
+        var failed = new boolean[1];
+        test.startSequence().thenWaitUntil(() -> {
+            int done = 0;
+            for (int i = 0; i < 2; i++) {
+                var result = paths[i].walkTo(tickets.get(i), owner.player, goals.get(i));
+                if (result.state() == State.BLOCKED) failed[0] = true;
+                if (result.state() == State.DONE) done++;
+            }
+            var a = sessions.body(MINER).orElseThrow().blockPosition().getZ() - camp.getZ();
+            var b = sessions.body(NOVA).orElseThrow().blockPosition().getZ() - camp.getZ();
+            if (a >= 2 && a <= 8 && b >= 2 && b <= 8) failed[0] = true;
+            if (!failed[0]) test.assertValueEqual(done, 2, "Opposing traffic");
+        }).thenExecute(() -> {
+            test.assertFalse(failed[0], "Opposing traffic deadlocked or entered together");
+            command("all {stop}", 1);
+        }).thenSucceed();
+    }
+}

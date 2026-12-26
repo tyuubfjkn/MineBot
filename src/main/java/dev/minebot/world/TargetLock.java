@@ -118,6 +118,17 @@ public final class TargetLock implements AutoCloseable {
     /** Pointed first. This list never expands and does not authorize an effect. */
     public List<BlockPos> positions() { return positions; }
 
+    /** Narrow a fresh team issuance to the assigned subset of the same independently observed vein. */
+    public boolean assign(Ticket ticket, List<BlockPos> vein, int start, int end) {
+        if (bridge || !issued.equals(ticket) || !positions.equals(vein)
+                || start < 0 || start >= end || end > vein.size()
+                || !ticket.equals(sessions.task(ticket.bot()).flatMap(slot -> slot.pending()).orElse(null))) return false;
+        positions = List.copyOf(positions.subList(start, end));
+        generations.keySet().retainAll(positions);
+        requested = positions.size();
+        return true;
+    }
+
     boolean matches(Ticket ticket, boolean forBridge, int count) {
         return issued.equals(ticket) && bridge == forBridge && count == requested
                 && positions.stream().allMatch(pos -> generations.getOrDefault(pos, -1L) == 0L

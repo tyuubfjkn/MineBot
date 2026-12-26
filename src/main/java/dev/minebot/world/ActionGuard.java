@@ -108,7 +108,9 @@ public final class ActionGuard {
             return false;
         }
         var threatened = new HashSet<UUID>();
-        String reason = action.equals("move") ? step(bot, pos) : aim(bot, pos, placement, threatened);
+        String reason = action.equals("move")
+                ? (sessions.reservations().obstructed(ticket, pos) ? BLOCKED : step(bot, pos))
+                : aim(bot, pos, placement, threatened);
         if (action.equals("aim") && reason == null && task.plan().getFirst().action().equals("mine_iron")
                 && !safeChange(ticket, pos, "break")) return false;
         var view = Observation.local(bot.position(), owner.position(), reason == null ? "" : reason, threatened, null);

@@ -5,6 +5,7 @@ import dev.minebot.world.Observation.Cell;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
@@ -35,11 +36,17 @@ public final class LocalPath {
         private int remaining = 2048;
 
         Search(Observation view, BlockPos goal, Set<BlockPos> blocked, BlockPos approach) {
+            this(view, goal, blocked, approach, Set.of());
+        }
+
+        Search(Observation view, BlockPos goal, Set<BlockPos> blocked, BlockPos approach, Set<BlockPos> occupied) {
             open = new PriorityQueue<>(Comparator.comparingInt(Node::estimate).thenComparingInt(Node::distance)
                     .thenComparingDouble(node -> node.feet.distSqr(approach)));
             this.goal = goal.immutable();
             this.terrain = view.terrain();
-            this.blocked = Set.copyOf(blocked);
+            var avoid = new HashSet<>(blocked);
+            avoid.addAll(occupied);
+            this.blocked = Set.copyOf(avoid);
             var start = BlockPos.containing(view.body());
             best = new Node(start, 0, start.distManhattan(goal), null);
             if (stand(start)) {

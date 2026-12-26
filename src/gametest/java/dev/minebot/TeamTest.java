@@ -101,8 +101,8 @@ public final class TeamTest {
         test.assertTrue(owner.message.contains("pending") && owner.message.contains("TeamNova")
                 && owner.message.contains("TeamMiner"), owner.message);
         for (var invalid : List.of("TeamMiner,Unknown {stop}", "TeamNova,,TeamMiner {stop}", "all {rename Same}",
-                "all {skin reset}", "TeamNova,TeamMiner {confirm}", "TeamNova,TeamMiner {resetname}", "all {mine iron 2}",
-                "all {bridge 2}", "all {Mine two blocks from this iron vein.}", "TeamNova" + ORDER,
+                "all {skin reset}", "TeamNova,TeamMiner {confirm}", "TeamNova,TeamMiner {resetname}", "all {mine iron 9}",
+                "all {bridge 6}", "all {Mine two blocks from this iron vein.}", "TeamNova" + ORDER,
                 "all {TeamMiner, mine the iron block I'm pointing at. TeamNova, mine the iron block I'm pointing at.}"))
             command(invalid, 0);
         test.assertValueEqual(nova.pending().orElseThrow(), ticket, "Lost TeamNova order");
@@ -151,6 +151,7 @@ public final class TeamTest {
             command("TeamNova {follow}", 1);
             var active = current.active();
             command("TeamNova,TeamMiner {Please follow me.}", 0);
+            command("TeamMiner,TeamNova {TeamMiner, why did you stop? TeamNova, follow me.}", 0);
             test.assertValueEqual(current.active(), active, "Offline role interrupted a valid order");
             test.assertTrue(current.pending().isEmpty(), "Partial network order");
             command("TeamMiner,TeamNova {TeamMiner, why did you stop? TeamNova, stop now.}", 1);

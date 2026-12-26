@@ -15,6 +15,7 @@ import dev.minebot.task.Runner;
 import dev.minebot.task.SupplyPause;
 import dev.minebot.task.TaskSlot;
 import dev.minebot.task.Ticket;
+import dev.minebot.team.Reservations;
 import dev.minebot.world.ActionGuard;
 import dev.minebot.world.WorkPolicy;
 import dev.minebot.world.WorkZone;
@@ -102,7 +103,7 @@ public final class SessionManager {
         Session(Binding binding, ServerPlayer owner) {
             this.binding = binding;
             this.owner = owner;
-            task = new TaskSlot(binding.id(), this::release);
+            task = new TaskSlot(binding.id(), this::release, reservations::release);
         }
 
         void release() {
@@ -119,6 +120,10 @@ public final class SessionManager {
     private final Map<BotId, CompletableFuture<Void>> pending = new HashMap<>();
     private final Runner runner = new Runner(this, id -> sessions.get(id).work);
     private final PendingRequests requests = new PendingRequests(this);
+    private final Reservations reservations = new Reservations(ticket -> {
+        var slot = task(ticket.bot()).orElse(null);
+        return slot != null && slot.isCurrent(ticket) ? body(ticket.bot()).orElseThrow().level().dimension() : null;
+    });
     private final WorldWatch watch = new WorldWatch(this);
     private final WorkZone workZone;
     private final SkinService skins;
@@ -146,6 +151,7 @@ public final class SessionManager {
     public SkinService skins() { requireThread(); return skins; }
     public PendingRequests requests() { requireThread(); return requests; }
     public Runner runner() { requireThread(); return runner; }
+    public Reservations reservations() { requireThread(); return reservations; }
     public WorldWatch watch() { requireThread(); return watch; }
     public WorkZone workZone() { requireThread(); return workZone; }
     public ActionGuard guard() { requireThread(); return guard; }
@@ -226,7 +232,7 @@ public final class SessionManager {
         }
         var session = sessions.get(id);
         session.notice = Needs.Notice.NONE;
-        return runner.preview(id);
+        return runner.resume(id);
     }
 
     private void checkNeeds(Session session) {
@@ -359,7 +365,10 @@ public final class SessionManager {
 
     public void tick() {
         requireThread();
-        for (Session session : List.copyOf(sessions.values())) {
+        reservations.beginTick();
+        // Stable precedence for two bodies entering the same unoccupied passage this tick.
+        var ordered = sessions.values().stream().sorted(Comparator.comparing(s -> s.binding.id().value())).toList();
+        for (Session session : ordered) {
             BotId id = session.binding.id();
             if (session.state == State.LEAVING && session.player != null && !session.attempt.present())
                 finish(session);

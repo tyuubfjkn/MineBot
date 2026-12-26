@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 
@@ -62,6 +63,51 @@ public final class Runner {
     public Runner(SessionManager sessions, Function<BotId, Work> work) {
         this.sessions = sessions;
         this.work = work;
+    }
+
+    /** Fixed team order. Never transfer an unavailable worker's share or enlarge the original sample. */
+    public String mineTogether(UUID owner, List<BotId> ids, int total) {
+        if (total < 1 || total > 8 || ids.isEmpty() || Set.copyOf(ids).size() != ids.size()) throw invalid();
+        for (var id : ids) sessions.registry().binding(owner, id);
+        var request = UUID.randomUUID();
+        var messages = new ArrayList<String>();
+        List<BlockPos> vein = null;
+        int assigned = 0;
+        int accepted = 0;
+        for (int i = 0; i < ids.size(); i++) {
+            var id = ids.get(i);
+            String name = sessions.registry().displayName(owner, id);
+            var slot = sessions.task(id).orElse(null);
+            int share = total / ids.size() + (i < total % ids.size() ? 1 : 0);
+            int start = assigned;
+            assigned += share;
+            if (share == 0 || vein != null && start >= vein.size()) {
+                messages.add(name + " · No ore assigned.");
+                continue;
+            }
+            if (slot == null || !sessions.guard().safeToResume(id)) {
+                messages.add(name + " · Offline or unsafe to mine.");
+                continue;
+            }
+            var ticket = slot.begin(request);
+            try {
+                var player = sessions.owner(id).orElseThrow(Runner::invalid);
+                var lock = sessions.watch().lockIron(player, ticket, total).orElseThrow(() ->
+                        new IllegalArgumentException("Point at visible iron ore within the permitted work area."));
+                if (vein == null) vein = lock.positions();
+                if (!lock.assign(ticket, vein, start, Math.min(assigned, vein.size()))) throw invalid();
+                var step = new Step("mine_iron", "pointed", lock.positions().size());
+                messages.add(name + " · " + accept(slot, ticket, List.of(step)));
+                accepted++;
+            } catch (IllegalArgumentException denied) {
+                messages.add(name + " · " + denied.getMessage());
+            } finally {
+                slot.reject(ticket);
+            }
+        }
+        var receipt = String.join("\n", messages);
+        if (accepted == 0) throw new IllegalArgumentException(receipt);
+        return receipt;
     }
 
     /** A fixed command samples the owner's aim exactly here, prior to installation. */
@@ -140,8 +186,6 @@ public final class Runner {
             }
             if (!slot.accept(ticket, plan)) throw invalid();
             job.target = target;
-            if (plan.stream().anyMatch(step -> step.action().equals("mine_iron")))
-                job.drops = new MiningDrops(ticket);
             return start(slot, ticket, job);
         } catch (IllegalArgumentException failure) {
             slot.reject(ticket);
@@ -166,7 +210,12 @@ public final class Runner {
         job.phase = Phase.STARTED;
         return switch (step.action()) {
             case "mine_iron" -> {
-                job.mining = new MineIron(sessions, job.movement, job.drops);
+                var drops = new MiningDrops(t);
+                job.mining = new MineIron(sessions, job.movement, drops);
+                if (!job.mining.claim(t, job.target, 0))
+                    throw new IllegalArgumentException("The ore is already reserved.");
+                // Rejected claims must not consume a previous order's verified pickup balance.
+                job.drops = drops;
                 yield "Mining up to " + job.target.positions().size() + " iron ore.";
             }
             case "deliver" -> {
@@ -185,6 +234,19 @@ public final class Runner {
             case "follow" -> "Following you.";
             default -> throw invalid();
         };
+    }
+
+    public String resume(BotId id) {
+        var job = work.apply(id);
+        if (job.mining != null) {
+            var slot = sessions.task(id).orElseThrow();
+            var ticket = slot.active().orElseThrow();
+            if (!job.mining.claim(ticket, job.target, slot.outcome().completed())) {
+                slot.finish(ticket, State.BLOCKED, "The ore is already reserved.");
+                throw new IllegalArgumentException("The ore is already reserved.");
+            }
+        }
+        return preview(id);
     }
 
     public String preview(BotId id) {

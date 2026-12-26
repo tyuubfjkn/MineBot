@@ -41,7 +41,54 @@ public final class WorldWatch {
         return List.copyOf(offsets);
     }
 
-    private static final class History {
+    // Only a sampled block's terrain is shared, never another actor's history or safety decision.
+    private final Map<BlockPos, Cell> samples = new HashMap<>();
+    private ServerLevel sampledLevel;
+    private int sampledTick;
+
+    private Cell sample(ServerLevel level, BlockPos pos) {
+        int tick = level.getServer().getTickCount();
+        if (sampledLevel != level || tick != sampledTick) {
+            samples.clear();
+            sampledLevel = level;
+            sampledTick = tick;
+        }
+        if (!loaded(level, new AABB(pos))) return null;
+        return samples.computeIfAbsent(pos, p -> {
+            var state = level.getBlockState(p);
+            boolean door = state.getBlock() instanceof DoorBlock;
+            return new Cell(state.isFaceSturdy(level, p, Direction.UP), hazardous(state), door,
+                    door && state.getValue(DoorBlock.OPEN), state.getCollisionShape(level, p).toAabbs());
+        });
+    }
+
+    /** Discard a stale waypoint before committing to a step over lost ground. */
+    public static boolean supported(ServerLevel level, BlockPos feet) {
+        var pos = feet.below();
+        return loaded(level, new AABB(pos)) && level.getBlockState(pos).isFaceSturdy(level, pos, Direction.UP);
+    }
+
+    /** A straight, one-wide choke point just ahead. Include the exit so a waiter stays outside. */
+    public List<BlockPos> passage(ServerLevel level, BlockPos from, BlockPos next) {
+        if (from.getY() != next.getY() || from.distManhattan(next) != 1) return List.of();
+        var along = Direction.getNearest(next.subtract(from), null);
+        var side = along.getClockWise();
+        var lane = new ArrayList<BlockPos>();
+        for (int i = 1; i <= RADIUS; i++) {
+            var p = from.relative(along, i);
+            var left = sample(level, p.relative(side));
+            var right = sample(level, p.relative(side.getOpposite()));
+            if (left == null || right == null) break;
+            if (!left.collision().isEmpty() && !right.collision().isEmpty()) lane.add(p);
+            else if (!lane.isEmpty()) {
+                lane.add(p);
+                break;
+            } else if (i == 2) break;
+        }
+        return lane;
+    }
+
+    private final class History {
         long ownerHits;
         long bodyHits;
         int cursor;
@@ -62,6 +109,9 @@ public final class WorldWatch {
                 long dx = pos.getX() - feet.getX(), dz = pos.getZ() - feet.getZ();
                 return dx * dx + dz * dz > RADIUS * RADIUS || Math.abs(pos.getY() - feet.getY()) > 2;
             });
+            // Offsets sampled at the previous centre do not cover the same ring here.
+            // Restart near the body so a turn just behind it cannot remain unknown for a full spiral.
+            if (!feet.equals(lastCenter)) cursor = 0;
             lastTick = tick;
             lastCenter = feet.immutable();
             for (var pos : BlockPos.betweenClosed(feet.offset(-1, 0, -1), feet.offset(1, 0, 1)))
@@ -92,14 +142,9 @@ public final class WorldWatch {
         private void sampleColumn(ServerLevel level, BlockPos center) {
             for (int dy = -2; dy <= 2; dy++) {
                 var pos = center.above(dy).immutable();
-                if (!loaded(level, new AABB(pos))) {
-                    terrain.remove(pos);
-                    continue;
-                }
-                var state = level.getBlockState(pos);
-                boolean door = state.getBlock() instanceof DoorBlock;
-                terrain.put(pos, new Cell(state.isFaceSturdy(level, pos, Direction.UP), hazardous(state), door,
-                        door && state.getValue(DoorBlock.OPEN), state.getCollisionShape(level, pos).toAabbs()));
+                var cell = sample(level, pos);
+                if (cell == null) terrain.remove(pos);
+                else terrain.put(pos, cell);
             }
         }
     }
@@ -138,12 +183,14 @@ public final class WorldWatch {
     }
 
     public void changed(ServerLevel level, BlockPos pos) {
+        if (sampledLevel == level && !samples.isEmpty()) samples.clear();
         if (targets.isEmpty()) return;
         for (var lock : targets) lock.changed(level, pos);
     }
 
     /** A null chunk denotes the whole level. Do not revive entries on reload. */
     public void unload(ServerLevel level, ChunkPos chunk) {
+        if (sampledLevel == level) samples.clear();
         for (var lock : List.copyOf(targets)) lock.unload(level, chunk);
     }
 

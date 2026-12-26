@@ -31,6 +31,7 @@ public final class FollowTask {
     private LocalPath.Search search;
     private BlockPos destination;
     private int lastProgress;
+    private int waits;
     private long lastMillis;
 
     public FollowTask(SessionManager sessions) {
@@ -39,6 +40,7 @@ public final class FollowTask {
     }
 
     public void clear() {
+        if (ticket != null) sessions.reservations().leavePassage(ticket);
         ticket = null;
         route.clear();
         obstacles.clear();
@@ -67,6 +69,7 @@ public final class FollowTask {
     }
 
     private void progress(ServerPlayer bot) {
+        waits = 0;
         lastProgress = bot.tickCount;
         lastMillis = millis.getAsLong();
     }
@@ -92,7 +95,8 @@ public final class FollowTask {
             ticket = t;
             progress(bot);
         }
-        if (bot.tickCount - lastProgress >= 45 || millis.getAsLong() - lastMillis >= 3000) {
+        if (bot.tickCount - lastProgress >= (waits > 0 ? 90 : 45)
+                || millis.getAsLong() - lastMillis >= (waits > 0 ? 5000 : 3000)) {
             guard.release(t);
             clear();
             return BLOCKED;
@@ -114,12 +118,14 @@ public final class FollowTask {
         }
         if (route.isEmpty()) {
             if (!bot.onGround()) return slot.outcome();
+            // Keep expanding the bounded terrain sample during a multi-tick search.
+            var view = sessions.watch().capture(owner, t.bot(), goal);
             if (search == null) {
                 destination = goal;
                 obstacles.values().removeIf(until -> until <= bot.tickCount);
-                var view = sessions.watch().capture(owner, t.bot(), goal);
                 var approach = following ? goal.relative(owner.getDirection().getOpposite(), 3) : goal;
-                search = new LocalPath.Search(view, goal, obstacles.keySet(), approach);
+                search = new LocalPath.Search(view, goal, obstacles.keySet(), approach,
+                        sessions.reservations().occupied(t));
             }
             var path = search.advance(64);
             if (path == null) return slot.outcome();
@@ -128,6 +134,20 @@ public final class FollowTask {
             if (route.isEmpty()) return slot.outcome();
         }
         var next = route.getFirst();
+        if (bot.onGround() && !next.equals(bot.blockPosition())) {
+            if (!WorldWatch.supported(bot.level(), next) && WorldWatch.supported(bot.level(), bot.blockPosition())) {
+                guard.release(t);
+                obstacles.put(next, bot.tickCount + 10);
+                route.clear();
+                return slot.outcome();
+            }
+            var lane = sessions.watch().passage(bot.level(), bot.blockPosition(), next);
+            if (!sessions.reservations().enter(t, lane)) {
+                guard.release(t);
+                if (++waits % 6 == 0) route.clear();
+                return slot.outcome();
+            }
+        }
         boolean align = alignDoor(bot, next);
         if (align) next = bot.blockPosition();
         var delta = Vec3.atBottomCenterOf(next).subtract(bot.position());
@@ -135,7 +155,7 @@ public final class FollowTask {
         var velocity = bot.getDeltaMovement();
         double coast = velocity.x * delta.x + velocity.z * delta.z;
         if (distance < 0.005 || coast >= distance * distance) return slot.outcome();
-        if (!guard.allow(t, next, "move")) {
+        if (!sessions.reservations().step(t, next) || !guard.allow(t, next, "move")) {
             if (!slot.isCurrent(t)) return CANCELLED;
             if (bot.onGround()) {
                 obstacles.put(next, bot.tickCount + 10);

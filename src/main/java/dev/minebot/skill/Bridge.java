@@ -83,6 +83,10 @@ public final class Bridge {
             return false;
         }
         if (pause(t, bot)) return false;
+        if (!sessions.reservations().claimAll(t, line.subList(completed, line.size()))) {
+            slot.interrupt("another companion has reserved this bridge");
+            return false;
+        }
         confirmed = t;
         return true;
     }
@@ -99,7 +103,8 @@ public final class Bridge {
             return slot.outcome();
         }
         if (!t.equals(confirmed) || !slot.isCurrent(t)) return slot.outcome();
-        if (!site(t, bot)) return end(t, State.BLOCKED, "Bridge site changed or unsafe");
+        if (!sessions.reservations().owns(t, line.get(completed + 1)) || !site(t, bot))
+            return end(t, State.BLOCKED, "Bridge site changed or unsafe");
         if (pause(t, bot)) return slot.outcome();
         var floor = line.get(completed);
         if (!atEdge) {
@@ -125,7 +130,8 @@ public final class Bridge {
         var cell = line.get(completed + 1);
         int before = stock(bot);
         if (!equip(bot) || !ActionDriver.place(t, bot, cell, () -> slot.isCurrent(t)
-                && t.equals(confirmed) && stance(bot, floor) && bot.isCrouching() && stock(bot) == before
+                && t.equals(confirmed) && sessions.reservations().owns(t, cell)
+                && stance(bot, floor) && bot.isCrouching() && stock(bot) == before
                 && sessions.guard().allowEffect(t, floor, cell, "place") && site(t, bot))) {
             if (slot.isCurrent(t) && site(t, bot) && pause(t, bot)) return slot.outcome();
             return end(t, State.BLOCKED, "Bridge placement cancelled");

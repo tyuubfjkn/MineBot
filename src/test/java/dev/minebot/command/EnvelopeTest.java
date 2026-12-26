@@ -35,7 +35,7 @@ class EnvelopeTest {
             for (int count = 1; count <= 8; count++) {
                 var tail = "MB-Scout {mine iron " + count + "}";
                 AiCommand.route(registry, owner, tail, (id, action) -> fail("Unexpected action"), (id, step) -> {
-                    assertEquals(scout, id);
+                    assertEquals(List.of(scout), id);
                     received.add(step);
                     return "ok";
                 }, (id, input) -> fail("Unexpected model order"), (id, words) -> fail("Unexpected skin"));
@@ -155,7 +155,7 @@ class EnvelopeTest {
             for (String command : List.of("bridge 1", "bridge 2", "bridge 3", "bridge 4", "bridge 5", "confirm")) {
                 String tail = "MB-Scout {" + command + "}";
                 AiCommand.route(registry, owner, tail, (id, action) -> fail("Unexpected action"), (id, step) -> {
-                    assertEquals(scout, id);
+                    assertEquals(List.of(scout), id);
                     observed.add(step);
                     return "accepted";
                 }, (id, input) -> fail("Unexpected model order"), (id, words) -> fail("Unexpected skin"));
@@ -247,6 +247,9 @@ class EnvelopeTest {
                 });
                 assertEquals(List.of(second, scout), actions);
             }
+            var denial = assertThrows(IllegalArgumentException.class, () -> route(
+                    registry, owner, "all {follow}", (id, action) -> { throw new IllegalArgumentException("Offline"); }));
+            assertTrue(denial.getMessage().contains("MB-Scout") && denial.getMessage().contains("MB-Other"));
             var waited = new ArrayList<BotId>();
             route(registry, owner, "all {wait}", (id, action) -> {
                 assertEquals(AiCommand.SessionAction.WAIT, action);

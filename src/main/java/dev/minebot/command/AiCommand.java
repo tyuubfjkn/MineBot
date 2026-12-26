@@ -70,9 +70,14 @@ public final class AiCommand {
             UUID owner = source.getUUID();
             String result = route(manager.registry(), owner, tail,
                     (id, action) -> session(manager, owner, id, action),
-                    (id, step) -> step.action().equals("confirm")
-                            ? manager.runner().confirm(owner, id)
-                            : manager.runner().issue(owner, id, step),
+                    (ids, step) -> {
+                        if (ids.size() > 1) {
+                            if (!step.action().equals("mine_iron")) throw single();
+                            return manager.runner().mineTogether(owner, ids, step.count());
+                        }
+                        return step.action().equals("confirm") ? manager.runner().confirm(owner, ids.getFirst())
+                                : manager.runner().issue(owner, ids.getFirst(), step);
+                    },
                     (targets, input) -> natural(manager, owner, targets, input),
                     (id, words) -> skin(manager.skins(), id, words));
             source.sendSystemMessage(Component.literal(result));
@@ -179,7 +184,7 @@ public final class AiCommand {
     }
 
     static String route(BotRegistry registry, UUID owner, String tail,
-                        BiFunction<BotId, SessionAction, String> session, BiFunction<BotId, Step, String> skill,
+                        BiFunction<BotId, SessionAction, String> session, BiFunction<List<BotId>, Step, String> skill,
                         BiFunction<List<BotId>, IntentInput, String> natural, BiFunction<BotId, String[], String> skin) {
         Envelope envelope = Envelope.parse(tail);
         var targets = registry.resolve(owner, envelope.selector());
@@ -222,28 +227,27 @@ public final class AiCommand {
                 return "Companion name set to " + registry.displayName(owner, id) + ".";
             }
             case "mine" -> {
-                if (targets.size() > 1) throw single();
                 if (words.length != 3 || !words[1].equals("iron") || !words[2].matches("[1-8]"))
                     throw new IllegalArgumentException("Use {mine iron N} with a count from 1 to 8.");
-                return registry.displayName(owner, id) + " · " + skill.apply(id,
-                        new Step("mine_iron", "pointed", Integer.parseInt(words[2])));
+                var step = new Step("mine_iron", "pointed", Integer.parseInt(words[2]));
+                return (targets.size() > 1 ? "" : registry.displayName(owner, id) + " · ") + skill.apply(targets, step);
             }
             case "bridge" -> {
-                if (targets.size() > 1) throw single();
                 if (words.length != 2 || !words[1].matches("[1-5]"))
                     throw new IllegalArgumentException("Use {bridge N} with a length from 1 to 5.");
-                return registry.displayName(owner, id) + " · " + skill.apply(id,
-                        new Step("bridge", "pointed", Integer.parseInt(words[1])));
+                String builder = registry.displayName(owner, id);
+                return (targets.size() > 1 ? "Only " + builder + " will build. Confirm individually. " : builder + " · ")
+                        + skill.apply(List.of(id), new Step("bridge", "pointed", Integer.parseInt(words[1])));
             }
             case "deliver" -> {
                 if (words.length != 1) throw usage("deliver");
                 return each(registry, owner, targets,
-                        bot -> " · " + skill.apply(bot, new Step("deliver", "owner", 0)));
+                        bot -> " · " + skill.apply(List.of(bot), new Step("deliver", "owner", 0)));
             }
             case "confirm" -> {
                 if (group) throw single();
                 if (words.length != 1) throw usage(words[0]);
-                return registry.displayName(owner, id) + " · " + skill.apply(id, new Step("confirm", "", 0));
+                return registry.displayName(owner, id) + " · " + skill.apply(List.of(id), new Step("confirm", "", 0));
             }
             default -> throw new IllegalArgumentException("Unclear natural language order. Try {follow} or {stop}.");
         }
@@ -252,17 +256,21 @@ public final class AiCommand {
     /** Selection is already authorized. A local refusal by one body must not block another stop. */
     private static String each(BotRegistry registry, UUID owner, List<BotId> targets, Function<BotId, String> action) {
         var receipts = new ArrayList<String>();
+        boolean accepted = false;
         for (var bot : targets) {
             String name = "Companion";
             try {
                 name = registry.displayName(owner, bot);
                 receipts.add(name + action.apply(bot));
+                accepted = true;
             } catch (IllegalArgumentException refused) {
                 if (targets.size() == 1) throw refused;
                 receipts.add(name + " · " + refused.getMessage());
             }
         }
-        return String.join("\n", receipts);
+        var result = String.join("\n", receipts);
+        if (!accepted) throw new IllegalArgumentException(result);
+        return result;
     }
 
     private static IllegalArgumentException single() {

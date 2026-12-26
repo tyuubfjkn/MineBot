@@ -42,6 +42,11 @@ public final class MineIron {
         this.movement = movement;
     }
 
+    public boolean claim(Ticket t, TargetLock target, int done) {
+        var vein = target.positions();
+        return sessions.reservations().claimAll(t, vein.subList(done, vein.size()));
+    }
+
     public Outcome tick(Ticket t, TargetLock target, int limit) {
         var slot = sessions.task(t.bot()).orElse(null);
         if (slot == null || !slot.isCurrent(t) || !slot.plan().getFirst().action().equals("mine_iron")
@@ -65,6 +70,9 @@ public final class MineIron {
         var ore = bot.level().getBlockState(pos);
         var choice = MiningTool.choose(bot, ore, drops.ledger.reserved());
         if (!choice.gaps().isEmpty()) return pause(slot, t, bot, owner, target, pos, done);
+        if (!sessions.reservations().owns(t, pos))
+            return finish(slot, t, State.BLOCKED, "Lost the mining reservation");
+        if (!sessions.reservations().turn(t)) return slot.outcome();
         if (tool == null) {
             if (stance == null && !clear(bot, bot.getEyePosition(), pos)) stance = approach(bot, pos);
             if (stance != null) {
@@ -88,7 +96,8 @@ public final class MineIron {
             bot.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(pos));
             tool = bot.getMainHandItem().copy();
         }
-        var driver = new ActionDriver(t, bot, pos, () -> target.valid(t, pos) && remainingValid(target, done + 1, limit)
+        var driver = new ActionDriver(t, bot, pos, () -> sessions.reservations().owns(t, pos)
+                && target.valid(t, pos) && remainingValid(target, done + 1, limit)
                 && sessions.guard().allowEffect(t, pos, pos, "break")
                 && sessions.guard().safeToResume(t.bot())
                 && ItemStack.matches(tool, bot.getMainHandItem())
