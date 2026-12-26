@@ -133,8 +133,8 @@ public final class SessionTest {
         test.succeed();
     }
 
-    @GameTest(maxTicks = 400)
-    public void singleJoinOrCancel(GameTestHelper test) {
+    @GameTest(environment = "minebot-gametest:session", maxTicks = 400)
+    public void singleJoinOrCancel(GameTestHelper test) throws ReflectiveOperationException {
         var server = test.getLevel().getServer();
         // The in-process test server does not read dedicated server.properties.
         server.setUsesAuthentication(true);
@@ -145,87 +145,92 @@ public final class SessionTest {
         test.setBlock(1, 0, 2, Blocks.STONE);
         test.setBlock(3, 0, 2, Blocks.STONE);
         var owner = connect(server, OWNER, "TestOwner", camp.west());
+        var fixture = new SessionFixture(test, owner);
         var guest = connect(server, GUEST, "Visitor", camp.east());
+        fixture.defer(() -> {
+            if (server.getPlayerList().getPlayer(GUEST) == guest) disconnect(guest);
+        });
         var world = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
         var loaded = CompletableFuture.supplyAsync(() -> prepare(world, camp));
         var checks = new ArrayDeque<Runnable>();
-        test.startSequence().thenWaitUntil(() -> test.assertTrue(loaded.isDone(), "Loading bindings"))
-                .thenExecute(() -> {
-                    var manager = loaded.join().bind(server, checks::add);
-                    denied(test, () -> loaded.join().bind(server, checks::add));
-                    denied(test, () -> manager.join(GUEST, FIRST));
-                    denied(test, () -> manager.registry().save(OWNER, FIRST, "VISITOR", null));
-                    denied(test, () -> manager.registry().resolve(OWNER, "MB-Existing"));
-                    denied(test, () -> manager.registry().resolve(OWNER, "MB-RealId"));
-                    denied(test, () -> manager.registry().resolve(OWNER, "RealName"));
-                    manager.registry().save(OWNER, REVOKED, "NewPlayer", null);
-                    manager.join(OWNER, REVOKED);
-                    Thread.startVirtualThread(checks.remove());
-                    test.startSequence().thenWaitUntil(() ->
-                            test.assertValueEqual(manager.state(REVOKED), SessionManager.State.ONLINE, "Before revocation"))
-                            .thenExecute(() -> {
-                                revokeWhileOwnerPresent(test, manager, owner, camp);
-                                manager.join(OWNER, FIRST);
-                                // The visitor's centre remains in the next block, but their hitbox overlaps the camp.
-                                guest.snapTo(camp.getX() + 1.05, camp.getY(), camp.getZ() + 0.5, 0, 0);
-                                Thread.startVirtualThread(checks.remove());
-                            }).thenWaitUntil(() -> test.assertTrue(manager.state(FIRST) != SessionManager.State.JOINING,
-                                    "Waiting for occupied camp check"))
-                            .thenExecute(() -> {
-                                test.assertValueEqual(count(server, FIRST_BODY), 0L, "Bodies overlapping a visitor");
-                                test.assertValueEqual(manager.state(FIRST), SessionManager.State.OFFLINE, "Camp occupied");
-                                test.assertTrue(server.services().nameToIdCache().get(FIRST_BODY).isEmpty(),
-                                        "A blocked camp briefly admitted a body");
-                                guest.snapTo(camp.getX() + 1.5, camp.getY(), camp.getZ() + 0.5, 0, 0);
-                                manager.join(OWNER, FIRST);
-                                manager.join(OWNER, FIRST);
-                                test.assertValueEqual(manager.state(FIRST), SessionManager.State.JOINING, "Joining");
-                                Thread.startVirtualThread(checks.remove());
-                            }).thenWaitUntil(() ->
-                                    test.assertValueEqual(manager.state(FIRST), SessionManager.State.ONLINE, "Joined"))
-                            .thenExecute(() -> {
-                                var body = manager.body(FIRST).orElseThrow();
-                                test.assertTrue(body instanceof EntityPlayerMPFake && body.getUUID().equals(FIRST_BODY)
-                                        && body.blockPosition().equals(camp) && body.gameMode() == GameType.SURVIVAL
-                                        && !server.getPlayerList().isOp(body.nameAndId()), "Unsafe Carpet body");
-                                test.assertValueEqual(count(server, FIRST_BODY), 1L, "Active bodies");
-                                denied(test, () -> manager.leave(GUEST, FIRST));
-                                assertCarpetDenied(test, guest);
-                                manager.join(OWNER, LATE);
-                                disconnect(owner);
-                                manager.onLeave(owner);
-                                denied(test, () -> manager.registry().save(OWNER, FIRST, "testowner", null));
-                                manager.tick();
-                                test.assertValueEqual(manager.state(LATE), SessionManager.State.LEAVING, "Cancelling");
-                                Thread.startVirtualThread(checks.remove());
-                            }).thenWaitUntil(() -> {
-                                manager.tick();
-                                test.assertValueEqual(manager.state(LATE), SessionManager.State.OFFLINE, "Cancelled");
-                                test.assertValueEqual(manager.state(FIRST), SessionManager.State.OFFLINE, "Left");
-                            }).thenExecute(() -> {
-                                test.assertValueEqual(count(server, FIRST_BODY), 0L, "Orphans");
-                                test.assertValueEqual(count(server, LATE_BODY), 0L, "Late bodies");
-                                test.assertTrue(server.services().nameToIdCache().get(LATE_BODY).isEmpty(),
-                                        "A cancelled join briefly placed a player");
-                                test.assertTrue(server.getPlayerList().getPlayer(GUEST) == guest, "Wrong removal");
-                                assertOfflineDenied(test, server);
-                                disconnect(guest);
-                                manager.stop();
-                            }).thenSucceed();
-                });
+        fixture.whenReady(test, loaded, checks::add, manager -> {
+            // A failed assertion can strand an admission that stop() needs to drain before unlocking.
+            fixture.defer(() -> checks.forEach(Thread::startVirtualThread));
+            denied(test, () -> loaded.resultNow().bind(server, checks::add));
+            denied(test, () -> manager.join(GUEST, FIRST));
+            denied(test, () -> manager.registry().save(OWNER, FIRST, "VISITOR", null));
+            denied(test, () -> manager.registry().resolve(OWNER, "MB-Existing"));
+            denied(test, () -> manager.registry().resolve(OWNER, "MB-RealId"));
+            denied(test, () -> manager.registry().resolve(OWNER, "RealName"));
+            manager.registry().save(OWNER, REVOKED, "NewPlayer", null);
+            manager.join(OWNER, REVOKED);
+            fixture.runAdmission(checks.remove());
+            test.startSequence().thenWaitUntil(() ->
+                    test.assertValueEqual(manager.state(REVOKED), SessionManager.State.ONLINE, "Before revocation"))
+                    .thenExecute(() -> {
+                        revokeWhileOwnerPresent(test, manager, owner, camp);
+                        manager.join(OWNER, FIRST);
+                        // The visitor's centre remains in the next block, but their hitbox overlaps the camp.
+                        guest.snapTo(camp.getX() + 1.05, camp.getY(), camp.getZ() + 0.5, 0, 0);
+                        fixture.runAdmission(checks.remove());
+                    }).thenWaitUntil(() -> test.assertTrue(manager.state(FIRST) != SessionManager.State.JOINING,
+                            "Waiting for occupied camp check"))
+                    .thenExecute(() -> {
+                        test.assertValueEqual(count(server, FIRST_BODY), 0L, "Bodies overlapping a visitor");
+                        test.assertValueEqual(manager.state(FIRST), SessionManager.State.OFFLINE, "Camp occupied");
+                        test.assertTrue(server.services().nameToIdCache().get(FIRST_BODY).isEmpty(),
+                                "A blocked camp briefly admitted a body");
+                        guest.snapTo(camp.getX() + 1.5, camp.getY(), camp.getZ() + 0.5, 0, 0);
+                        manager.join(OWNER, FIRST);
+                        manager.join(OWNER, FIRST);
+                        test.assertValueEqual(manager.state(FIRST), SessionManager.State.JOINING, "Joining");
+                        fixture.runAdmission(checks.remove());
+                    }).thenWaitUntil(() ->
+                            test.assertValueEqual(manager.state(FIRST), SessionManager.State.ONLINE, "Joined"))
+                    .thenExecute(() -> {
+                        var body = manager.body(FIRST).orElseThrow();
+                        test.assertTrue(body instanceof EntityPlayerMPFake && body.getUUID().equals(FIRST_BODY)
+                                && body.blockPosition().equals(camp) && body.gameMode() == GameType.SURVIVAL
+                                && !server.getPlayerList().isOp(body.nameAndId()), "Unsafe Carpet body");
+                        test.assertValueEqual(count(server, FIRST_BODY), 1L, "Active bodies");
+                        denied(test, () -> manager.leave(GUEST, FIRST));
+                        assertCarpetDenied(test, guest);
+                        manager.join(OWNER, LATE);
+                        disconnect(owner);
+                        manager.onLeave(owner);
+                        denied(test, () -> manager.registry().save(OWNER, FIRST, "testowner", null));
+                        manager.tick();
+                        test.assertValueEqual(manager.state(LATE), SessionManager.State.LEAVING, "Cancelling");
+                        fixture.runAdmission(checks.remove());
+                    }).thenWaitUntil(() -> {
+                        manager.tick();
+                        test.assertValueEqual(manager.state(LATE), SessionManager.State.OFFLINE, "Cancelled");
+                        test.assertValueEqual(manager.state(FIRST), SessionManager.State.OFFLINE, "Left");
+                    }).thenExecute(() -> {
+                        test.assertValueEqual(count(server, FIRST_BODY), 0L, "Orphans");
+                        test.assertValueEqual(count(server, LATE_BODY), 0L, "Late bodies");
+                        test.assertTrue(server.services().nameToIdCache().get(LATE_BODY).isEmpty(),
+                                "A cancelled join briefly placed a player");
+                        test.assertTrue(server.getPlayerList().getPlayer(GUEST) == guest, "Wrong removal");
+                        assertOfflineDenied(test, server);
+                    }).thenSucceed();
+        });
     }
 
     private static void revokeWhileOwnerPresent(GameTestHelper test, SessionManager manager,
                                                  ServerPlayer owner, BlockPos camp) {
         var server = owner.level().getServer();
         var arrival = connect(server, UUID.randomUUID(), "NewPlayer", camp.north());
-        denied(test, () -> manager.registry().binding(OWNER, REVOKED));
-        manager.tick();
-        test.assertValueEqual(count(server, REVOKED_BODY), 0L, "Revoked bodies");
-        test.assertValueEqual(manager.state(REVOKED), SessionManager.State.OFFLINE, "After revocation");
-        test.assertTrue(server.getPlayerList().getPlayer(OWNER) == owner
-                && server.getPlayerList().getPlayer(arrival.getUUID()) == arrival, "Removed unrelated player");
-        disconnect(arrival);
+        try {
+            denied(test, () -> manager.registry().binding(OWNER, REVOKED));
+            manager.tick();
+            test.assertValueEqual(count(server, REVOKED_BODY), 0L, "Revoked bodies");
+            test.assertValueEqual(manager.state(REVOKED), SessionManager.State.OFFLINE, "After revocation");
+            test.assertTrue(server.getPlayerList().getPlayer(OWNER) == owner
+                    && server.getPlayerList().getPlayer(arrival.getUUID()) == arrival, "Removed unrelated player");
+        } finally {
+            disconnect(arrival);
+        }
     }
 
     private static SessionManager.Prepared prepare(Path world, BlockPos camp) {

@@ -68,23 +68,22 @@ public final class PlayerProtectionTest {
         var visitor = new Human(test, camp.east(), "Visitor");
         var observer = new Human(test, camp.north().east(), "Observer");
         var world = server.getWorldPath(LevelResource.ROOT);
+        var ownerId = owner.getUUID();
         var loaded = CompletableFuture.supplyAsync(() -> {
             try {
                 var config = Files.writeString(world.resolve("protection-test.json"), """
                         {"bots":[{"world":"%s","id":"%s","owner":"%s",
                          "body":"00000000-0000-8000-8000-000000000078","name":"MB-Guard",
                          "camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}}]}
-                        """.formatted(world.toAbsolutePath().normalize().getFileName(), ID.value(), owner.getUUID(),
+                        """.formatted(world.toAbsolutePath().normalize().getFileName(), ID.value(), ownerId,
                                 camp.getX(), camp.getY(), camp.getZ()));
                 return SessionFixture.prepareSession(config, world);
             } catch (IOException ex) {
                 throw new AssertionError(ex);
             }
         });
-        test.startSequence().thenWaitUntil(() -> test.assertTrue(loaded.isDone(), "Loading")).thenExecute(() -> {
-            var manager = MineBot.activate(server, loaded.join());
-            owner.fixture.defer(() -> MineBot.deactivate(server));
-            manager.join(owner.getUUID(), ID);
+        owner.fixture.whenActive(test, loaded, manager -> {
+            owner.fixture.joinActive(ID);
             test.startSequence().thenWaitUntil(() -> test.assertTrue(manager.body(ID).isPresent(), "Joining"))
                     .thenExecuteAfter(4, () -> exercise(test, manager, camp, owner, visitor, observer));
         });

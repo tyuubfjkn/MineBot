@@ -17,7 +17,6 @@ import java.util.concurrent.CompletableFuture;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTestHelper;
-import net.minecraft.network.DisconnectionDetails;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
@@ -36,7 +35,7 @@ public final class GuardTest {
     private static final List<Step> MINE = List.of(new Step("mine_iron", "pointed", 1));
 
     @GameTest(environment = "minebot-gametest:guard", maxTicks = 400)
-    public void dangerInterruptsOnlyAffectedTask(GameTestHelper test) {
+    public void dangerInterruptsOnlyAffectedTask(GameTestHelper test) throws ReflectiveOperationException {
         var level = test.getLevel();
         var server = level.getServer();
         server.setUsesAuthentication(true);
@@ -53,6 +52,7 @@ public final class GuardTest {
                 messages.add(message.getString());
             }
         };
+        var fixture = new SessionFixture(test, owner);
         owner.snapTo(Vec3.atBottomCenterOf(camp.west()), 0, 0);
         server.getPlayerList().placeNewPlayer(new FakeClientConnection(PacketFlow.SERVERBOUND), owner,
                 CommonListenerCookie.createInitial(profile, false));
@@ -73,13 +73,11 @@ public final class GuardTest {
                 throw new AssertionError(ex);
             }
         });
-        test.startSequence().thenWaitUntil(() -> test.assertTrue(loaded.isDone(), "Loading"))
-                .thenExecute(() -> {
-                    var manager = MineBot.activate(server, loaded.join());
-                    manager.join(profile.id(), ID);
-                    test.startSequence().thenWaitUntil(() -> test.assertTrue(manager.body(ID).isPresent(), "Joining"))
-                            .thenExecute(checked(owner, () -> exercise(test, owner, camp, manager, messages)));
-                });
+        fixture.whenActive(test, loaded, manager -> {
+            fixture.joinActive(ID);
+            test.startSequence().thenWaitUntil(() -> test.assertTrue(manager.body(ID).isPresent(), "Joining"))
+                    .thenExecute(() -> exercise(test, owner, camp, manager, messages));
+        });
     }
 
     private static Ticket start(GameTestHelper test, TaskSlot task, List<Step> plan) {
@@ -118,7 +116,7 @@ public final class GuardTest {
         owner.snapTo(Vec3.atBottomCenterOf(camp.west().south()), 90, 0);
         test.assertTrue(guard.allow(follow, next, "move"), "Safe step refused");
         pack.look(0, 0).setForward(0.05F);
-        test.runAfterDelay(1, checked(owner, () -> {
+        test.runAfterDelay(1, () -> {
             test.assertTrue(bot.zza > 0, "No running input");
             test.assertTrue(task.isCurrent(follow), "Unrelated event changed running task");
             test.assertValueEqual(task.pending().orElseThrow(), pending, "Unrelated event changed request");
@@ -127,7 +125,7 @@ public final class GuardTest {
             test.assertTrue(!task.accept(pending, MINE), "Owner damage allowed pending construction");
             test.assertTrue(task.plan().isEmpty(), "Owner damage left unsafe input");
             test.assertValueEqual(messages.size(), 1, "Owner damage warnings");
-            test.runAfterDelay(1, checked(owner, () -> {
+            test.runAfterDelay(1, () -> {
                 test.assertTrue(bot.zza == 0, "Held movement survived interruption");
                 var mining = start(test, task, MINE);
                 hurt(test, bot);
@@ -151,21 +149,21 @@ public final class GuardTest {
                 pack.setForward(0.05F);
                 messages.clear();
                 test.setBlock(2, 1, 2, Blocks.LAVA);
-                test.runAfterDelay(2, checked(owner, () -> {
+                test.runAfterDelay(2, () -> {
                     test.assertTrue(bot.zza == 0, "Held input walked into lava");
                     test.assertTrue(!guard.allow(movement, next, "move"), "Unsafe step");
                     test.assertTrue(!scene.terrain().get(next).hazard(), "Snapshot changed with world");
                     var fresh = watch.capture(owner, ID);
                     test.assertTrue(fresh.terrain().get(next).hazard(), "Missed lava on next observation");
                     test.assertTrue(fresh.terrain().size() > scene.terrain().size(), "Terrain did not advance");
-                    test.runAfterDelay(8, checked(owner, () -> {
+                    test.runAfterDelay(8, () -> {
                         test.assertValueEqual(messages.size(), 1, "Repeated danger warnings");
                         test.setBlock(2, 1, 2, Blocks.AIR);
                         aim(test, owner, camp, manager, messages);
-                    }));
-                }));
-            }));
-        }));
+                    });
+                });
+            });
+        });
     }
 
     private static void aim(GameTestHelper test, ServerPlayer owner, BlockPos camp, SessionManager manager,
@@ -227,52 +225,35 @@ public final class GuardTest {
         double before = bot.getZ();
         test.assertTrue(guard.allow(route, camp.south(), "move"), "Single step refused");
         pack.look(0, 0).setForward(0.45F);
-        test.runAfterDelay(1, checked(owner, () -> {
+        test.runAfterDelay(1, () -> {
             double after = bot.getZ();
             test.assertTrue(after > before && bot.zza > 0, "First permitted input did not move");
-            test.runAfterDelay(1, checked(owner, () -> {
+            test.runAfterDelay(1, () -> {
                 test.assertTrue(bot.zza == 0 && bot.getZ() > after, "Expected inertia only on second tick");
-                approach(test, manager, owner, camp.south(), route, movedDuringAim, 0);
-            }));
-        }));
+                approach(test, manager, camp.south(), route, movedDuringAim, 0);
+            });
+        });
     }
 
-    private static void approach(GameTestHelper test, SessionManager manager, ServerPlayer owner,
-                                 BlockPos waypoint, Ticket route, boolean movedDuringAim, int ticks) {
+    private static void approach(GameTestHelper test, SessionManager manager, BlockPos waypoint,
+                                 Ticket route, boolean movedDuringAim, int ticks) {
         var bot = manager.body(ID).orElseThrow();
         test.assertTrue(ticks < 25, "Could not approach waypoint");
         test.assertTrue(manager.guard().allow(route, waypoint, "move"), "Safe approach refused");
         ((ServerPlayerInterface) bot).getActionPack().look(0, 0).setForward(0.45F);
-        test.runAfterDelay(1, checked(owner, () -> {
+        test.runAfterDelay(1, () -> {
             if (!bot.blockPosition().equals(waypoint)) {
-                approach(test, manager, owner, waypoint, route, movedDuringAim, ticks + 1);
+                approach(test, manager, waypoint, route, movedDuringAim, ticks + 1);
                 return;
             }
             test.assertTrue(bot.zza > 0 && ticks > 0, "Did not sustain movement through renewals");
-            test.runAfterDelay(4, checked(owner, () -> {
+            test.runAfterDelay(4, () -> {
                 test.assertTrue(!movedDuringAim && bot.zza == 0,
                         "Movement leaked during aim=" + movedDuringAim + ", after waypoint=" + (bot.zza != 0));
                 test.assertTrue(bot.blockPosition().equals(waypoint) && !bot.isInLava(), "Overshot into lava");
                 test.assertTrue(manager.task(ID).orElseThrow().isCurrent(route), "Pause cancelled route");
-                finish(owner);
                 test.succeed();
-            }));
-        }));
-    }
-
-    private static Runnable checked(ServerPlayer owner, Runnable check) {
-        return () -> {
-            try {
-                check.run();
-            } catch (Throwable failure) {
-                finish(owner);
-                throw failure;
-            }
-        };
-    }
-
-    private static void finish(ServerPlayer owner) {
-        MineBot.deactivate(owner.level().getServer());
-        owner.connection.onDisconnect(new DisconnectionDetails(Component.literal("Test logout")));
+            });
+        });
     }
 }

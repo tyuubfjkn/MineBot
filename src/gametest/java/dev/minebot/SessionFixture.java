@@ -10,9 +10,11 @@ import java.util.Collection;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.gametest.framework.GameTestInfo;
@@ -86,21 +88,31 @@ final class SessionFixture implements GameTestListener {
 
     void whenReady(GameTestHelper test, CompletableFuture<SessionManager.Prepared> loading,
                    Consumer<SessionManager> start) {
-        prepare(test, loading, false, start);
+        whenReady(test, loading, this::runAdmission, start);
+    }
+
+    void runAdmission(Runnable check) {
+        await("Session admission", CompletableFuture.runAsync(check, Thread::startVirtualThread));
+    }
+
+    void whenReady(GameTestHelper test, CompletableFuture<SessionManager.Prepared> loading,
+                   Executor admissions, Consumer<SessionManager> start) {
+        var server = test.getLevel().getServer();
+        prepare(test, loading, data -> data.bind(server, admissions), SessionManager::stop, start);
     }
 
     void whenActive(GameTestHelper test, CompletableFuture<SessionManager.Prepared> loading,
                     Consumer<SessionManager> start) {
-        prepare(test, loading, true, start);
+        var server = test.getLevel().getServer();
+        prepare(test, loading, data -> MineBot.activate(server, data), ignored -> MineBot.deactivate(server), start);
     }
 
     private void prepare(GameTestHelper test, CompletableFuture<SessionManager.Prepared> loading,
-                         boolean activate, Consumer<SessionManager> start) {
-        var server = test.getLevel().getServer();
+                         Function<SessionManager.Prepared, SessionManager> bind,
+                         Consumer<SessionManager> stop, Consumer<SessionManager> start) {
         defer(() -> {
             if (manager == null) loading.thenAcceptAsync(SessionManager.Prepared::close);
-            else if (activate) MineBot.deactivate(server);
-            else manager.stop();
+            else stop.accept(manager);
         });
         await("Session configuration", loading);
         test.startSequence().thenWaitUntil(() -> test.assertTrue(waiting == null && loading.isDone(), "Loading"))
@@ -110,9 +122,7 @@ final class SessionFixture implements GameTestListener {
                                 : "Session configuration failed: " + loading.exceptionNow()));
                         return;
                     }
-                    var data = loading.resultNow();
-                    manager = activate ? MineBot.activate(server, data) : data.bind(server, task ->
-                            await("Session admission", CompletableFuture.runAsync(task, Thread::startVirtualThread)));
+                    manager = bind.apply(loading.resultNow());
                     start.accept(manager);
                 });
     }
