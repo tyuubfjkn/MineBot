@@ -138,7 +138,11 @@ public final class MiningDrops {
             int taken = remaining - stack.getCount();
             remaining = stack.getCount();
             if (!own || taken == 0 || drops.ledger.frozen()) return accepted;
-            if (taken < 0 || !accepted || held(player.getInventory(), kind) != before + taken
+            // 26.4 Inventory.add can return false after a partial move and a final no-progress pass.
+            // Keep its result for vanilla, but credit only a matching transfer on this same stack.
+            if (taken < 0 || item.getItem() != stack || !id.equals(item.getUUID())
+                    || remaining > 0 && !matches(stack, kind)
+                    || held(player.getInventory(), kind) != before + taken
                     || before < drops.minimum.getOrDefault(kind, 0)) {
                 mixed();
                 return accepted;

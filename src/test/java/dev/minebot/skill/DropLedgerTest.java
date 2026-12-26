@@ -27,12 +27,15 @@ final class DropLedgerTest {
 
     @Test void partialFortunePickupAndAmbiguousResult() {
         ledger.spawn(mine, ore, "raw", 4);
+        ledger.commitRoll("raw", 4);
         ledger.credit(new Ticket(mine.bot(), 2, 1, mine.requestId()), ore, 4);
         ledger.credit(mine, ore, 1);
         ledger.credit(mine, ore, 1);
         assertEquals(1, ledger.available("raw"));
+        assertEquals(3, ledger.reserved().get("raw"));
         ledger.credit(mine, ore, 3);
         assertEquals(3, ledger.available("raw"));
+        assertEquals(1, ledger.reserved().get("raw"));
         assertTrue(ledger.reserve("raw", 2));
         ledger.freeze();
         assertFalse(ledger.reserve("raw", 1));

@@ -15,6 +15,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.gametest.framework.GameTestSequence;
+import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
@@ -117,6 +118,7 @@ public final class DeliveryTest {
                         test.assertValueEqual(inventory.countItem(Items.RAW_IRON), 9, "Tossed on replay"));
         resupply(test, seq, owner, bot, slot, root);
         tight(test, seq, owner, bot, slot, root);
+        partial(test, seq, owner, bot, slot, root);
         mixed(test, seq, owner, bot, slot, root);
         transition(test, seq, manager, owner, bot, slot, root);
         seq.thenSucceed();
@@ -188,6 +190,49 @@ public final class DeliveryTest {
                 .thenExecute(() -> {
                     test.assertValueEqual(slot.outcome().state(), Outcome.State.DONE, slot.status());
                     test.assertValueEqual(inv.countItem(Items.RAW_IRON), 64, "Double-counted reservations");
+                });
+    }
+
+    private static void partial(GameTestHelper test, GameTestSequence seq, OverheadTest.Viewer owner,
+                                ServerPlayer bot, TaskSlot slot, BlockPos root) {
+        var level = bot.level();
+        var inv = bot.getInventory();
+        var area = new AABB(root).inflate(3);
+        seq.thenExecute(() -> {
+            prepare(owner, bot, root);
+            var pick = new ItemStack(Items.IRON_PICKAXE);
+            pick.enchant(bot.registryAccess().lookupOrThrow(Registries.ENCHANTMENT)
+                    .getOrThrow(Enchantments.FORTUNE), 3);
+            inv.setSelectedItem(pick);
+            inv.setItem(1, new ItemStack(Items.RAW_IRON, 56));
+            for (int i = 2; i < inv.getNonEquipmentItems().size(); i++)
+                inv.setItem(i, new ItemStack(Items.DIRT, 64));
+            level.setBlockAndUpdate(root.west(), Blocks.IRON_ORE.defaultBlockState());
+            // Pin only the vanilla iron-ore loot sequence in this disposable world to rolls of 1 and 2.
+            level.getServer().getRandomSequence(Identifier.withDefaultNamespace("blocks/iron_ore")).setSeed(17);
+            test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {mine iron 2}"), 1, owner.message);
+        }).thenWaitUntil(() -> test.assertTrue(level.getBlockState(root.west()).isAir(), slot.status()))
+                .thenExecute(() -> {
+                    test.assertValueEqual(inv.countItem(Items.RAW_IRON), 57, "First Fortune pickup");
+                    var drop = level.getEntitiesOfClass(ItemEntity.class, area).getFirst();
+                    test.assertValueEqual(drop.getItem().getCount(), 2, "Second Fortune roll");
+                    var gift = new ItemEntity(level, bot.getX(), bot.getY(), bot.getZ(),
+                            new ItemStack(Items.RAW_IRON, 6));
+                    gift.setTarget(bot.getUUID());
+                    level.addFreshEntity(gift);
+                }).thenWaitUntil(() -> test.assertValueEqual(inv.countItem(Items.RAW_IRON), 63, "Separate gift"))
+                .thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
+                .thenExecuteAfter(5, () -> {
+                    test.assertValueEqual(inv.countItem(Items.RAW_IRON), 64, "One partial pickup");
+                    var rest = level.getEntitiesOfClass(ItemEntity.class, area).getFirst();
+                    test.assertValueEqual(rest.getItem().getCount(), 1, "Uncollected remainder");
+                    // Keep it apart from the new throw and avoid another pickup once space opens.
+                    rest.setNeverPickUp();
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 1, owner.message);
+                }).thenExecuteAfter(3, () -> {
+                    test.assertValueEqual(slot.outcome().completed(), 2, "Partial pickup or repeated contact miscounted");
+                    test.assertValueEqual(inv.countItem(Items.RAW_IRON), 62, "Spent old stock or gift");
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 0, "Repeat handoff");
                 });
     }
 
