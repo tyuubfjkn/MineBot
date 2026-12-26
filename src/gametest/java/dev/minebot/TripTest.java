@@ -53,7 +53,9 @@ public final class TripTest {
         server.setUsesAuthentication(true);
         server.setUsingWhitelist(true);
         server.setEnforceWhitelist(true);
-        ore = test.absolutePos(new BlockPos(6, 54, 8)).immutable();
+        // Reproduce the edge where an owner ray crosses into the next chunk.
+        var origin = test.absolutePos(new BlockPos(6, 54, 8));
+        ore = origin.south(15 - (origin.getZ() & 15)).immutable();
         for (var floor : BlockPos.betweenClosed(ore.offset(-6, -1, -8), ore.offset(6, -1, 4)))
             test.getLevel().setBlockAndUpdate(floor, Blocks.STONE.defaultBlockState());
         var camp = ore.north(3);
@@ -82,8 +84,9 @@ public final class TripTest {
         });
         owner.fixture.whenActive(test, loaded, sessions -> {
             manager = sessions;
-            owner.fixture.joinActive(ID);
-            test.startSequence().thenWaitUntil(() -> test.assertTrue(manager.body(ID).isPresent(), "Joining"))
+            owner.fixture.loadCourse(test, ore.offset(-6, 0, -8), ore.offset(11, 0, 4))
+                    .thenExecuteAfter(1, () -> owner.fixture.joinActive(ID))
+                    .thenWaitUntil(() -> test.assertTrue(manager.body(ID).isPresent(), "Joining"))
                     .thenExecuteAfter(3, this::exercise);
         });
     }
@@ -119,7 +122,11 @@ public final class TripTest {
         var seq = test.startSequence();
         seq.thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()));
         sealedStance(seq);
-        cancelledPause(seq);
+        var warnings = new ArrayList<String>();
+        interruptedMining(seq, false, warnings);
+        interruptedMining(seq, true, warnings);
+        cancelledPause(seq, warnings);
+        seq.thenExecute(() -> test.assertTrue(warnings.isEmpty(), warnings.toString()));
         uncertainToss(seq);
         trip(seq);
         failedSecondOre(seq);
@@ -164,7 +171,48 @@ public final class TripTest {
                 });
     }
 
-    private void cancelledPause(GameTestSequence seq) {
+    private void interruptedMining(GameTestSequence seq, boolean damage, List<String> warnings) {
+        seq.thenExecute(() -> {
+            prepare(3);
+            bot.getInventory().setItem(5, new ItemStack(Items.RAW_IRON, 5));
+            install(3);
+        }).thenWaitUntil(() -> test.assertValueEqual(bot.getInventory().countItem(Items.RAW_IRON), 6, slot.status()))
+                .thenExecute(() -> {
+                    test.assertValueEqual(slot.outcome().completed(), 1, "First ore pickup");
+                    owner.literals.clear();
+                    visitor.literals.clear();
+                    if (damage) {
+                        var player = owner.player;
+                        player.setInvulnerableTime(0);
+                        player.damageCooldownTime = 0;
+                        float before = player.getHealth();
+                        player.hurtServer(player.level(), player.damageSources().generic(), 1);
+                        test.assertTrue(player.getHealth() < before, "Damage did not land");
+                    } else visitor.player.snapTo(Vec3.atBottomCenterOf(ore.west().above()), 0, 0);
+                }).thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
+                .thenExecute(() -> {
+                    if (!damage) test.assertTrue(visitor.literals.stream().anyMatch(s -> s.contains("footing")),
+                            "No warning for the player on the ore");
+                    visitor.player.snapTo(Vec3.atBottomCenterOf(ore.south(4).west(5)), 0, 0);
+                }).thenExecuteAfter(20, () -> {
+                    test.assertTrue(slot.plan().isEmpty() && slot.pause().isEmpty() && bot.zza == 0, "Restarted task");
+                    test.assertTrue(bot.level().getBlockState(ore.west()).is(Blocks.IRON_ORE)
+                            && bot.level().getBlockState(ore.east()).is(Blocks.IRON_ORE), "Mined after interruption");
+                    test.assertValueEqual(bot.getInventory().countItem(Items.RAW_IRON), 6, "Unexpected delivery");
+                    checkNotice(damage ? "damage" : "footing", warnings);
+                });
+    }
+
+    private void checkNotice(String reason, List<String> warnings) {
+        if (owner.literals.size() != 1 || !owner.literals.getFirst().contains(reason)
+                || !owner.literals.getFirst().contains("Mined 1 of 3")
+                || !owner.literals.getFirst().contains("Collected 1 item"))
+            warnings.add(reason + " -> " + owner.literals);
+        test.assertFalse(visitor.literals.stream().anyMatch(s -> s.contains("1 of 3") || s.contains("Collected")
+                || s.contains("item")), "Leaked private progress");
+    }
+
+    private void cancelledPause(GameTestSequence seq, List<String> warnings) {
         seq.thenExecute(() -> {
             prepare(3);
             var pick = bot.getMainHandItem();
@@ -179,9 +227,7 @@ public final class TripTest {
                     bot.level().setBlockAndUpdate(ore.east(), Blocks.IRON_ORE.defaultBlockState());
                 }).thenExecuteAfter(8, () -> {
                     test.assertTrue(slot.active().isEmpty(), "Stale supply pause");
-                    test.assertValueEqual(owner.literals.stream()
-                            .filter(s -> s.contains("ore") && s.contains("1 of 3")).count(), 1L, owner.literals.toString());
-                    test.assertFalse(visitor.literals.stream().anyMatch(s -> s.contains("1 of 3")), "Leaked notice");
+                    checkNotice("ore", warnings);
                     command("resume", 0);
                 });
     }
@@ -217,8 +263,9 @@ public final class TripTest {
 
     private Ticket install(int n) {
         var ticket = slot.begin(UUID.randomUUID());
-        var lock = manager.watch().lockIron(owner.player, ticket, n).orElseThrow();
-        test.assertValueEqual(lock.positions().size(), n, "Original visible vein");
+        var lock = manager.watch().lockIron(owner.player, ticket, n);
+        test.assertTrue(lock.isPresent(), "Failed to lock original vein at " + ore + " from " + owner.player.position());
+        test.assertValueEqual(lock.orElseThrow().positions().size(), n, "Original visible vein");
         var plan = List.of(new Step("mine_iron", "pointed", n), RETURN, DELIVER);
         test.assertTrue(manager.runner().install(ticket, plan), "Plan rejected");
         return ticket;
@@ -278,7 +325,7 @@ public final class TripTest {
                 test.assertTrue(slot.isCurrent(follow) && slot.pending().isEmpty(), "Invalid plan replaced follow");
             }
             var changed = slot.begin(UUID.randomUUID());
-            manager.watch().lockIron(owner.player, changed, 2).orElseThrow();
+            test.assertTrue(manager.watch().lockIron(owner.player, changed, 2).isPresent(), "Missing original vein");
             bot.level().removeBlock(ore.west(), false);
             bot.level().setBlockAndUpdate(ore.west(), Blocks.IRON_ORE.defaultBlockState());
             test.assertFalse(manager.runner().install(changed, List.of(new Step("mine_iron", "pointed", 2))),
@@ -331,7 +378,7 @@ public final class TripTest {
             bot.getInventory().setItem(12, new ItemStack(Items.COBBLESTONE, 3));
             owner.player.snapTo(Vec3.atBottomCenterOf(lip).add(-2.25, 0, 0), -90, 36);
             var t = slot.begin(UUID.randomUUID());
-            manager.watch().lockBridge(owner.player, t, 3).orElseThrow();
+            test.assertTrue(manager.watch().lockBridge(owner.player, t, 3).isPresent(), "Missing bridge sample");
             test.assertTrue(manager.runner().install(t, List.of(RETURN,
                     new Step("bridge_preview", "pointed", 3))), "Bridge rejected");
             owner.player.setYRot(90);

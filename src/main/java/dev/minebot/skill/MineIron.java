@@ -133,7 +133,7 @@ public final class MineIron {
                 () -> {
                     if (!remainingValid(target, done, limit)) {
                         if (slot.active().filter(t::equals).isPresent() && sessions.owner(t.bot()).orElse(null) == owner) {
-                            String message = "Original ore changed or is protected. Mined " + done + " of " + limit + ".";
+                            String message = "Original ore changed or is protected." + progress(slot);
                             slot.interrupt(message);
                             tell(t, owner, message);
                         }
@@ -147,11 +147,22 @@ public final class MineIron {
     private Outcome finish(TaskSlot slot, Ticket t, State state, String reason) {
         var owner = sessions.owner(t.bot()).orElse(null);
         if (!slot.isCurrent(t)) return slot.outcome();
-        var message = reason + ". Mined " + slot.outcome().completed() + " of " + slot.plan().getFirst().count() + ".";
-        if (drops.ledger.frozen()) message += " Pickup count unverified.";
-        else message += " Collected " + Deliver.quantity(drops.ledger.total()) + ".";
+        var message = reason + "." + progress(slot);
         if (slot.finish(t, state, message)) tell(t, owner, message);
         return slot.outcome();
+    }
+
+    /** Snapshot before retiring the active step, including when a guard interrupts between ticks. */
+    public String progress(TaskSlot slot) {
+        var ticket = slot.active().orElse(null);
+        if (ticket == null || !drops.ledger.sameOrder(ticket)
+                || !slot.plan().getFirst().action().equals("mine_iron")) return "";
+        var bot = sessions.body(ticket.bot()).orElse(null);
+        if (bot == null) return "";
+        drops.verify(bot);
+        return " Mined " + slot.outcome().completed() + " of " + slot.plan().getFirst().count() + "."
+                + (drops.ledger.frozen() ? " Pickup count unverified."
+                        : " Collected " + Deliver.quantity(drops.ledger.total()) + ".");
     }
 
     private void tell(Ticket t, ServerPlayer owner, String message) {

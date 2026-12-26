@@ -62,12 +62,16 @@ public final class ActionGuard {
         var bot = sessions.body(id).orElseThrow();
         var owner = sessions.owner(id).orElseThrow();
         var slot = sessions.task(id).orElseThrow();
+        String progress = "";
         if ((victim == bot || victim == owner) && (!slot.plan().isEmpty() || slot.pending().isPresent())) {
+            progress = sessions.runner().miningProgress(id);
             clear(id);
             slot.interrupt(danger);
+            if (sessions.owner(id).orElse(null) != owner) return;
         }
         var name = sessions.registry().displayName(owner.getUUID(), id);
-        watches.computeIfAbsent(id, ignored -> new LocalSafety()).warn(name, bot, owner, victim, danger, hit);
+        watches.computeIfAbsent(id, ignored -> new LocalSafety())
+                .warn(name, bot, owner, victim, danger, hit, progress);
     }
 
     public void damage(BotId id, ServerPlayer player) {
@@ -378,9 +382,11 @@ public final class ActionGuard {
     void interrupt(BotId id, String reason) {
         var owner = sessions.owner(id).orElseThrow();
         var name = sessions.registry().displayName(owner.getUUID(), id);
+        var progress = sessions.runner().miningProgress(id);
         clear(id);
         sessions.task(id).orElseThrow().interrupt(reason);
-        owner.sendSystemMessage(Component.literal(name + " stopped because " + reason + "."));
+        if (sessions.owner(id).orElse(null) == owner)
+            owner.sendSystemMessage(Component.literal(name + " stopped because " + reason + "." + progress));
     }
 
     private static boolean support(ServerPlayer bot, BlockPos feet) {

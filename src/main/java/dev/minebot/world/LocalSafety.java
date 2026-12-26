@@ -97,15 +97,17 @@ final class LocalSafety {
     }
 
     /** Coalesce generic damage separately. A physical hazard stays active while observed. */
-    void warn(String name, ServerPlayer bot, ServerPlayer owner, ServerPlayer victim, String danger, boolean hit) {
+    void warn(String name, ServerPlayer bot, ServerPlayer owner, ServerPlayer victim, String danger, boolean hit,
+              String ownerProgress) {
         var incident = new Incident(victim.getUUID(), danger);
         int tick = bot.tickCount;
         int deadline = incidents.getOrDefault(incident, Integer.MIN_VALUE);
         incidents.put(incident, Math.max(deadline, tick + (hit ? 10 : 1)));
         if (deadline >= tick) return;
-        if (victim != bot) victim.sendSystemMessage(Component.literal(name + " warning! Watch out for " + danger + "."));
+        if (victim != bot) victim.sendSystemMessage(Component.literal(name + " warning! Watch out for " + danger + "."
+                + (victim == owner ? ownerProgress : "")));
         if (victim != owner) owner.sendSystemMessage(Component.literal(name + " warning! "
-                + (victim == bot ? "I'm in danger" : "A nearby player is in danger") + " (" + danger + ")."));
+                + (victim == bot ? "I'm in danger" : "A nearby player is in danger") + " (" + danger + ")." + ownerProgress));
     }
 
     ActionGuard.Alert alert(ServerPlayer bot) {

@@ -10,10 +10,12 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.gametest.framework.GameTestInfo;
 import net.minecraft.gametest.framework.GameTestListener;
 import net.minecraft.gametest.framework.GameTestRunner;
+import net.minecraft.gametest.framework.GameTestSequence;
 import net.minecraft.gametest.framework.GameTestServer;
 import net.minecraft.gametest.framework.GameTestTicker;
 import net.minecraft.network.DisconnectionDetails;
@@ -91,6 +93,27 @@ final class SessionFixture implements GameTestListener {
         } catch (ReflectiveOperationException failure) {
             info.fail(Component.literal("Cannot observe admission for " + id + ": " + failure));
         }
+    }
+
+    // A test-only, nonpersistent ticket. Moving a player must not move the course's own tickets.
+    private static final TicketType COURSE = new TicketType(TicketType.NO_TIMEOUT,
+            TicketType.FLAG_LOADING | TicketType.FLAG_SIMULATION | TicketType.FLAG_KEEP_DIMENSION_ACTIVE);
+
+    /** Courses extend past the empty structure. Item drops and falling sand need ticking at
+     * level 31, two levels beyond the loading-only FULL threshold of 33. */
+    GameTestSequence loadCourse(GameTestHelper test, BlockPos min, BlockPos max) {
+        var setup = test.startSequence();
+        var chunks = info.getLevel().getChunkSource();
+        for (int x = min.getX() >> 4; x <= max.getX() >> 4; x++)
+            for (int z = min.getZ() >> 4; z <= max.getZ() >> 4; z++) {
+                var chunk = new ChunkPos(x, z);
+                setup.thenExecuteAfter(1, () -> {
+                    defer(() -> chunks.removeTicketWithRadius(COURSE, chunk, 2));
+                    await("Course " + chunk, chunks.addTicketAndLoadWithRadius(COURSE, chunk, 2));
+                }).thenWaitUntil(() -> test.assertTrue(info.getLevel().areEntitiesActuallyLoadedAndTicking(chunk),
+                        "Course not ticking at " + chunk));
+            }
+        return setup;
     }
 
     void loadChunk(ChunkPos pos) {

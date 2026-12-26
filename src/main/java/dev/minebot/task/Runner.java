@@ -238,6 +238,13 @@ public final class Runner {
         return slot.outcome();
     }
 
+    /** Private to the current owner. Never append this to a bystander's safety warning. */
+    public String miningProgress(BotId id) {
+        var slot = sessions.task(id).orElse(null);
+        var mining = slot == null ? null : work.apply(id).mining;
+        return mining == null ? "" : mining.progress(slot);
+    }
+
     private void tell(BotId id, String message) {
         sessions.owner(id).ifPresent(owner -> owner.sendSystemMessage(Component.literal(
                 sessions.registry().displayName(owner.getUUID(), id) + " · " + message)));

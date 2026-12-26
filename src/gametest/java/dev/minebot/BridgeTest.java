@@ -37,9 +37,11 @@ public final class BridgeTest {
         server.setUsesAuthentication(true);
         server.setUsingWhitelist(true);
         server.setEnforceWhitelist(true);
+        // Keep the second bridge cell (the falling sand case) just across a chunk boundary.
+        int offset = 8 - (test.absolutePos(new BlockPos(0, 45, 2)).getX() & 15);
         for (int x = 0; x <= 6; x++)
-            for (int z = 0; z <= 4; z++) test.setBlock(x, 44, z, Blocks.STONE);
-        var camp = test.absolutePos(new BlockPos(0, 45, 2)).immutable();
+            for (int z = 0; z <= 4; z++) test.setBlock(x + offset, 44, z, Blocks.STONE);
+        var camp = test.absolutePos(new BlockPos(offset, 45, 2)).immutable();
         var lip = camp.east(6).below();
         var owner = new Viewer(test, camp.east(4), "Builder");
         var other = new Viewer(test, camp.north(2), "Watcher");
@@ -65,8 +67,9 @@ public final class BridgeTest {
             }
         });
         owner.fixture.whenActive(test, loaded, manager -> {
-            owner.fixture.joinActive(ID);
-            test.startSequence().thenWaitUntil(() -> test.assertTrue(manager.body(ID).isPresent(), "Joining"))
+            owner.fixture.loadCourse(test, camp.north(2), lip.east(5).south(2))
+                    .thenExecuteAfter(1, () -> owner.fixture.joinActive(ID))
+                    .thenWaitUntil(() -> test.assertTrue(manager.body(ID).isPresent(), "Joining"))
                     .thenExecuteAfter(3, () -> exercise(test, manager, owner, other, lip));
         });
     }
@@ -215,6 +218,7 @@ public final class BridgeTest {
                 setup(3);
                 command(test, owner, "confirm", 1);
                 var pos = lip.east(2).above(3);
+                test.assertTrue(bot.level().isPositionEntityTicking(pos), "Falling sand chunk is not ticking");
                 bot.level().setBlockAndUpdate(pos, Blocks.SAND.defaultBlockState());
                 FallingBlockEntity.fall(bot.level(), pos, Blocks.SAND.defaultBlockState());
             }).thenExecuteAfter(30, () -> {
