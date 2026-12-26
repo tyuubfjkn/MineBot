@@ -116,7 +116,8 @@ public final class DeliveryTest {
                     test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 0, "Replay");
                 }).thenExecuteAfter(2, () ->
                         test.assertValueEqual(inventory.countItem(Items.RAW_IRON), 9, "Tossed on replay"));
-        resupply(test, seq, owner, bot, slot, root);
+        resupply(test, seq, owner, bot, slot, root, "MB-Give");
+        resupply(test, seq, owner, bot, slot, root, "all");
         tight(test, seq, owner, bot, slot, root);
         partial(test, seq, owner, bot, slot, root);
         mixed(test, seq, owner, bot, slot, root);
@@ -137,7 +138,7 @@ public final class DeliveryTest {
     }
 
     private static void resupply(GameTestHelper test, GameTestSequence seq, OverheadTest.Viewer owner,
-                                 ServerPlayer bot, TaskSlot slot, BlockPos root) {
+                                 ServerPlayer bot, TaskSlot slot, BlockPos root, String selector) {
         var inv = bot.getInventory();
         seq.thenExecute(() -> {
             prepare(owner, bot, root);
@@ -161,8 +162,9 @@ public final class DeliveryTest {
                     test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 1, owner.message);
                 }).thenWaitUntil(() -> test.assertValueEqual(slot.outcome().completed(), 1, slot.status()))
                 .thenExecute(() -> {
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {stop}"), 1, "Stop");
-                    test.assertTrue(owner.message.contains("Tossed 1 item"), owner.message);
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, selector + " {stop}"), 1, "Stop");
+                    test.assertTrue(owner.message.contains("MB-Give") && owner.message.contains("Tossed 1 item"),
+                            owner.message);
                 })
                 .thenExecuteAfter(2, () -> {
                     test.assertValueEqual(inv.countItem(Items.RAW_IRON) + inv.countItem(Items.DEEPSLATE_IRON_ORE),

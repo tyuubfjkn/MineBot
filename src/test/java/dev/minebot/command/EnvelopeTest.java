@@ -232,11 +232,33 @@ class EnvelopeTest {
                 return "stopped";
             });
             assertEquals(List.of(scout, second), stopped);
-            for (String tail : List.of("all {wait}", "all {join}", "MB-Scout,MB-Other {stop}",
-                    "MB-Scout,MB-Nova {stop}", "all {stop now}")) {
+            for (String tail : List.of("all {join}", "all {resume}", "all {confirm}", "all {skin list}",
+                    "MB-Scout,MB-Other {resetname}", "MB-Scout,MB-Scout {rename New}",
+                    "MB-Scout,MB-Nova {stop}", "MB-Scout,,MB-Other {stop}", "MB-Other, {follow}")) {
                 assertThrows(IllegalArgumentException.class, () -> route(
                         registry, owner, tail, (id, action) -> fail("Unexpected action for " + tail)));
             }
+            for (var verb : List.of("wait", "follow", "return", "retreat", "stop", "status", "leave")) {
+                var actions = new ArrayList<BotId>();
+                route(registry, owner, "MB-Other,MB-Scout,mb-other {" + verb + "}", (id, action) -> {
+                    assertEquals(verb, action.name().toLowerCase(java.util.Locale.ROOT));
+                    actions.add(id);
+                    return "ok";
+                });
+                assertEquals(List.of(second, scout), actions);
+            }
+            var waited = new ArrayList<BotId>();
+            route(registry, owner, "all {wait}", (id, action) -> {
+                assertEquals(AiCommand.SessionAction.WAIT, action);
+                waited.add(id);
+                return "waiting";
+            });
+            assertEquals(List.of(scout, second), waited);
+            var receipt = route(registry, owner, "MB-Scout,MB-Other {stop}", (id, action) -> {
+                if (id.equals(scout)) throw new IllegalArgumentException("Unavailable.");
+                return "stopped. Tossed 2 items.";
+            });
+            assertTrue(receipt.contains("MB-Other") && receipt.contains("Tossed 2 items."));
         }
     }
 

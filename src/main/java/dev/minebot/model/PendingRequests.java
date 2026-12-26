@@ -26,6 +26,7 @@ public final class PendingRequests {
 
     interface Access {
         UUID owner(BotId id);
+        List<BotId> resolve(UUID owner, String selector);
         TaskSlot task(BotId id);
         boolean originalTarget(Ticket ticket, Step pointed);
         CompletionStage<String> submit(UUID owner, UUID request, IntentInput input);
@@ -38,6 +39,9 @@ public final class PendingRequests {
             public UUID owner(BotId id) {
                 var player = sessions.owner(id).orElse(null);
                 return player != null && sessions.model().allowed(player.getUUID()) ? player.getUUID() : null;
+            }
+            public List<BotId> resolve(UUID owner, String selector) {
+                return sessions.registry().resolve(owner, selector);
             }
             public TaskSlot task(BotId id) { return sessions.task(id).orElse(null); }
             public boolean originalTarget(Ticket ticket, Step pointed) {
@@ -61,66 +65,102 @@ public final class PendingRequests {
     }
 
     private final class Request {
-        final Ticket ticket;
+        final UUID id;
         final UUID owner;
         final IntentInput input;
+        // Retain the full original allowlist for decoding, even if only one role survives.
+        final Map<String, BotId> roles = new LinkedHashMap<>();
+        final Map<BotId, Ticket> live = new LinkedHashMap<>();
         final long received = millis.getAsLong();
         CompletableFuture<String> attempt;
         boolean retried;
 
-        Request(Ticket ticket, UUID owner, IntentInput input) {
-            this.ticket = ticket;
+        Request(UUID id, UUID owner, IntentInput input) {
+            this.id = id;
             this.owner = owner;
             this.input = input;
         }
 
         void send() {
-            attempt = access.submit(owner, ticket.requestId(), input).toCompletableFuture();
+            attempt = access.submit(owner, id, input).toCompletableFuture();
         }
 
         void cancel() {
-            if (pending.remove(ticket.requestId(), this) && attempt != null && !attempt.isDone()) attempt.cancel(true);
+            if (pending.remove(id, this) && attempt != null && !attempt.isDone()) attempt.cancel(true);
         }
 
-        boolean current() {
-            var slot = access.task(ticket.bot());
+        void discard(BotId bot) {
+            live.remove(bot);
+            if (live.isEmpty()) cancel();
+        }
+
+        Ticket current(BotId bot) {
+            var ticket = live.get(bot);
+            if (ticket == null) return null;
+            var slot = access.task(bot);
             if (slot != null && ticket.equals(slot.pending().orElse(null))) {
-                if (owner.equals(access.owner(ticket.bot()))) return true;
+                if (owner.equals(access.owner(bot))) return ticket;
                 slot.reject(ticket);
             }
-            cancel();
-            return false;
+            discard(bot);
+            return null;
         }
 
-        void fail(String message) {
-            if (!current()) return;
+        void fail(Ticket ticket, String message) {
             access.task(ticket.bot()).reject(ticket, message);
             access.tell(ticket.bot(), message + FALLBACK);
         }
 
-        boolean validTarget() {
-            var target = input.pointed("b1");
-            if (target.isEmpty() || access.originalTarget(ticket, target.get())) return true;
-            fail("The original target changed or is no longer permitted. Point again.");
-            return false;
+        void fail(String message) {
+            cancel();
+            for (var bot : roles.values()) {
+                var ticket = current(bot);
+                if (ticket != null) fail(ticket, message);
+            }
+        }
+
+        Ticket validate(String role) {
+            var ticket = current(roles.get(role));
+            if (ticket == null) return null;
+            var target = input.pointed(role);
+            if (target.isEmpty() || access.originalTarget(ticket, target.get())) return ticket;
+            fail(ticket, "The original target changed or is no longer permitted. Point again.");
+            return null;
         }
     }
 
-    /** The command has already resolved the recipient and captured any original pointed target. */
+    /** Bind roles by their names at intake, never by the iteration order of a caller's ticket map. */
     public void start(Map<BotId, Ticket> tickets, IntentInput input) {
-        if (tickets.size() != 1 || input.roles().size() != 1 || input.requiresClarification())
-            throw new IllegalArgumentException("Name one companion and give a clear order.");
-        var ticket = tickets.values().iterator().next();
-        var owner = access.owner(ticket.bot());
-        var slot = access.task(ticket.bot());
-        if (owner == null || slot == null || !tickets.containsKey(ticket.bot())
-                || pending.containsKey(ticket.requestId()))
-            throw new IllegalArgumentException("Request unavailable." + FALLBACK);
-        var request = new Request(ticket, owner, input);
-        if (!slot.onDiscard(ticket, request::cancel))
-            throw new IllegalArgumentException("Order superseded.");
-        pending.put(ticket.requestId(), request);
+        if (tickets.isEmpty() || input.requiresClarification()) throw unavailable();
+        var first = tickets.values().iterator().next();
+        var owner = access.owner(first.bot());
+        if (owner == null || pending.containsKey(first.requestId())) throw unavailable();
+        var request = new Request(first.requestId(), owner, input);
+        var bots = access.resolve(owner, String.join(",", input.roles().values()));
+        if (bots.size() != input.roles().size()) throw unavailable();
+        var ids = bots.iterator();
+        for (String role : input.roles().keySet()) {
+            var bot = ids.next();
+            request.roles.put(role, bot);
+            if (input.local(role).isPresent()) continue;
+            var ticket = tickets.get(bot);
+            var slot = access.task(bot);
+            if (ticket == null || !ticket.bot().equals(bot) || !request.id.equals(ticket.requestId())
+                    || slot == null || !ticket.equals(slot.pending().orElse(null)) || !owner.equals(access.owner(bot)))
+                throw unavailable();
+            request.live.put(bot, ticket);
+        }
+        if (request.live.size() != tickets.size()) throw unavailable();
+        for (var bot : request.live.keySet()) {
+            if (!access.task(bot).onDiscard(tickets.get(bot), () -> request.discard(bot)))
+                throw new IllegalArgumentException("Order superseded.");
+        }
+        pending.put(request.id, request);
         request.send();
+    }
+
+    private static IllegalArgumentException unavailable() {
+        return new IllegalArgumentException("Request unavailable." + FALLBACK);
     }
 
     public String status(TaskSlot slot) {
@@ -138,14 +178,15 @@ public final class PendingRequests {
             if (ready.size() == PER_TICK) break;
         }
         for (var request : ready) {
-            if (!request.current()) continue;
+            if (pending.get(request.id) != request) continue;
             var attempt = request.attempt;
             switch (attempt.state()) {
-                case SUCCESS -> finish(request.ticket.requestId(), attempt.resultNow());
+                case SUCCESS -> finish(request.id, attempt.resultNow());
                 case FAILED -> {
                     var problem = attempt.exceptionNow();
                     if (problem instanceof ModelClient.Failure failure && failure.retryable() && !request.retried) {
-                        if (!request.validTarget()) continue;
+                        request.roles.keySet().forEach(request::validate);
+                        if (request.live.isEmpty()) continue;
                         request.retried = true;
                         request.send();
                     } else request.fail(ownerReason(problem));
@@ -172,20 +213,22 @@ public final class PendingRequests {
 
     public void finish(UUID requestId, String result) {
         var request = pending.get(requestId);
-        if (request == null || !request.current() || !request.validTarget()) return;
-        var ticket = request.ticket;
-        List<Step> plan;
+        if (request == null) return;
+        // Claim the response before any callback can reenter finish or stop a teammate.
+        request.cancel();
+        Map<BotId, List<Step>> plans;
         try {
-            plan = codec.decode(result, Map.of("b1", ticket.bot()), request.input).get(ticket.bot());
+            plans = codec.decode(result, request.roles, request.input);
         } catch (IllegalArgumentException invalid) {
             request.fail("Invalid or unauthorized plan.");
             return;
         }
-        if (plan.getFirst().action().equals("clarify")) {
-            request.fail("Please clarify the order.");
-            return;
+        for (String role : request.roles.keySet()) {
+            var ticket = request.validate(role);
+            if (ticket == null) continue;
+            var plan = plans.get(ticket.bot());
+            if (plan.getFirst().action().equals("clarify")) request.fail(ticket, "Please clarify the order.");
+            else access.install(ticket, plan);
         }
-        request.cancel();
-        access.install(ticket, plan);
     }
 }

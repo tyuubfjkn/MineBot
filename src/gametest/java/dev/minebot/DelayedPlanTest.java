@@ -38,8 +38,15 @@ public final class DelayedPlanTest {
 
     public static boolean enabled(UUID owner) { return issuer != null && issuer.equals(owner); }
 
+    static List<CompletableFuture<String>> enroll(Viewer owner) {
+        issuer = owner.player.getUUID();
+        owner.fixture.defer(() -> { issuer = null; attempts.clear(); });
+        return attempts;
+    }
+
     public static CompletableFuture<String> submit(IntentInput input) {
-        if (input.modelMessage().contains("MB-Delay")) throw new AssertionError("Unmasked alias");
+        for (var name : input.roles().values())
+            if (input.modelMessage().contains(name)) throw new AssertionError("Unmasked alias");
         var result = new CompletableFuture<String>();
         attempts.add(result);
         return result;
@@ -59,8 +66,7 @@ public final class DelayedPlanTest {
         owner = new Viewer(test, camp.west(2), "Commander");
         guest = new Viewer(test, camp.east(4), "Observer");
         var ownerId = owner.player.getUUID();
-        issuer = ownerId;
-        owner.fixture.defer(() -> { issuer = null; attempts.clear(); });
+        enroll(owner);
         var world = server.getWorldPath(LevelResource.ROOT);
         var loaded = CompletableFuture.supplyAsync(() -> {
             try {

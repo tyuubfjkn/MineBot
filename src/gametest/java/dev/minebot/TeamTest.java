@@ -1,0 +1,166 @@
+package dev.minebot;
+
+import dev.minebot.OverheadTest.Viewer;
+import dev.minebot.bot.BotId;
+import dev.minebot.bot.SessionManager;
+import dev.minebot.command.AiCommand;
+import dev.minebot.command.Envelope;
+import dev.minebot.task.Step;
+import dev.minebot.team.Dispatcher;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import net.fabricmc.fabric.api.gametest.v1.GameTest;
+import net.minecraft.commands.arguments.EntityAnchorArgument;
+import net.minecraft.core.BlockPos;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.storage.LevelResource;
+import net.minecraft.world.phys.Vec3;
+
+public final class TeamTest {
+    private static final BotId MINER = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000211"));
+    private static final BotId NOVA = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000212"));
+    private static final String ORDER = " {TeamMiner, mine the iron block I'm pointing at. TeamNova, follow me.}";
+    private static final String PLAN = """
+            {"plans":{"b1":[{"action":"follow","target":"owner","count":0}],
+                      "b2":[{"action":"mine_iron","target":"pointed","count":1}]}}""";
+    private Viewer owner;
+    private GameTestHelper test;
+
+    @GameTest(environment = "minebot-gametest:team", maxTicks = 400)
+    public void stopOneKeepOther(GameTestHelper test) throws ReflectiveOperationException {
+        this.test = test;
+        var server = test.getLevel().getServer();
+        server.setUsesAuthentication(true);
+        server.setUsingWhitelist(true);
+        server.setEnforceWhitelist(true);
+        var camp = test.absolutePos(new BlockPos(6, 60, 8)).immutable();
+        var ore = camp.west(2).south(3);
+        for (var pos : BlockPos.betweenClosed(camp.offset(-6, -1, -4), camp.offset(6, -1, 6)))
+            test.getLevel().setBlockAndUpdate(pos, Blocks.STONE.defaultBlockState());
+        test.getLevel().setBlockAndUpdate(ore, Blocks.IRON_ORE.defaultBlockState());
+        owner = new Viewer(test, camp.west(2), "TeamLeader");
+        var guest = new Viewer(test, camp.east(5), "TeamGuest");
+        var ownerId = owner.player.getUUID();
+        var world = server.getWorldPath(LevelResource.ROOT);
+        var loaded = CompletableFuture.supplyAsync(() -> {
+            try {
+                var dir = Files.createDirectory(world.resolve("team"));
+                var level = world.toAbsolutePath().normalize().getFileName();
+                var config = Files.writeString(dir.resolve("bots.json"), """
+                        {"bots":[{"world":"%s","id":"%s","owner":"%s",
+                         "body":"00000000-0000-8000-8000-000000000211","name":"MB-Team",
+                         "camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}},
+                         {"world":"%s","id":"%s","owner":"%s",
+                         "body":"00000000-0000-8000-8000-000000000212","name":"MB-Nova",
+                         "camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}}]}
+                        """.formatted(level, MINER.value(), ownerId, camp.getX(), camp.getY(), camp.getZ(),
+                                level, NOVA.value(), ownerId, camp.getX() + 2, camp.getY(), camp.getZ()));
+                Files.writeString(dir.resolve("policy.json"), """
+                        {"enableAI":false,"allowedWorlds":["%s"],
+                         "allowedRegions":[{"world":"%s","dimension":"minecraft:overworld",
+                         "min":[%d,%d,%d],"max":[%d,%d,%d]}],"deniedRegions":[]}
+                        """.formatted(level, level, camp.getX() - 6, camp.getY() - 1, camp.getZ() - 4,
+                                camp.getX() + 6, camp.getY() + 2, camp.getZ() + 6));
+                return SessionFixture.prepareSession(config, world);
+            } catch (IOException ex) {
+                throw new AssertionError(ex);
+            }
+        });
+        owner.fixture.whenActive(test, loaded, sessions ->
+                owner.fixture.loadCourse(test, camp.offset(-6, 0, -4), camp.offset(6, 0, 6))
+                        .thenExecuteAfter(1, () -> owner.fixture.joinActive(MINER))
+                        .thenWaitUntil(() -> test.assertTrue(sessions.body(MINER).isPresent(), "Joining TeamMiner"))
+                        .thenExecute(() -> {
+                            owner.fixture.joinActive(NOVA);
+                            command("all {stop}", 1);
+                        })
+                        .thenWaitUntil(() -> test.assertTrue(sessions.body(NOVA).isPresent(), "Joining TeamNova"))
+                        .thenExecuteAfter(3, () -> exercise(sessions, guest, ore)));
+    }
+
+    private void command(String order, int expected) {
+        test.assertValueEqual(AiCommand.dispatch(owner.player, order), expected, order + " -> " + owner.message);
+    }
+
+    private void exercise(SessionManager sessions, Viewer guest, BlockPos ore) {
+        var attempts = DelayedPlanTest.enroll(owner);
+        var miner = sessions.task(MINER).orElseThrow();
+        var nova = sessions.task(NOVA).orElseThrow();
+        test.assertTrue(nova.held() && miner.held(), "Stop missed a joining companion");
+        command("MB-Team {rename TeamMiner}", 1);
+        command("MB-Nova {rename TeamNova}", 1);
+        owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore));
+        int messages = guest.messages;
+        command("TeamNova,TeamMiner,teamnova" + ORDER, 1);
+        var ticket = nova.pending().orElseThrow();
+        test.assertValueEqual(ticket.requestId(), miner.pending().orElseThrow().requestId(), "Split request");
+        test.assertTrue(owner.message.contains("pending") && owner.message.contains("TeamNova")
+                && owner.message.contains("TeamMiner"), owner.message);
+        for (var invalid : List.of("TeamMiner,Unknown {stop}", "TeamNova,,TeamMiner {stop}", "all {rename Same}",
+                "all {skin reset}", "TeamNova,TeamMiner {confirm}", "TeamNova,TeamMiner {resetname}", "all {mine iron 2}",
+                "all {bridge 2}", "all {Mine two blocks from this iron vein.}", "TeamNova" + ORDER,
+                "all {TeamMiner, mine the iron block I'm pointing at. TeamNova, mine the iron block I'm pointing at.}"))
+            command(invalid, 0);
+        test.assertValueEqual(nova.pending().orElseThrow(), ticket, "Lost TeamNova order");
+        test.assertTrue(miner.pending().isPresent(), "Lost TeamMiner order");
+        command("TeamMiner {stop}", 1);
+        test.assertValueEqual(attempts.size(), 1, "Extra submissions");
+        test.assertTrue(attempts.getFirst().complete(PLAN), "Cancelled both roles");
+        test.startSequence().thenExecuteAfter(2, () -> {
+            sessions.requests().finish(ticket.requestId(), PLAN);
+            test.assertTrue(miner.held() && miner.active().isEmpty(), "Miner revived");
+            test.assertTrue(nova.isCurrent(ticket), nova.status());
+            test.assertValueEqual(nova.plan(), List.of(new Step("follow", "owner", 0)), "Swapped roles");
+            command("all {follow}", 1);
+            test.assertTrue(miner.active().isPresent() && nova.active().isPresent(), "Skipped fixed action");
+            command("TeamMiner {stop}", 1);
+            test.assertTrue(nova.active().isPresent(), "Stopped both while executing");
+            command("all {Please follow me.}", 1);
+            test.assertValueEqual(attempts.size(), 2, "Wrong number of requests");
+            command("all {stop}", 1);
+            test.assertTrue(attempts.getLast().isCancelled(), "Transport still live");
+            test.assertTrue(miner.held() && nova.held(), "Missed all stop");
+            command("TeamNova,TeamMiner {follow}", 1);
+            command("all {TeamNova, follow me. TeamMiner, stop now.}", 1);
+            test.assertTrue(miner.held() && miner.pending().isEmpty(), "Deferred an immediate stop");
+            test.assertTrue(nova.pending().isPresent() && attempts.size() == 3, "Lost independent order");
+            attempts.getLast().complete("""
+                    {"plans":{"b1":[{"action":"stop","target":"self","count":0}],
+                              "b2":[{"action":"follow","target":"owner","count":0}]}}""");
+        }).thenExecuteAfter(2, () -> {
+            test.assertTrue(miner.held() && nova.pending().isEmpty() && nova.active().isPresent(),
+                    "Mixed local and pending roles");
+            test.assertValueEqual(guest.messages, messages, "Private command leaked");
+            command("all {stop now}", 1);
+            test.assertTrue(miner.held() && nova.held(), "Natural group stop");
+            test.assertValueEqual(attempts.size(), 3, "Local orders billed");
+            var direct = new Dispatcher(sessions).dispatch(owner.player.getUUID(),
+                    new Envelope("TeamNova,TeamMiner,teamnova", "Please follow me."));
+            test.assertValueEqual(List.copyOf(direct.keySet()), List.of(NOVA, MINER), "Recipient order");
+            test.assertValueEqual(attempts.size(), 4, "Split or duplicated group order");
+            command("all {leave}", 1);
+            test.assertTrue(sessions.body(MINER).isEmpty() && sessions.body(NOVA).isEmpty(), "Missed leave");
+            test.assertTrue(attempts.getLast().isCancelled(), "Shared request survived logout");
+            owner.fixture.joinActive(NOVA);
+        }).thenWaitUntil(() -> test.assertTrue(sessions.body(NOVA).isPresent(), "Rejoining")).thenExecuteAfter(3, () -> {
+            var current = sessions.task(NOVA).orElseThrow();
+            command("TeamNova {follow}", 1);
+            var active = current.active();
+            command("TeamNova,TeamMiner {Please follow me.}", 0);
+            test.assertValueEqual(current.active(), active, "Offline role interrupted a valid order");
+            test.assertTrue(current.pending().isEmpty(), "Partial network order");
+            command("TeamMiner,TeamNova {TeamMiner, why did you stop? TeamNova, stop now.}", 1);
+            test.assertTrue(current.held() && current.active().isEmpty(), "Offline query swallowed Nova stop");
+            test.assertTrue(owner.message.contains("offline") && owner.message.contains("stopped"), owner.message);
+            command("TeamNova {follow}", 1);
+            command("TeamMiner,TeamNova {TeamMiner, follow me. TeamNova, stop now.}", 1);
+            test.assertTrue(current.held() && current.active().isEmpty(), "Offline model role swallowed stop");
+            test.assertTrue(owner.message.contains("offline") && owner.message.contains("stopped"), owner.message);
+            test.assertValueEqual(attempts.size(), 4, "Billed offline group");
+        }).thenSucceed();
+    }
+}

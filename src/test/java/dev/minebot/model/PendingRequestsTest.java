@@ -34,6 +34,10 @@ class PendingRequestsTest implements PendingRequests.Access {
 
     private long millis() { return now; }
     @Override public UUID owner(BotId bot) { assertEquals(ID, bot); return authority; }
+    @Override public List<BotId> resolve(UUID owner, String selector) {
+        assertEquals("Scout", selector);
+        return List.of(ID);
+    }
     @Override public TaskSlot task(BotId bot) { assertEquals(ID, bot); return slot; }
     @Override public boolean originalTarget(Ticket ticket, Step pointed) { return original; }
     @Override public void tell(BotId bot, String message) { assertEquals(ID, bot); notices.add(message); }

@@ -6,7 +6,7 @@
   "environment": "server",
   "mixins": ["minebot-gametest.mixins.json"],
   "entrypoints": {
-    "fabric-gametest": ["dev.minebot.BootTest", "dev.minebot.SessionTest", "dev.minebot.RestoreTest", "dev.minebot.StopTest", "dev.minebot.GuardTest", "dev.minebot.PlayerProtectionTest", "dev.minebot.OverheadTest", "dev.minebot.ResupplyTest", "dev.minebot.FollowTest", "dev.minebot.TargetLockTest", "dev.minebot.MineIronTest", "dev.minebot.DeliveryTest", "dev.minebot.BridgeTest", "dev.minebot.TripTest", "dev.minebot.DelayedPlanTest", "dev.minebot.EnglishTripTest", "dev.minebot.AppearanceTest"]
+    "fabric-gametest": ["dev.minebot.BootTest", "dev.minebot.SessionTest", "dev.minebot.RestoreTest", "dev.minebot.StopTest", "dev.minebot.GuardTest", "dev.minebot.PlayerProtectionTest", "dev.minebot.OverheadTest", "dev.minebot.ResupplyTest", "dev.minebot.FollowTest", "dev.minebot.TargetLockTest", "dev.minebot.MineIronTest", "dev.minebot.DeliveryTest", "dev.minebot.BridgeTest", "dev.minebot.TripTest", "dev.minebot.DelayedPlanTest", "dev.minebot.EnglishTripTest", "dev.minebot.AppearanceTest", "dev.minebot.TeamTest"]
   },
   "depends": {
     "minebot": "*"
