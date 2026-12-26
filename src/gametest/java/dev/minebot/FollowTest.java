@@ -114,23 +114,34 @@ public final class FollowTest {
         test.assertValueEqual(slot.outcome().state(), State.BLOCKED, "Did not report blocked path");
         var view = manager.watch().capture(owner.player, id);
         test.assertTrue(view.terrain().get(start.east().below()).hazard(), "Ice missing from snapshot");
+        startSlowDeadEnd(test, id, 200);
+    }
+
+    private void startSlowDeadEnd(GameTestHelper test, BotId id, int interval) {
+        var slot = manager.task(id).orElseThrow();
         var ticket = slot.begin(UUID.randomUUID());
         test.assertTrue(slot.accept(ticket, List.of(new Step("follow", "owner", 0))), "Follow rejected");
         owner.message = "";
-        slowDeadEnd(test, new TimedFollow(manager), ticket, 0);
+        slowDeadEnd(test, new TimedFollow(manager), ticket, interval, 0);
     }
 
-    private void slowDeadEnd(GameTestHelper test, TimedFollow walk, Ticket ticket, int age) {
+    private void slowDeadEnd(GameTestHelper test, TimedFollow walk, Ticket ticket, int interval, int elapsed) {
         var slot = manager.task(ticket.bot()).orElseThrow();
         var bot = manager.body(ticket.bot()).orElseThrow();
-        var result = walk.tick(ticket, owner.player, 200);
+        var result = walk.tick(ticket, owner.player, interval);
         test.assertTrue(bot.blockPosition().equals(start) && bot.zza == 0, "Entered ice during slow ticks");
         if (result.state() != State.BLOCKED) {
-            test.assertTrue(age < 24 && slot.isCurrent(ticket), "Missed dead end at five ticks per second");
-            test.runAfterDelay(1, () -> slowDeadEnd(test, walk, ticket, age + 1));
+            test.assertTrue(elapsed < 5000 && slot.isCurrent(ticket),
+                    "Missed dead end after " + elapsed + " ms at " + interval + " ms per tick");
+            test.runAfterDelay(1, () -> slowDeadEnd(test, walk, ticket, interval, elapsed + interval));
             return;
         }
-        test.assertTrue(age >= 15 && owner.message.contains("safe route"), "Early or silent dead end");
+        test.assertValueEqual(elapsed, 3000, "Uniform slow ticks should all count at " + interval + " ms");
+        test.assertTrue(owner.message.contains("safe route"), "Missing dead end feedback");
+        if (interval == 200) {
+            test.runAfterDelay(1, () -> startSlowDeadEnd(test, ticket.bot(), 500));
+            return;
+        }
         for (int x = 1; x <= 7; x++)
             test.getLevel().setBlockAndUpdate(start.east(x).below(), Blocks.STONE.defaultBlockState());
         test.startSequence().thenExecuteAfter(5, () -> {

@@ -36,6 +36,8 @@ public final class FollowTask {
     private int waits;
     private long lastMillis;
     private long stalledMillis;
+    private long longestInterval;
+    private long secondLongestInterval;
 
     public FollowTask(SessionManager sessions) {
         this(sessions, () -> System.nanoTime() / 1_000_000);
@@ -83,6 +85,18 @@ public final class FollowTask {
         waits = 0;
         lastProgress = bot.tickCount;
         stalledMillis = 0;
+        longestInterval = 0;
+        secondLongestInterval = 0;
+    }
+
+    private void countInterval(long elapsed) {
+        stalledMillis += elapsed;
+        if (elapsed >= longestInterval) {
+            secondLongestInterval = longestInterval;
+            longestInterval = elapsed;
+        } else {
+            secondLongestInterval = Math.max(secondLongestInterval, elapsed);
+        }
     }
 
     private Outcome advance(Ticket t, ServerPlayer owner, ServerPlayer bot, BlockPos goal, boolean following) {
@@ -110,10 +124,7 @@ public final class FollowTask {
             clear();
             ticket = t;
             progress(bot);
-        } else {
-            // Count sustained slow ticks down to 5 TPS. A scheduling gap offers no extra chances to walk.
-            stalledMillis += Math.clamp(now - lastMillis, 0L, 200L);
-        }
+        } else countInterval(now - lastMillis);
         lastMillis = now;
         // A moving owner can legitimately lead us back over the route we just traversed.
         if (!goal.equals(destination)) recent.clear();
@@ -127,9 +138,11 @@ public final class FollowTask {
                 progress(bot);
             }
         }
-        // Credit a newly reached waypoint before deciding whether this walk has stalled.
+        // Only discount the excess of one isolated gap since the last new waypoint.
+        // Two equally slow intervals count in full, including the first one.
+        long withoutPause = stalledMillis - (longestInterval - secondLongestInterval);
         if (bot.tickCount - lastProgress >= (waits > 0 ? 90 : 45)
-                || stalledMillis >= (waits > 0 ? 5000 : 3000)) {
+                || withoutPause >= (waits > 0 ? 5000 : 3000)) {
             guard.release(t);
             clear();
             return BLOCKED;
