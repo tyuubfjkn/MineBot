@@ -140,7 +140,7 @@ public final class SessionManager {
         this.requests = new PendingRequests(this);
         this.workZone = new WorkZone(this, data.policy);
         this.skins = new SkinService(data.profiles, data.catalog,
-                id -> body(id).isPresent() ? sessions.get(id) : null, server,
+                id -> body(id).isPresent() ? sessions.get(id) : null, this::receiptSession, server,
                 server.services().profileRepository(), server.services().sessionService(),
                 () -> System.nanoTime() / 1_000_000);
         this.io = io;
@@ -172,6 +172,14 @@ public final class SessionManager {
         var session = sessions.get(id);
         return session != null && session.state == State.ONLINE && session.attempt.owns(session.player)
                 && authorized(session) ? Optional.of(session.player) : Optional.empty();
+    }
+
+    /** A later profile failure must not change the outcome of an already authorized commit. */
+    private Session receiptSession(BotId id) {
+        requireThread();
+        var session = sessions.get(id);
+        return session != null && session.state == State.ONLINE && ownerPresent(session)
+                && session.attempt.owns(session.player) ? session : null;
     }
 
     /** Resolve afresh on the server thread before applying a worker result. */
@@ -434,7 +442,7 @@ public final class SessionManager {
             try {
                 data.close();
             } catch (RuntimeException failure) {
-                if (!data.profiles.writeFailed())
+                if (!data.profiles.reportedWriteFailure(failure))
                     LoggerFactory.getLogger(SessionManager.class).error("Could not close MineBot profiles");
             }
         });

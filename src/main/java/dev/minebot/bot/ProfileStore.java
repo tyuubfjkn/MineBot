@@ -35,7 +35,7 @@ public final class ProfileStore implements AutoCloseable {
     private final Map<BotId, Integer> positions = new HashMap<>();
     private CompletableFuture<Void> tail = CompletableFuture.completedFuture(null);
     private final Map<BotId, CompletionStage<Void>> receipts = new HashMap<>();
-    private volatile boolean writeFailed;
+    private volatile CompletionException writeFailure;
     private boolean closed;
 
     /** Blocking startup IO. One active writer is allowed per save directory across processes. */
@@ -129,10 +129,12 @@ public final class ProfileStore implements AutoCloseable {
     }
 
     synchronized boolean disabled(BotId id) {
-        return closed || writeFailed || tail.isCompletedExceptionally() || quarantined.contains(id);
+        return closed || writeFailed() || tail.isCompletedExceptionally() || quarantined.contains(id);
     }
 
-    boolean writeFailed() { return writeFailed; }
+    public boolean writeFailed() { return writeFailure != null; }
+
+    boolean reportedWriteFailure(RuntimeException failure) { return failure == writeFailure; }
 
     public synchronized Profile get(BotId id) {
         if (disabled(id)) throw new IllegalArgumentException("Companion profile unavailable");
@@ -184,10 +186,12 @@ public final class ProfileStore implements AutoCloseable {
                 persist(id, next);
             } catch (IOException | RuntimeException ex) {
                 // A failed tail prevents subsequent persists, so this reports only the first failure.
-                writeFailed = true;
+                var failure = new CompletionException(ex instanceof IOException io
+                        ? new UncheckedIOException("Could not replace world profiles", io) : ex);
+                writeFailure = failure;
                 LoggerFactory.getLogger(ProfileStore.class).error(
                         "MineBot profile save failed. Profiles disabled. Check world storage and permissions.");
-                throw new CompletionException(ex);
+                throw failure;
             }
         }, writer);
         var receipt = tail.minimalCompletionStage();

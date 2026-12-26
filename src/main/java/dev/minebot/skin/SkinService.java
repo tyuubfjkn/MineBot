@@ -34,6 +34,7 @@ public final class SkinService implements AutoCloseable {
     private final ProfileStore profiles;
     private final SkinCatalog catalog;
     private final Function<BotId, ?> onlineSession;
+    private final Function<BotId, ?> receiptSession;
     private final Executor game;
     private final GameProfileRepository repository;
     private final SessionService sessionService;
@@ -49,9 +50,16 @@ public final class SkinService implements AutoCloseable {
     public SkinService(ProfileStore profiles, SkinCatalog catalog, Function<BotId, ?> onlineSession,
                        Executor game, GameProfileRepository repository, SessionService sessionService,
                        LongSupplier millis) {
+        this(profiles, catalog, onlineSession, onlineSession, game, repository, sessionService, millis);
+    }
+
+    public SkinService(ProfileStore profiles, SkinCatalog catalog, Function<BotId, ?> onlineSession,
+                       Function<BotId, ?> receiptSession, Executor game, GameProfileRepository repository,
+                       SessionService sessionService, LongSupplier millis) {
         this.profiles = profiles;
         this.catalog = catalog;
         this.onlineSession = onlineSession;
+        this.receiptSession = receiptSession;
         this.game = game;
         this.repository = repository;
         this.sessionService = sessionService;
@@ -96,9 +104,11 @@ public final class SkinService implements AutoCloseable {
         var auth = sessionService;
         submit(lookups, () -> lookup(names, auth, entry), 30).handleAsync((texture, error) -> {
             if (closed || pending.get(id) != request) return null;
-            if (session != onlineSession.apply(id)) {
+            if (session != onlineSession.apply(id) || profiles.writeFailed()) {
                 pending.remove(id);
                 request.result().complete(false);
+                // This lookup may have superseded the write that disabled profile routing.
+                if (profiles.writeFailed()) onWriteFailure.run();
             } else if (texture == null || error != null) {
                 pending.remove(id);
                 failed.add(id);
@@ -131,7 +141,7 @@ public final class SkinService implements AutoCloseable {
             if (closed || checked.get(id) != check) return null;
             check.result.complete(failure == null ? Optional.of(property(texture)) : Optional.empty());
             if (pending.remove(id, request)) {
-                request.result().complete(failure == null && session == onlineSession.apply(id));
+                request.result().complete(failure == null && session == receiptSession.apply(id));
                 if (failure != null) onWriteFailure.run();
             }
             return null;

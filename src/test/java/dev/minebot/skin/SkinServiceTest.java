@@ -28,6 +28,7 @@ class SkinServiceTest {
     final CountDownLatch start = new CountDownLatch(1), release = new CountDownLatch(1);
     final AtomicInteger queries = new AtomicInteger();
     Object session = new Object();
+    boolean revoked;
     static final String URL = "http://textures.minecraft.net/texture/" + "a".repeat(64);
     static final String CATALOG = """
             {"skins":[{"name":"Frostfox","player":"ExampleFox"},{"name":"Copper","player":"ExampleCopper"}]}
@@ -84,6 +85,16 @@ class SkinServiceTest {
                     };
                 });
         return new SkinService(profiles, SkinCatalog.load(world.resolve("skins.json")), id -> {
+            assertSame(server, Thread.currentThread());
+            // Like SessionManager.body(), the authorization check depends on a usable profile.
+            if (revoked) return null;
+            try {
+                profiles.get(id);
+            } catch (IllegalArgumentException disabled) {
+                return null;
+            }
+            return session;
+        }, id -> {
             assertSame(server, Thread.currentThread());
             return session;
         }, queue::add, repository, auth, () -> now);
@@ -206,6 +217,54 @@ class SkinServiceTest {
         try (var reopened = ProfileStore.open(world)) {
             assertEquals("Copper", reopened.get(scout).skin());
             assertNull(reopened.get(nova).skin());
+        }
+    }
+
+    @Test void newestLookupReportsFailureOfTheWriteItSuperseded() throws Exception {
+        var profiles = ProfileStore.open(world);
+        var notices = new ArrayList<String>();
+        var gate = new CompletableFuture<Void>();
+        try (var skins = service(profiles)) {
+            var field = ProfileStore.class.getDeclaredField("writer");
+            field.setAccessible(true);
+            ((Executor) field.get(profiles)).execute(gate::join);
+            Files.createDirectory(world.resolve("minebot/profiles.json.tmp"));
+            var old = skins.select(scout, "Copper", () -> notices.add("old"));
+            drainOne();
+            var latest = skins.select(scout, "Frostfox", () -> notices.add("latest"));
+            assertTrue(start.await(2, TimeUnit.SECONDS));
+            assertFalse(old.toCompletableFuture().resultNow());
+            gate.complete(null);
+            drainOne(); // Copper failed after being superseded, while Frostfox is still loading.
+            assertTrue(notices.isEmpty());
+            release.countDown();
+            assertFalse(finish(latest));
+            assertEquals(List.of("latest"), notices);
+        } finally {
+            gate.complete(null);
+            assertThrows(CompletionException.class, profiles::close);
+        }
+    }
+
+    @Test void successfulReceiptStillRequiresTheOriginalSession() throws Exception {
+        try (var profiles = ProfileStore.open(world); var skins = service(profiles)) {
+            var first = skins.select(scout, "Copper").toCompletableFuture();
+            drainOne();
+            var receipt = callback();
+            session = new Object();
+            receipt.run();
+            assertFalse(first.resultNow());
+        }
+    }
+
+    @Test void sameSessionCannotWriteAfterLosingAuthorization() throws Exception {
+        try (var profiles = ProfileStore.open(world); var skins = service(profiles)) {
+            var first = skins.select(scout, "Copper");
+            var verified = callback();
+            revoked = true;
+            verified.run();
+            assertFalse(finish(first));
+            assertNull(profiles.get(scout).skin());
         }
     }
 

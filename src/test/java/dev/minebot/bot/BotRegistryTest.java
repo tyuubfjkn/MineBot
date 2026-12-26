@@ -179,6 +179,22 @@ class BotRegistryTest {
         }
     }
 
+    @Test void writeFailurePreservesUncheckedIOExceptionForGetJoinAndClose() throws Exception {
+        var store = ProfileStore.open(root);
+        Files.createDirectory(root.resolve("minebot/profiles.json.tmp"));
+        store.save(scout, "Interrupted", null);
+        var flushed = store.flush();
+        var closed = assertThrows(CompletionException.class, store::close);
+        var get = assertThrows(java.util.concurrent.ExecutionException.class, flushed::get);
+        var join = assertThrows(CompletionException.class, flushed::join);
+        for (var failure : List.of(get, join, closed)) {
+            var cause = assertInstanceOf(java.io.UncheckedIOException.class, failure.getCause());
+            assertInstanceOf(IOException.class, cause.getCause());
+        }
+        assertTrue(store.reportedWriteFailure(closed));
+        assertFalse(store.reportedWriteFailure(new java.io.UncheckedIOException(new IOException("lock close"))));
+    }
+
     @Test void unreadableDocumentNeverBecomesAnEmptyStore() throws IOException {
         Path file = Files.createDirectories(root.resolve("minebot")).resolve("profiles.json");
         Files.writeString(file, "{");

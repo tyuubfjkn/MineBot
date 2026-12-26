@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
@@ -71,13 +72,13 @@ public final class AiCommand {
                     "Companions are unavailable. Check the server registration."));
             UUID owner = source.getUUID();
             // Callbacks may run on the profile writer. Only the server can resolve the original caller.
-            Consumer<String> privateFailure = message -> server.execute(() -> {
+            Consumer<String> notifyCaller = message -> server.execute(() -> {
                 if (server.isSameThread() && MineBot.sessions(server).orElse(null) == manager
                         && server.getPlayerList().getPlayer(owner) == source && !source.isRemoved()
                         && !source.hasDisconnected() && source.connection.isAcceptingMessages())
                     source.sendSystemMessage(Component.literal(message));
             });
-            String result = manager.stats().command(() -> route(manager.registry(), owner, tail,
+            respond(privateFailure -> manager.stats().command(() -> route(manager.registry(), owner, tail,
                     (id, action) -> session(manager, owner, id, action),
                     (ids, step) -> {
                         if (ids.size() > 1) {
@@ -88,8 +89,8 @@ public final class AiCommand {
                                 : manager.runner().issue(owner, ids.getFirst(), step);
                     },
                     (targets, input) -> natural(manager, owner, targets, input),
-                    (id, words) -> skin(manager.skins(), id, words, privateFailure), privateFailure));
-            source.sendSystemMessage(Component.literal(result));
+                    (id, words) -> skin(manager.skins(), id, words, privateFailure), privateFailure)),
+                    result -> source.sendSystemMessage(Component.literal(result)), notifyCaller);
             return 1;
         } catch (IllegalArgumentException rejected) {
             source.sendSystemMessage(Component.literal(rejected.getMessage()));
@@ -177,7 +178,15 @@ public final class AiCommand {
     private static final String SAVE_FAILED =
             "Companion profile could not be saved. Profiles are disabled. Contact the server owner.";
 
-    private static void reportFailure(CompletionStage<Void> write, Consumer<String> privateFailure) {
+    static void respond(Function<Consumer<String>, String> command, Consumer<String> send, Consumer<String> notifyCaller) {
+        // A completed write may invoke its observer inline, even before the command returns.
+        var sent = new CompletableFuture<Void>();
+        String result = command.apply(message -> sent.thenRun(() -> notifyCaller.accept(message)));
+        send.accept(result);
+        sent.complete(null);
+    }
+
+    static void reportFailure(CompletionStage<Void> write, Consumer<String> privateFailure) {
         write.whenComplete((ignored, error) -> {
             if (error != null) privateFailure.accept(SAVE_FAILED);
         });

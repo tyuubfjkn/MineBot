@@ -379,6 +379,19 @@ class EnvelopeTest {
         }
     }
 
+    @Test void synchronousWriteFailureFollowsTheAcceptanceMessage() {
+        var messages = new ArrayList<String>();
+        var failed = java.util.concurrent.CompletableFuture.<Void>failedFuture(new IOException("private"));
+        AiCommand.respond(report -> {
+            AiCommand.reportFailure(failed, report);
+            return "Saving profile.";
+        }, messages::add, messages::add);
+        assertEquals(2, messages.size());
+        assertEquals("Saving profile.", messages.getFirst());
+        assertTrue(messages.getLast().contains("could not be saved"));
+        assertFalse(messages.getLast().contains("private"));
+    }
+
     @Test void renameFailureReachesTheCallerWithoutExposingTheProfile() throws Exception {
         var profiles = ProfileStore.open(world);
         var messages = new java.util.concurrent.LinkedBlockingQueue<String>();
