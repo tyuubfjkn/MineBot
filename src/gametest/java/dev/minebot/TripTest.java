@@ -7,6 +7,7 @@ import dev.minebot.command.AiCommand;
 import dev.minebot.nav.FollowTask;
 import dev.minebot.skill.Bridge;
 import dev.minebot.task.Outcome.State;
+import dev.minebot.task.Runner;
 import dev.minebot.task.Step;
 import dev.minebot.task.TaskSlot;
 import dev.minebot.task.Ticket;
@@ -25,6 +26,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
@@ -202,18 +204,27 @@ public final class TripTest {
         });
         var view = Observation.local(bot.position(), owner.player.position(), "", Set.of(), null);
         test.assertTrue(bridge.preview(ticket, view, 3) != null, "No bridge preview");
+        // Install only this test's clock-controlled bridge in the live command path.
+        try {
+            var work = Runner.class.getDeclaredField("work");
+            var activeBridge = Runner.Work.class.getDeclaredField("bridge");
+            work.setAccessible(true);
+            activeBridge.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            var jobs = (Function<BotId, Runner.Work>) work.get(manager.runner());
+            activeBridge.set(jobs.apply(ID), bridge);
+        } catch (ReflectiveOperationException failure) {
+            throw new AssertionError(failure);
+        }
         confirming.set(true);
         owner.literals.clear();
         visitor.literals.clear();
-        try {
-            bridge.confirm(owner.player.getUUID(), ticket);
-            test.fail("Expected a private confirmation error with the initial bridge cancellation");
-        } catch (IllegalArgumentException stopped) {
-            test.assertTrue(stopped.getMessage().contains("occupied") && stopped.getMessage().contains("Placed 0 of 3"),
-                    stopped.getMessage());
-        }
+        command("confirm", 0);
+        test.assertTrue(owner.literals.size() == 1 && owner.message.contains("MineBot stopped because")
+                && owner.message.contains("occupied") && owner.message.contains("Placed 0 of 3"),
+                "Expected one private bridge cancellation: " + owner.literals);
         test.assertTrue(slot.outcome().state() == State.CANCELLED && slot.pause().isEmpty()
-                && owner.literals.isEmpty() && visitor.literals.isEmpty(), "Duplicate or public bridge receipt");
+                && visitor.literals.isEmpty(), "Retained a cancelled bridge or disclosed its progress");
         visitor.player.snapTo(Vec3.atBottomCenterOf(ore.south(4).west(5)), 0, 0);
     }
 

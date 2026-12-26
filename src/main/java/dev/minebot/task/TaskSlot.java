@@ -299,11 +299,18 @@ public final class TaskSlot {
         outcome = new Outcome(State.BLOCKED, "MISSING_SUPPLIES", completed);
         release.run();
         if (pause != created || !ticket.equals(executing)) return false;
-        // The interrupt itself advances the revision once. A reentrant stop or replacement advances it again.
-        long before = revision;
         if (created.recheck()) return true;
-        if (created.cancellation() != null && revision == before + 1) onCancellation.accept(created.cancellation());
+        if (created.cancellation() != null) onCancellation.accept(created.cancellation());
         return false;
+    }
+
+    /** An interrupt advances the revision once. A stop or new order during release advances it again. */
+    boolean interruptPause(SupplyPause expected, String reason) {
+        requireThread();
+        if (pause != expected || pause == null) return false;
+        long before = revision;
+        interrupt(reason);
+        return revision == before + 1;
     }
 
     boolean resume(SupplyPause expected) {

@@ -39,10 +39,8 @@ public final class SupplyPause {
     public boolean recheck() {
         if (!current()) return false;
         String reason = invalidation.get();
-        if (!current()) return false;
-        if (reason == null) return true;
-        cancellation = reason;
-        slot.interrupt(reason);
+        if (reason == null) return current();
+        if (slot.interruptPause(this, reason)) cancellation = reason;
         return false;
     }
 

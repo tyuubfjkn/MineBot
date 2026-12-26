@@ -4,6 +4,7 @@ import dev.minebot.bot.BotId;
 import dev.minebot.survival.Needs;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
@@ -48,6 +49,31 @@ class TaskSlotTest {
                 return "occupied";
             }, reason -> fail("Reported after stop: " + reason)));
             assertTrue(current.held() && current.pause().isEmpty());
+        }
+    }
+
+    @Test void supersededCancellationCannotNotifyOnDelayedCheckOrResume() {
+        for (boolean resume : List.of(false, true)) for (boolean replace : List.of(false, true)) {
+            var onRelease = new AtomicReference<Runnable>();
+            var current = new TaskSlot(id, () -> {
+                var action = onRelease.getAndSet(null);
+                if (action != null) action.run();
+            });
+            var owner = UUID.randomUUID();
+            var ticket = current.begin(UUID.randomUUID());
+            assertTrue(current.accept(ticket, bridge));
+            var hazard = new AtomicReference<String>();
+            assertTrue(current.pauseWithReason(ticket, owner, 1, left -> Needs.bridge(left, 0), hazard::get));
+            var paused = current.pause().orElseThrow();
+            hazard.set("occupied. Placed 1 of 3.");
+            onRelease.set(replace ? () -> assertTrue(current.accept(current.begin(UUID.randomUUID()), follow))
+                    : current::stop);
+            assertFalse(resume ? paused.resume(owner, ticket) : paused.recheck());
+            if (replace) assertEquals(follow, current.plan());
+            else assertTrue(current.held());
+            assertNull(paused.cancellation(), "A newer order or stop superseded this receipt");
+            assertTrue(paused.gaps().isEmpty());
+            assertFalse(paused.notifyReady(Map.of(), Map.of()));
         }
     }
 
