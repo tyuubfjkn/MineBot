@@ -2,6 +2,7 @@ package dev.minebot;
 
 import dev.minebot.bot.SessionManager;
 import dev.minebot.bot.SurvivalRestore;
+import dev.minebot.carpet.CarpetBody;
 import dev.minebot.command.AiCommand;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -59,6 +60,12 @@ public final class MineBot implements ModInitializer {
         EntityTrackingEvents.STOP_TRACKING.register((entity, viewer) -> {
             if (entity instanceof ServerPlayer body)
                 sessions(viewer.level().getServer()).ifPresent(manager -> manager.onStopTracking(body, viewer));
+        });
+        ServerLivingEntityEvents.ALLOW_DAMAGE.register((entity, source, amount) -> {
+            // Thorns attributes damage to the wearer even while idle or stopped.
+            if (!(entity instanceof ServerPlayer victim) || CarpetBody.fake(victim)
+                    || !(source.getEntity() instanceof ServerPlayer attacker) || !CarpetBody.fake(attacker)) return true;
+            return sessions(victim.level().getServer()).filter(manager -> manager.isOnlineBody(attacker)).isEmpty();
         });
         ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, base, taken, blocked) -> {
             if (entity instanceof ServerPlayer player && !blocked && taken > 0)

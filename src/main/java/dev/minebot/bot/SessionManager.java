@@ -189,6 +189,15 @@ public final class SessionManager {
         return session == null ? Needs.Notice.NONE : session.notice;
     }
 
+    /** Only a currently placed body counts. Never infer ownership from a profile or UUID. */
+    public boolean isOnlineBody(ServerPlayer player) {
+        requireThread();
+        for (var session : sessions.values()) {
+            if (session.player == player && session.state == State.ONLINE) return session.attempt.owns(player);
+        }
+        return false;
+    }
+
     public void onDamage(ServerPlayer player) {
         requireThread();
         for (var session : List.copyOf(sessions.values())) {
