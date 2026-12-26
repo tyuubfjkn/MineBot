@@ -128,6 +128,15 @@ public final class TaskSlot {
         return ticket.equals(executing);
     }
 
+    /** Consume the waiting state once, only after the preview and site have been rechecked. */
+    public boolean confirmBridge(Ticket ticket) {
+        requireThread();
+        if (outcome.state() != State.AWAIT_CONFIRM || !executing.equals(ticket)
+                || !plan.getFirst().action().equals("bridge")) return false;
+        outcome = new Outcome(State.RUNNING, "bridge", outcome.completed());
+        return true;
+    }
+
     /** A skill supplies confirmed progress and a live check pinned to its original target. */
     public boolean pauseForSupplies(Ticket ticket, UUID owner, int completed,
                                     IntFunction<Map<Kind, Integer>> inventory, BooleanSupplier valid) {

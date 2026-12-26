@@ -1,0 +1,220 @@
+package dev.minebot.skill;
+
+import dev.minebot.bot.SessionManager;
+import dev.minebot.carpet.ActionDriver;
+import dev.minebot.nav.FollowTask;
+import dev.minebot.survival.LawPolicy;
+import dev.minebot.task.Outcome;
+import dev.minebot.task.Outcome.State;
+import dev.minebot.task.Ticket;
+import dev.minebot.world.Observation;
+import dev.minebot.world.TargetLock;
+import dev.minebot.world.WorldWatch;
+import java.util.List;
+import java.util.UUID;
+import java.util.function.LongSupplier;
+import net.minecraft.commands.arguments.EntityAnchorArgument;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.item.FallingBlockEntity;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.FallingBlock;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+
+/** One fixed line, including its original lip. Only a confirmed ticket can advance the body. */
+public final class Bridge {
+    private final SessionManager sessions;
+    private final FollowTask movement;
+    private final TargetLock target;
+    private final List<BlockPos> line;
+    private final Direction direction;
+    private final LongSupplier millis;
+    private BridgePreview waiting;
+    private Ticket confirmed;
+    private int completed;
+    private boolean atEdge;
+    private int steps;
+
+    public Bridge(SessionManager sessions, FollowTask movement, TargetLock target, LongSupplier millis) {
+        this.sessions = sessions;
+        this.movement = movement;
+        this.target = target;
+        this.millis = millis;
+        line = target.positions();
+        direction = Direction.getNearest(line.get(1).subtract(line.getFirst()), null);
+    }
+
+    public BridgePreview preview(Ticket t, Observation view, int length) {
+        var slot = sessions.task(t.bot()).orElseThrow();
+        var owner = sessions.owner(t.bot()).orElseThrow();
+        var bot = sessions.body(t.bot()).orElseThrow();
+        boolean active = slot.active().filter(t::equals).isPresent();
+        if (!active || length != line.size() - 1 || !site(t, bot)
+                || !LawPolicy.decide(view, slot.plan().getFirst(), active, slot.held()).allowed()) {
+            if (active) slot.interrupt("the bridge site is unsafe");
+            throw new IllegalArgumentException("Check the solid edge, empty span and work area.");
+        }
+        if (slot.isCurrent(t)) {
+            if (pause(t, bot)) return null;
+            if (!slot.awaitConfirmation(t)) throw new IllegalArgumentException("Bridge cancelled.");
+        }
+        if (slot.outcome().state() != State.AWAIT_CONFIRM)
+            throw new IllegalArgumentException("Bridge cancelled.");
+        waiting = new BridgePreview(owner.getUUID(), t, line.get(completed + 1), line.getLast(),
+                direction, length - completed, millis.getAsLong());
+        return waiting;
+    }
+
+    public boolean confirm(UUID owner, Ticket t) {
+        if (waiting == null || !waiting.owner().equals(owner) || !waiting.ticket().equals(t)) return false;
+        var slot = sessions.task(t.bot()).orElse(null);
+        if (slot == null || slot.active().filter(t::equals).isEmpty()) return false;
+        var bot = sessions.body(t.bot()).orElseThrow();
+        var preview = waiting;
+        waiting = null;
+        if (!site(t, bot) || !preview.confirm(slot, owner, t, millis.getAsLong())) {
+            slot.interrupt("bridge preview expired or changed");
+            return false;
+        }
+        if (pause(t, bot)) return false;
+        confirmed = t;
+        return true;
+    }
+
+    public Outcome tick(Ticket t) {
+        var slot = sessions.task(t.bot()).orElseThrow();
+        if (slot.active().filter(t::equals).isEmpty()) return slot.outcome();
+        var bot = sessions.body(t.bot()).orElseThrow();
+        if (waiting != null) {
+            if (waiting.expired(millis.getAsLong()) || !site(t, bot)) {
+                slot.interrupt("bridge preview expired or changed");
+                tell(t, "Bridge preview expired or changed. Request a new preview.");
+            }
+            return slot.outcome();
+        }
+        if (!t.equals(confirmed) || !slot.isCurrent(t)) return slot.outcome();
+        if (!site(t, bot)) return end(t, State.BLOCKED, "Bridge site changed or unsafe");
+        if (pause(t, bot)) return slot.outcome();
+        var floor = line.get(completed);
+        if (!atEdge) {
+            var result = movement.walkTo(t, sessions.owner(t.bot()).orElseThrow(), floor.above());
+            if (!slot.isCurrent(t)) return slot.outcome();
+            if (result.state() == State.BLOCKED) return end(t, State.BLOCKED, result.reason());
+            if (result.state() != State.DONE || bot.getDeltaMovement().horizontalDistance() > 0.005)
+                return slot.outcome();
+            atEdge = true;
+        }
+        if (!stance(bot, floor) || ++steps > 45) return end(t, State.BLOCKED, "Unsafe bridge stance");
+        // Brake as soon as the eye can see the vertical side. Leave room for vanilla inertia even on stop.
+        double overhang = bot.position().subtract(Vec3.atCenterOf(floor)).dot(direction.getUnitVec3()) - 0.5;
+        boolean move = overhang < 0.005;
+        if (move || bot.getDeltaMovement().horizontalDistance() > 0.003 || !bot.isCrouching()) {
+            if (!sessions.guard().allowBackstep(t, floor, () -> stance(bot, floor) && site(t, bot)))
+                return end(t, State.BLOCKED, "Unsafe bridge step");
+            ActionDriver.backstep(bot, direction, move);
+            return slot.outcome();
+        }
+        ActionDriver.backstep(bot, direction, false);
+        bot.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(floor).relative(direction, 0.5).add(0, 0.05, 0));
+        var cell = line.get(completed + 1);
+        int before = stock(bot);
+        if (!equip(bot) || !ActionDriver.place(t, bot, cell, () -> slot.isCurrent(t)
+                && t.equals(confirmed) && stance(bot, floor) && bot.isCrouching() && stock(bot) == before
+                && sessions.guard().allowEffect(t, floor, cell, "place") && site(t, bot))) {
+            if (slot.isCurrent(t) && site(t, bot) && pause(t, bot)) return slot.outcome();
+            return end(t, State.BLOCKED, "Bridge placement cancelled");
+        }
+        if (!slot.isCurrent(t)) return slot.outcome();
+        if (!target.validBridge(completed + 1) || !bot.level().getBlockState(cell).is(Blocks.COBBLESTONE)
+                || stock(bot) != before - 1) return end(t, State.FAILED, "Could not verify placement");
+        slot.progress(t, ++completed);
+        steps = 0;
+        sessions.guard().release(t);
+        if (completed == line.size() - 1) return end(t, State.DONE, "Bridge complete");
+        return slot.outcome();
+    }
+
+    private boolean pause(Ticket t, ServerPlayer bot) {
+        if (stock(bot) >= line.size() - 1 - completed) return false;
+        confirmed = null;
+        // At the lip blockPosition().below() can be air. Resume only from the same proven
+        // contact, without asking ordinary navigation to walk from an unsupported cell.
+        atEdge = atEdge && stance(bot, line.get(completed));
+        steps = 0;
+        if (!sessions.pauseForSupplies(t, completed, () -> site(t, bot), () -> 0))
+            end(t, State.BLOCKED, "Bridge supplies unavailable");
+        return true;
+    }
+
+    private boolean stance(ServerPlayer bot, BlockPos floor) {
+        var delta = bot.position().subtract(Vec3.atCenterOf(floor));
+        double forward = delta.dot(direction.getUnitVec3());
+        return bot.onGround() && !bot.isSprinting() && !bot.isUsingItem() && !bot.isPassenger() && !bot.isSleeping()
+                && !bot.getAbilities().flying && !bot.getAbilities().instabuild && bot.getSpeed() <= 0.11
+                && bot.getAttributeValue(Attributes.SNEAKING_SPEED) <= 0.31
+                && Math.abs(delta.y - 0.5) < 1e-5 && forward >= -0.5 && forward < 0.70
+                && Math.abs(delta.dot(direction.getClockWise().getUnitVec3())) < 0.22
+                && bot.getDeltaMovement().horizontalDistance() <= 0.045;
+    }
+
+    private boolean site(Ticket t, ServerPlayer bot) {
+        if (!sessions.guard().safeToResume(t.bot()) || !target.validBridge(completed)) return false;
+        var level = bot.level();
+        var lip = line.getFirst();
+        var area = new AABB(lip).minmax(new AABB(line.getLast())).expandTowards(0, 5, 0);
+        if (!WorldWatch.loaded(level, area.inflate(1))
+                || !level.getEntitiesOfClass(FallingBlockEntity.class, area).isEmpty()) return false;
+        var base = level.getBlockState(lip);
+        if (!(base.is(Blocks.STONE) || base.is(Blocks.COBBLESTONE) || base.is(Blocks.DIRT)
+                || base.is(Blocks.GRASS_BLOCK) || base.is(Blocks.DEEPSLATE) || base.is(Blocks.STONE_BRICKS)))
+            return false;
+        for (int i = 0; i < line.size(); i++) {
+            var pos = line.get(i);
+            var state = level.getBlockState(pos);
+            if (i > 0 && (i <= completed ? !state.is(Blocks.COBBLESTONE) : !state.isAir())) return false;
+            if (!level.getBlockState(pos.above()).isAir() || !level.getBlockState(pos.above(2)).isAir()
+                    || level.getBlockState(pos.above(3)).getBlock() instanceof FallingBlock) return false;
+            for (var side : Direction.values())
+                if (!level.getFluidState(pos.relative(side)).isEmpty()) return false;
+        }
+        return level.getEntities(bot, area, e -> e.isAlive() && !e.isSpectator()
+                && (e instanceof ServerPlayer || e.isPickable())).isEmpty();
+    }
+
+    public static int stock(ServerPlayer bot) {
+        int count = 0;
+        for (var stack : bot.getInventory().getNonEquipmentItems())
+            if (stack.is(Items.COBBLESTONE)) count += stack.getCount();
+        return count;
+    }
+
+    private static boolean equip(ServerPlayer bot) {
+        var inv = bot.getInventory();
+        if (bot.getMainHandItem().is(Items.COBBLESTONE)) return true;
+        for (int i = 0; i < inv.getNonEquipmentItems().size(); i++) {
+            if (!inv.getItem(i).is(Items.COBBLESTONE)) continue;
+            if (Inventory.isHotbarSlot(i)) inv.setSelectedSlot(i);
+            else inv.pickSlot(i);
+            return true;
+        }
+        return false;
+    }
+
+    private Outcome end(Ticket t, State state, String reason) {
+        var slot = sessions.task(t.bot()).orElse(null);
+        if (slot == null) return new Outcome(State.CANCELLED, "unavailable", completed);
+        if (slot.finish(t, state, reason)) tell(t, reason + ". Placed " + completed + " of " + (line.size() - 1) + ".");
+        return slot.outcome();
+    }
+
+    private void tell(Ticket t, String message) {
+        sessions.owner(t.bot()).ifPresent(owner -> owner.sendSystemMessage(Component.literal(
+                sessions.registry().displayName(owner.getUUID(), t.bot()) + " · " + message)));
+    }
+}

@@ -5,6 +5,7 @@ import dev.minebot.carpet.ActionDriver;
 import dev.minebot.carpet.CarpetBody;
 import dev.minebot.display.OverheadStatus;
 import dev.minebot.nav.FollowTask;
+import dev.minebot.skill.Bridge;
 import dev.minebot.skill.Deliver;
 import dev.minebot.skill.MineIron;
 import dev.minebot.skill.MiningDrops;
@@ -15,6 +16,7 @@ import dev.minebot.task.Step;
 import dev.minebot.task.TaskSlot;
 import dev.minebot.task.Ticket;
 import dev.minebot.world.ActionGuard;
+import dev.minebot.world.Observation;
 import dev.minebot.world.TargetLock;
 import dev.minebot.world.WorkPolicy;
 import dev.minebot.world.WorkZone;
@@ -79,6 +81,7 @@ public final class SessionManager {
     private final class Session {
         final FollowTask movement = new FollowTask(SessionManager.this);
         MineIron mining;
+        Bridge bridge;
         MiningDrops drops;
         Deliver delivery;
         TargetLock iron;
@@ -101,6 +104,7 @@ public final class SessionManager {
         void release() {
             movement.clear();
             delivery = null;
+            if (task.active().isEmpty()) bridge = null;
             if (task.pause().isEmpty()) {
                 mining = null;
                 iron = null;
@@ -228,9 +232,44 @@ public final class SessionManager {
         return "Preparing to toss " + Deliver.quantity(count) + ".";
     }
 
+    public String bridge(UUID owner, BotId id, int length) {
+        registry().binding(owner, id);
+        var slot = task(id).orElseThrow(() -> new IllegalArgumentException("Companion is offline."));
+        var session = sessions.get(id);
+        var ticket = slot.begin(UUID.randomUUID());
+        var target = guard.safeToResume(id) ? watch.lockBridge(session.owner, ticket, length).orElse(null) : null;
+        if (target == null || !slot.accept(ticket, List.of(new Step("bridge", "pointed", length)))) {
+            slot.reject(ticket);
+            throw new IllegalArgumentException("Point at a safe edge inside the permitted work area.");
+        }
+        session.bridge = new Bridge(this, session.movement, target, () -> System.nanoTime() / 1_000_000);
+        return preview(session);
+    }
+
+    private String preview(Session session) {
+        var slot = session.task;
+        var view = Observation.local(session.player.position(), session.owner.position(), "", Set.of(), null);
+        var preview = session.bridge.preview(slot.active().orElseThrow(), view, slot.plan().getFirst().count());
+        return preview == null ? "Paused for cobblestone."
+                : preview.describe(registry().displayName(session.binding.owner(), session.binding.id()));
+    }
+
+    public String confirm(UUID owner, BotId id) {
+        registry().binding(owner, id);
+        var ticket = task(id).flatMap(TaskSlot::active).orElse(null);
+        var session = sessions.get(id);
+        if (ticket == null || session.bridge == null || !session.bridge.confirm(owner, ticket))
+            throw new IllegalArgumentException("No valid bridge preview. Check the site and supplies.");
+        return "Bridge confirmed.";
+    }
+
     private void move(Session session) {
         var slot = session.task;
         var ticket = slot.active().orElse(null);
+        if (ticket != null && session.bridge != null && slot.pause().isEmpty()) {
+            session.bridge.tick(ticket);
+            return;
+        }
         if (ticket == null || !slot.isCurrent(ticket)) return;
         switch (slot.plan().getFirst().action()) {
             case "follow", "retreat" -> session.movement.tick(ticket, session.owner, false);
@@ -254,7 +293,7 @@ public final class SessionManager {
         var bot = session.player;
         var action = slot.plan().getFirst().action();
         return slot.pauseForSupplies(ticket, session.binding.owner(), completed, left -> switch (action) {
-            case "bridge" -> Needs.bridge(left, bot.getInventory().countItem(Items.COBBLESTONE));
+            case "bridge" -> Needs.bridge(left, Bridge.stock(bot));
             case "mine_iron" -> Needs.mining(bot);
             case "deliver" -> Needs.delivery(left, Math.min(earned.getAsInt(),
                     bot.getInventory().countItem(Items.RAW_IRON)));
@@ -262,7 +301,7 @@ public final class SessionManager {
         }, () -> guard.safeToResume(id) && targetValid.getAsBoolean());
     }
 
-    public void resume(UUID owner, BotId id) {
+    public String resume(UUID owner, BotId id) {
         registry().binding(owner, id);
         var pause = task(id).flatMap(TaskSlot::pause).orElseThrow(() ->
                 new IllegalArgumentException("No task is paused for supplies."));
@@ -271,7 +310,9 @@ public final class SessionManager {
             if (!gaps.isEmpty()) throw new IllegalArgumentException(Needs.describe(gaps));
             throw new IllegalArgumentException("The original task is no longer safe or valid.");
         }
-        sessions.get(id).notice = Needs.Notice.NONE;
+        var session = sessions.get(id);
+        session.notice = Needs.Notice.NONE;
+        return session.bridge == null ? null : preview(session);
     }
 
     private void checkNeeds(Session session) {

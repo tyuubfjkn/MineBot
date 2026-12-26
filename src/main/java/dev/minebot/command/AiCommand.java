@@ -61,8 +61,13 @@ public final class AiCommand {
             UUID owner = source.getUUID();
             String result = route(manager.registry(), owner, tail,
                     (id, action) -> session(manager, owner, id, action),
-                    (id, step) -> step.action().equals("deliver") ? manager.deliver(owner, id)
-                            : manager.mine(owner, id, step.count()));
+                    (id, step) -> switch (step.action()) {
+                        case "deliver" -> manager.deliver(owner, id);
+                        case "mine_iron" -> manager.mine(owner, id, step.count());
+                        case "bridge" -> manager.bridge(owner, id, step.count());
+                        case "confirm" -> manager.confirm(owner, id);
+                        default -> throw new IllegalArgumentException("Unknown skill.");
+                    });
             source.sendSystemMessage(Component.literal(result));
             return 1;
         } catch (IllegalArgumentException rejected) {
@@ -79,7 +84,10 @@ public final class AiCommand {
             case WAIT -> manager.waitHere(owner, id);
             case FOLLOW, RETURN, RETREAT -> manager.navigate(owner, id, action.name().toLowerCase(Locale.ROOT));
             case RESUME, STATUS -> {
-                if (action == SessionAction.RESUME) manager.resume(owner, id);
+                if (action == SessionAction.RESUME) {
+                    var preview = manager.resume(owner, id);
+                    if (preview != null) return "awaiting confirmation. " + preview;
+                }
                 var bot = manager.body(id).orElse(null);
                 if (bot != null) {
                     var slot = manager.task(id).orElseThrow();
@@ -116,7 +124,8 @@ public final class AiCommand {
             case "join", "leave", "status", "stop", "wait", "resume", "follow", "return", "retreat" -> {
                 if (words.length != 1) throw usage(words[0]);
                 var action = SessionAction.valueOf(words[0].toUpperCase(Locale.ROOT));
-                return registry.displayName(owner, id) + " is " + session.apply(id, action) + ".";
+                String result = registry.displayName(owner, id) + " is " + session.apply(id, action);
+                return result.endsWith(".") ? result : result + ".";
             }
             case "rename", "resetname" -> {
                 boolean rename = words[0].equals("rename");
@@ -133,6 +142,8 @@ public final class AiCommand {
             case "bridge" -> {
                 if (words.length != 2 || !words[1].matches("[1-5]"))
                     throw new IllegalArgumentException("Use {bridge N} with a length from 1 to 5.");
+                return registry.displayName(owner, id) + " · " + skill.apply(id,
+                        new Step("bridge", "pointed", Integer.parseInt(words[1])));
             }
             case "skin" -> {
                 boolean query = words.length == 2 && (words[1].equals("list")
@@ -146,6 +157,7 @@ public final class AiCommand {
             }
             case "confirm" -> {
                 if (words.length != 1) throw usage(words[0]);
+                return registry.displayName(owner, id) + " · " + skill.apply(id, new Step("confirm", "", 0));
             }
             default -> throw new IllegalArgumentException("Natural language commands are unavailable.");
         }

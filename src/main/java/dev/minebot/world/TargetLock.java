@@ -25,6 +25,7 @@ public final class TargetLock implements AutoCloseable {
     private final ServerLevel level;
     private final Map<BlockPos, Long> generations = new LinkedHashMap<>();
     private List<BlockPos> positions = List.of();
+    private boolean bridge;
 
     TargetLock(SessionManager sessions, Ticket issued, ServerLevel level) {
         this.sessions = sessions;
@@ -51,6 +52,38 @@ public final class TargetLock implements AutoCloseable {
             for (var face : Direction.values()) queue.add(pos.relative(face));
         }
         positions = List.copyOf(generations.keySet());
+    }
+
+    /** Lock the original lip and each empty destination, even while awaiting supplies. */
+    void captureBridge(ServerPlayer owner, int length) {
+        bridge = true;
+        var eye = owner.getEyePosition();
+        var end = eye.add(owner.getLookAngle().scale(Math.min(5, owner.blockInteractionRange())));
+        if (!WorldWatch.loaded(level, new AABB(eye, end))) return;
+        var hit = level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.ANY, owner));
+        if (hit.getType() != HitResult.Type.BLOCK) return;
+        var direction = owner.getDirection();
+        for (int i = 0; i <= length; i++) {
+            var pos = hit.getBlockPos().relative(direction, i).immutable();
+            if (!sessions.workZone().permits(issued.bot(), pos)) return;
+            generations.put(pos, 0L);
+        }
+        positions = List.copyOf(generations.keySet());
+    }
+
+    /** Every finished cell must have exactly the single observed placement, all others zero writes. */
+    public boolean validBridge(int completed) {
+        var task = sessions.task(issued.bot()).orElse(null);
+        if (!bridge || task == null || !task.executingTarget(issued)
+                || !task.plan().getFirst().action().equals("bridge")
+                || sessions.body(issued.bot()).orElseThrow().level() != level) return false;
+        for (int i = 0; i < positions.size(); i++) {
+            var pos = positions.get(i);
+            long expected = i > 0 && i <= completed ? 1 : 0;
+            if (generations.getOrDefault(pos, -1L) != expected || !sessions.workZone().permits(issued.bot(), pos))
+                return false;
+        }
+        return true;
     }
 
     private boolean visible(ServerPlayer owner, Vec3 eye, BlockPos pos, double reachSquared) {
@@ -85,7 +118,7 @@ public final class TargetLock implements AutoCloseable {
     /** Originality and live permission for planning and resupply, including while paused. */
     public boolean valid(BlockPos pos) {
         var task = sessions.task(issued.bot()).orElse(null);
-        if (task == null || generations.getOrDefault(pos, -1L) != 0L) return false;
+        if (bridge || task == null || generations.getOrDefault(pos, -1L) != 0L) return false;
         if (!issued.equals(task.pending().orElse(null))
                 && !(task.executingTarget(issued) && task.plan().getFirst().action().equals("mine_iron")))
             return false;

@@ -108,14 +108,23 @@ public final class WorldWatch {
 
     /** Sample the owner's ray once, on issuance. Ordinary navigation never scans for ore. */
     public Optional<TargetLock> lockIron(ServerPlayer owner, Ticket pending, int limit) {
-        if (owner == null || pending == null || limit < 1 || limit > 8
+        return lock(owner, pending, limit, false);
+    }
+
+    public Optional<TargetLock> lockBridge(ServerPlayer owner, Ticket pending, int length) {
+        return lock(owner, pending, length, true);
+    }
+
+    private Optional<TargetLock> lock(ServerPlayer owner, Ticket pending, int limit, boolean bridge) {
+        if (owner == null || pending == null || limit < 1 || limit > (bridge ? 5 : 8)
                 || sessions.watch() != this
                 || sessions.owner(pending.bot()).orElse(null) != owner
                 || MineBot.sessions(owner.level().getServer()).orElse(null) != sessions) return Optional.empty();
         var task = sessions.task(pending.bot()).orElseThrow();
         var lock = new TargetLock(sessions, pending, owner.level());
         if (!task.trackTarget(pending, lock::close)) return Optional.empty();
-        lock.capture(owner, limit);
+        if (bridge) lock.captureBridge(owner, limit);
+        else lock.capture(owner, limit);
         if (lock.positions().isEmpty()) return Optional.empty();
         targets.add(lock);
         return Optional.of(lock);

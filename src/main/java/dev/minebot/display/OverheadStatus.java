@@ -5,6 +5,7 @@ import dev.minebot.bot.SessionManager;
 import dev.minebot.carpet.CarpetBody;
 import dev.minebot.mixin.DisplaySettings;
 import dev.minebot.mixin.DisplayText;
+import dev.minebot.survival.Needs;
 import dev.minebot.survival.Vitals;
 import dev.minebot.task.Outcome;
 import dev.minebot.task.TaskSlot;
@@ -59,8 +60,12 @@ public final class OverheadStatus {
             labels.put(id, label);
         }
         if (label.due(vitals, task, alert)) {
-            int total = StatusText.total(sessions.task(id).orElseThrow());
-            label.refresh(StatusText.render(vitals, task, total, alert).supplies(sessions.notice(id)));
+            var slot = sessions.task(id).orElseThrow();
+            var text = StatusText.render(vitals, task, StatusText.total(slot), alert).supplies(sessions.notice(id));
+            int missing = slot.pause().map(p -> p.gaps().getOrDefault(Needs.Kind.COBBLESTONE, 0)).orElse(0);
+            if (!text.urgent() && missing > 0)
+                text = new StatusText(text.vitals(), "Need " + missing + " cobblestone", false);
+            label.refresh(text);
         }
         label.sync();
     }

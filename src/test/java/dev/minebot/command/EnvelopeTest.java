@@ -131,7 +131,7 @@ class EnvelopeTest {
                         registry, owner, "MB-Scout {" + message + "}", (id, action) -> fail("Unexpected action")));
                 assertTrue(invalid.getMessage().contains(message.startsWith("bridge") ? "1 to 5" : "1 to 8"));
             }
-            for (var message : List.of("bridge 5", "skin set Frostfox")) {
+            for (var message : List.of("skin list", "skin set Frostfox")) {
                 var unsupported = assertThrows(IllegalArgumentException.class, () -> route(
                         registry, owner, "MB-Scout {" + message + "}", (id, action) -> fail("Unexpected action")));
                 assertTrue(unsupported.getMessage().contains("skill"), message);
@@ -143,6 +143,26 @@ class EnvelopeTest {
                         registry, owner, "MB-Scout {" + message + "}", (id, action) -> fail("Unexpected action")));
                 assertTrue(unavailable.getMessage().contains("language"), message);
             }
+        }
+    }
+
+    @Test void bridgeAndConfirmAreLocalAndOwnerOnly() throws Exception {
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(profiles);
+            var observed = new ArrayList<Step>();
+            for (String command : List.of("bridge 1", "bridge 2", "bridge 3", "bridge 4", "bridge 5", "confirm")) {
+                String tail = "MB-Scout {" + command + "}";
+                AiCommand.route(registry, owner, tail, (id, action) -> fail("Unexpected action"), (id, step) -> {
+                    assertEquals(scout, id);
+                    observed.add(step);
+                    return "accepted";
+                });
+                assertThrows(IllegalArgumentException.class, () -> AiCommand.route(registry, friend, tail,
+                        (id, action) -> fail("Wrong owner"), (id, step) -> fail("Wrong owner")));
+            }
+            assertEquals(6, observed.size());
+            for (int i = 1; i <= 5; i++) assertEquals(new Step("bridge", "pointed", i), observed.get(i - 1));
+            assertEquals("confirm", observed.getLast().action());
         }
     }
 

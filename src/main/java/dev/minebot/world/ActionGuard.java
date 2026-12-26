@@ -12,6 +12,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -36,7 +37,7 @@ import net.minecraft.world.phys.Vec3;
 public final class ActionGuard {
     public enum Alert { NONE, PLAYER_DANGER, SELF_DANGER }
     private static final String BLOCKED = "the path is blocked";
-    private record Intent(Ticket ticket, BlockPos pos, String action, int bodyTick) {}
+    private record Intent(Ticket ticket, BlockPos pos, String action, int bodyTick, BooleanSupplier edge) {}
     private final Map<BotId, Intent> held = new HashMap<>();
     private final Map<BotId, LocalSafety> watches = new HashMap<>();
     private final Map<BotId, Sidestep> escapes = new HashMap<>();
@@ -118,8 +119,29 @@ public final class ActionGuard {
             return false;
         }
         if (!task.isCurrent(ticket)) return false;
-        held.put(id, new Intent(ticket, pos.immutable(), action, bot.tickCount));
+        held.put(id, new Intent(ticket, pos.immutable(), action, bot.tickCount, null));
         return true;
+    }
+
+    /** A crouched backstep can cross the cell boundary while still standing on the intended support. */
+    public boolean allowBackstep(Ticket ticket, BlockPos floor, BooleanSupplier segmentSafe) {
+        var id = ticket.bot();
+        var slot = sessions.task(id).orElse(null);
+        if (slot == null || !slot.isCurrent(ticket) || !slot.plan().getFirst().action().equals("bridge")) return false;
+        var bot = sessions.body(id).orElseThrow();
+        var owner = sessions.owner(id).orElseThrow();
+        if (!safeToResume(id) || !contact(bot, floor) || !segmentSafe.getAsBoolean()) return false;
+        var view = Observation.local(bot.position(), owner.position(), "", Set.of(), null);
+        if (!LawPolicy.decide(view, new Step("move", "", 0), slot.isCurrent(ticket), slot.held()).allowed())
+            return false;
+        held.put(id, new Intent(ticket, floor, "move", bot.tickCount, segmentSafe));
+        return true;
+    }
+
+    private static boolean contact(ServerPlayer bot, BlockPos floor) {
+        return bot.onGround() && Math.abs(bot.getY() - floor.getY() - 1) < 1e-5
+                && bot.getBoundingBox().move(0, -0.01, 0).intersects(new AABB(floor))
+                && support(bot, floor.above());
     }
 
     /** Additional live safety veto at the effect. Skill-specific target, tool and zone checks still apply. */
@@ -241,7 +263,8 @@ public final class ActionGuard {
             release(intent.ticket());
             return;
         }
-        if (!allow(intent.ticket(), intent.pos(), intent.action())) held.remove(id, intent);
+        if (intent.edge() != null) checkBackstep(id, intent);
+        else if (!allow(intent.ticket(), intent.pos(), intent.action())) held.remove(id, intent);
     }
 
     /** World edits and disconnects can occur after START_SERVER_TICK. Never extend the permit. */
@@ -252,8 +275,20 @@ public final class ActionGuard {
             ActionDriver.release(bot);
             return;
         }
-        if (allow(intent.ticket(), intent.pos(), intent.action())) held.put(id, intent);
+        if (intent.edge() != null) checkBackstep(id, intent);
+        else if (allow(intent.ticket(), intent.pos(), intent.action())) held.put(id, intent);
         else held.remove(id, intent);
+    }
+
+    private void checkBackstep(BotId id, Intent intent) {
+        if (sessions.body(id).orElseThrow().isShiftKeyDown()
+                && allowBackstep(intent.ticket(), intent.pos(), intent.edge())) {
+            held.put(id, intent);
+            return;
+        }
+        held.remove(id, intent);
+        if (sessions.task(id).filter(slot -> slot.isCurrent(intent.ticket())).isPresent())
+            interrupt(id, "the bridge step is no longer safe");
     }
 
     private void clear(BotId id) { held.remove(id); }
@@ -393,7 +428,8 @@ public final class ActionGuard {
     }
 
     private static String aim(ServerPlayer bot, BlockPos pos, BlockPos placement, Set<UUID> threatened) {
-        if (!bot.onGround() || !support(bot, bot.blockPosition()) || hazard(bot, bot.getBoundingBox()))
+        boolean footing = placement == null ? support(bot, bot.blockPosition()) : contact(bot, pos);
+        if (!bot.onGround() || !footing || hazard(bot, bot.getBoundingBox()))
             return "the footing is unsafe";
         var eye = bot.getEyePosition();
         var end = eye.add(bot.getLookAngle().scale(Math.min(5, bot.blockInteractionRange())));

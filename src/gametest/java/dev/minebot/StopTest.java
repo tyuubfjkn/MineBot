@@ -24,11 +24,13 @@ import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.CommonListenerCookie;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.storage.LevelResource;
+import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 
 public final class StopTest {
@@ -133,10 +135,17 @@ public final class StopTest {
                 }).thenExecuteAfter(1, () -> {
                     test.assertTrue(level.isEmptyBlock(target), "Queued placement ran after stop");
                     pack.start(ActionType.USE, Action.once());
-                }).thenWaitUntil(() -> test.assertTrue(level.getBlockState(target).is(Blocks.COBBLESTONE), "Placement"))
+                }).thenExecuteAfter(3, () -> {
+                    test.assertTrue(level.isEmptyBlock(target), "Unpermitted Carpet use placed a block");
+                    test.assertValueEqual(inventory.countItem(Items.COBBLESTONE), 2, "Unpermitted use spent stock");
+                    owner.getInventory().setSelectedItem(new ItemStack(Items.COBBLESTONE, 2));
+                    var hit = new BlockHitResult(Vec3.atBottomCenterOf(target), Direction.UP, target.below(), false);
+                    owner.gameMode.useItemOn(owner, level, owner.getMainHandItem(), InteractionHand.MAIN_HAND, hit);
+                    test.assertTrue(level.getBlockState(target).is(Blocks.COBBLESTONE), "Human placement blocked");
+                })
                 .thenExecute(() -> {
                     manager.stop(id, ID);
-                    test.assertValueEqual(inventory.countItem(Items.COBBLESTONE), 1, "Placement cost");
+                    test.assertValueEqual(owner.getInventory().countItem(Items.COBBLESTONE), 1, "Placement cost");
                     inventory.setItem(1, new ItemStack(Items.IRON_PICKAXE));
                     pack.lookAt(Vec3.atCenterOf(target)).start(ActionType.ATTACK, Action.continuous());
                 }).thenExecuteAfter(2, () -> {

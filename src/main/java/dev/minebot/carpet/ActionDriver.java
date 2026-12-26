@@ -7,9 +7,15 @@ import dev.minebot.bot.SurvivalRestore;
 import dev.minebot.task.Ticket;
 import java.util.function.BooleanSupplier;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.context.BlockPlaceContext;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -102,6 +108,83 @@ public final class ActionDriver {
         var pack = ((ServerPlayerInterface) bot).getActionPack();
         pack.look(yaw, 0).setForward(forward);
         if (jump && bot.onGround()) pack.start(ActionType.JUMP, Action.once());
+    }
+
+    public static void backstep(ServerPlayer bot, Direction direction, boolean move) {
+        if (!bot.level().getServer().isSameThread()) throw new IllegalStateException("Server thread required");
+        if (!SurvivalRestore.managed(bot)) return;
+        var pack = ((ServerPlayerInterface) bot).getActionPack();
+        pack.look(direction.getOpposite().toYRot(), 0).setSneaking(true).setForward(move ? -1 : 0);
+        if (!move) bot.zza = 0;
+    }
+
+    /** One call through Fabric and vanilla. Never schedule Carpet USE, which could hit another target. */
+    private static final ScopedValue<Placement> PLACE = ScopedValue.newInstance();
+
+    private static final class Placement {
+        final ServerPlayer bot;
+        final BlockHitResult hit;
+        final BlockPos cell;
+        final ItemStack hand;
+        final int count;
+        final BooleanSupplier check;
+        boolean entered, passed, used;
+
+        Placement(ServerPlayer bot, BlockHitResult hit, BlockPos cell, BooleanSupplier check) {
+            this.bot = bot;
+            this.hit = hit;
+            this.cell = cell;
+            this.hand = bot.getMainHandItem();
+            this.count = hand.getCount();
+            this.check = check;
+        }
+
+        boolean valid() {
+            return bot.getMainHandItem() == hand && hand.is(Items.COBBLESTONE) && hand.getCount() == count
+                    && bot.isShiftKeyDown() && bot.isSecondaryUseActive() && check.getAsBoolean()
+                    && cell.equals(new BlockPlaceContext(bot, InteractionHand.MAIN_HAND, hand, hit).getClickedPos())
+                    && bot.mayUseItemAt(cell, hit.getDirection(), hand);
+        }
+    }
+
+    public static boolean place(Ticket ticket, ServerPlayer bot, BlockPos cell, BooleanSupplier check) {
+        if (!bot.level().getServer().isSameThread() || !ticket.bot().equals(SurvivalRestore.managedId(bot))
+                || PLACE.isBound() || !check.getAsBoolean()) return false;
+        var ray = bot.pick(Math.min(4.5, bot.blockInteractionRange()), 1, true);
+        if (!(ray instanceof BlockHitResult hit) || hit.getType() != HitResult.Type.BLOCK
+                || !hit.getBlockPos().relative(hit.getDirection()).equals(cell)) return false;
+        var permit = new Placement(bot, hit, cell, check);
+        if (!permit.valid()) return false;
+        var result = ScopedValue.where(PLACE, permit).call(() -> bot.gameMode.useItemOn(
+                bot, bot.level(), permit.hand, InteractionHand.MAIN_HAND, hit));
+        return permit.used && result.consumesAction() && permit.hand.getCount() == permit.count - 1;
+    }
+
+    public static boolean enterUse(ServerPlayer bot, ItemStack stack, InteractionHand hand, BlockHitResult hit) {
+        var p = PLACE.isBound() ? PLACE.get() : null;
+        if (p == null || bot != p.bot) return !SurvivalRestore.managed(bot);
+        if (p.entered || hand != InteractionHand.MAIN_HAND || stack != p.hand || hit != p.hit) return false;
+        p.entered = true;
+        return p.valid();
+    }
+
+    public static boolean afterCallbacks(ServerPlayer bot) {
+        var p = PLACE.isBound() ? PLACE.get() : null;
+        if (p == null || bot != p.bot) return !SurvivalRestore.managed(bot);
+        if (!p.entered || p.passed || !p.valid()) return false;
+        p.passed = true;
+        return true;
+    }
+
+    public static boolean beforePlacement(ServerPlayer bot, BlockPlaceContext context, BlockState state) {
+        var p = PLACE.isBound() ? PLACE.get() : null;
+        if (p == null || bot != p.bot) return !SurvivalRestore.managed(bot);
+        if (!p.passed || p.used) return false;
+        p.used = true;
+        return state.is(Blocks.COBBLESTONE) && context.getLevel() == bot.level()
+                && context.getHand() == InteractionHand.MAIN_HAND && context.getItemInHand() == p.hand
+                && context.getClickedPos().equals(p.cell) && context.getClickedFace() == p.hit.getDirection()
+                && p.valid();
     }
 
     /** Cancel held inputs without undoing velocity, gravity or completed interactions. */
