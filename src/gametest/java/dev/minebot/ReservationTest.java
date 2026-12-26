@@ -229,4 +229,90 @@ public final class ReservationTest {
             command("all {stop}", 1);
         }).thenSucceed();
     }
+
+    @GameTest(environment = "minebot-gametest:passage", maxTicks = 440)
+    public void clearExitForOppositeOwner(GameTestHelper test) throws ReflectiveOperationException {
+        this.test = test;
+        var server = test.getLevel().getServer();
+        server.setUsesAuthentication(true);
+        server.setUsingWhitelist(true);
+        server.setEnforceWhitelist(true);
+        var corner = test.absolutePos(new BlockPos(0, 92, 0)).immutable();
+        var level = test.getLevel();
+        for (int x = 0; x <= 15; x++) {
+            for (int z = 0; z <= 15; z++) {
+                level.setBlockAndUpdate(corner.offset(x, -1, z), Blocks.STONE.defaultBlockState());
+                if (z == 7 && x != 8 || (x == 7 || x == 9) && z >= 4 && z <= 10)
+                    for (int y = 0; y < 3; y++)
+                        level.setBlockAndUpdate(corner.offset(x, y, z), Blocks.STONE.defaultBlockState());
+            }
+        }
+        owner = new Viewer(test, corner.offset(5, 0, 1), "NorthOwner");
+        var south = new Viewer(test, corner.offset(10, 0, 14), "SouthOwner");
+        south.player.setYRot(180);
+        var a = owner.player.getUUID();
+        var b = south.player.getUUID();
+        var northbound = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000223"));
+        var southbound = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000224"));
+        var world = server.getWorldPath(LevelResource.ROOT);
+        var loaded = CompletableFuture.supplyAsync(() -> {
+            try {
+                var dir = Files.createDirectory(world.resolve("passage"));
+                var name = world.toAbsolutePath().normalize().getFileName();
+                var config = Files.writeString(dir.resolve("bots.json"), """
+                        {"bots":[{"world":"%s","id":"%s","owner":"%s",
+                         "body":"00000000-0000-8000-8000-000000000223","name":"MB-North",
+                         "camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}},
+                         {"world":"%s","id":"%s","owner":"%s",
+                         "body":"00000000-0000-8000-8000-000000000224","name":"MB-South",
+                         "camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}}]}
+                        """.formatted(name, northbound.value(), a, corner.getX() + 8, corner.getY(), corner.getZ() + 12,
+                                name, southbound.value(), b, corner.getX() + 8, corner.getY(), corner.getZ() + 2));
+                return SessionFixture.prepareSession(config, world);
+            } catch (IOException ex) {
+                throw new AssertionError(ex);
+            }
+        });
+        var minimum = new double[]{100};
+        owner.fixture.whenActive(test, loaded, sessions ->
+                owner.fixture.loadCourse(test, corner, corner.offset(15, 0, 15))
+                        .thenExecuteAfter(1, () -> owner.fixture.joinActive(northbound))
+                        .thenWaitUntil(() -> test.assertTrue(sessions.body(northbound).isPresent(), "Joining northbound"))
+                        .thenExecute(() -> owner.fixture.joinActive(b, southbound))
+                        .thenWaitUntil(() -> test.assertTrue(sessions.body(southbound).isPresent(), "Joining southbound"))
+                        .thenExecuteAfter(3, () -> {
+                            sessions.body(northbound).orElseThrow().setYRot(180);
+                            test.assertValueEqual(AiCommand.dispatch(south.player, "MB-South {follow}"), 1, south.message);
+                            command("MB-North {follow}", 1);
+                        }).thenWaitUntil(() -> {
+                            var first = sessions.body(northbound).orElseThrow();
+                            var second = sessions.body(southbound).orElseThrow();
+                            minimum[0] = Math.min(minimum[0], first.distanceToSqr(second));
+                            test.assertTrue(first.distanceToSqr(owner.player) < 16 && second.distanceToSqr(south.player) < 16,
+                                    "Blocked exit " + first.position() + " " + second.position());
+                        }).thenExecute(() -> {
+                            test.assertTrue(minimum[0] > 0.53 * 0.53, "Bodies collided");
+                            command("MB-North {stop}", 1);
+                            test.assertValueEqual(AiCommand.dispatch(south.player, "MB-South {stop}"), 1, south.message);
+                        }).thenExecuteAfter(10, () -> {
+                            // This time the obstruction is deliberate. A partial route down the wrong side
+                            // of the wall must not reset the progress deadline on each trip back.
+                            var first = sessions.body(northbound).orElseThrow();
+                            var second = sessions.body(southbound).orElseThrow();
+                            first.snapTo(Vec3.atBottomCenterOf(corner.offset(8, 0, 3)).add(0, 0, -0.5), 180, 0);
+                            second.snapTo(Vec3.atBottomCenterOf(corner.offset(9, 0, 3)), 0, 0);
+                            command("MB-North {wait}", 1);
+                            south.literals.clear();
+                        }).thenExecuteAfter(4, () ->
+                                test.assertValueEqual(AiCommand.dispatch(south.player, "MB-South {follow}"), 1, south.message))
+                        .thenWaitUntil(() -> test.assertValueEqual(sessions.task(southbound).orElseThrow().outcome().state(),
+                                State.BLOCKED, "Repeated partial path did not time out"))
+                        .thenExecute(() -> {
+                            var stationary = Vec3.atBottomCenterOf(corner.offset(8, 0, 3)).add(0, 0, -0.5);
+                            test.assertTrue(sessions.body(northbound).orElseThrow().position().distanceToSqr(stationary)
+                                    < 0.001, "Moved an explicitly waiting actor");
+                            test.assertTrue(south.literals.stream().anyMatch(line -> line.contains("No safe route")),
+                                    "Missing private obstruction report");
+                        }).thenSucceed());
+    }
 }

@@ -26,6 +26,8 @@ public final class FollowTask {
     private final SessionManager sessions;
     private final LongSupplier millis;
     private final ArrayDeque<BlockPos> route = new ArrayDeque<>();
+    private final ArrayDeque<BlockPos> recent = new ArrayDeque<>();
+    private BlockPos exit;
     private final Map<BlockPos, Integer> obstacles = new HashMap<>();
     private Ticket ticket;
     private LocalPath.Search search;
@@ -42,6 +44,8 @@ public final class FollowTask {
     public void clear() {
         if (ticket != null) sessions.reservations().leavePassage(ticket);
         ticket = null;
+        exit = null;
+        recent.clear();
         route.clear();
         obstacles.clear();
         search = null;
@@ -83,7 +87,11 @@ public final class FollowTask {
             clear();
             return BLOCKED;
         }
-        if (bot.onGround() && (following ? bot.distanceToSqr(owner) <= 12.25
+        // Finish clearing the last mouth before settling within the normal follow radius.
+        // Only an existing walk can have an exit. Idle, stopped and waiting actors stay put.
+        boolean blockingExit = t.equals(ticket) && exit != null
+                && new AABB(exit).deflate(0.2, 0, 0.2).intersects(bot.getBoundingBox());
+        if (bot.onGround() && (following ? !blockingExit && bot.distanceToSqr(owner) <= 12.25
                 && WorldWatch.loaded(bot.level(), new AABB(bot.getEyePosition(), owner.getEyePosition()))
                 && bot.hasLineOfSight(owner) : bot.position().distanceToSqr(Vec3.atBottomCenterOf(goal)) <= 0.025)) {
             if (t.equals(ticket)) guard.release(t);
@@ -101,9 +109,17 @@ public final class FollowTask {
             clear();
             return BLOCKED;
         }
+        // A moving owner can legitimately lead us back over the route we just traversed.
+        if (!goal.equals(destination)) recent.clear();
         if (!route.isEmpty() && bot.onGround() && reached(bot)) {
-            route.removeFirst();
-            progress(bot);
+            var reached = route.removeFirst();
+            // A temporary obstruction can bounce a route between the same two dead ends.
+            // Replaying those waypoints must not reset the deadline indefinitely.
+            if (!recent.contains(reached)) {
+                if (recent.size() == 32) recent.removeFirst();
+                recent.addLast(reached);
+                progress(bot);
+            }
         }
         if (bot.onGround() && destination != null && !destination.equals(goal)
                 && (!following || destination.distSqr(goal) >= 4 && routeHeadsAway(bot, goal))) {
@@ -147,6 +163,7 @@ public final class FollowTask {
                 if (++waits % 6 == 0) route.clear();
                 return slot.outcome();
             }
+            if (!lane.isEmpty()) exit = lane.getLast();
         }
         boolean align = alignDoor(bot, next);
         if (align) next = bot.blockPosition();

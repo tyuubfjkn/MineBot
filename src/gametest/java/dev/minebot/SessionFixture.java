@@ -114,7 +114,9 @@ final class SessionFixture implements GameTestListener {
     }
 
     // MineBot.activate owns the executor. Observe only the real admission, never tracking or logout.
-    void joinActive(BotId id) {
+    void joinActive(BotId id) { joinActive(ownerId, id); }
+
+    void joinActive(UUID ownerId, BotId id) {
         manager.join(ownerId, id);
         if (manager.state(id) != SessionManager.State.JOINING) return;
         try {
