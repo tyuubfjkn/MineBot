@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.nbt.CompoundTag;
@@ -73,6 +74,17 @@ class BodySaveTest {
         assertFalse(new BodySave(world, binding).available());
         next.cancel(current);
         assertTrue(new BodySave(world, binding).available());
+    }
+
+    @Test void closingAnUnusedAdmissionAgainCannotReplayItsCancellation() throws IOException {
+        var unused = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), Runnable::run);
+        var next = new BodySave(world, binding);
+        assertFalse(next.available());
+        unused.finish().join();
+        assertTrue(next.available());
+        next.claim();
+        unused.finish().join();
+        assertFalse(next.available());
     }
 
     @Test void alteredFileOrBindingCannotAuthorizeHydration() throws IOException {

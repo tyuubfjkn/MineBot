@@ -4,9 +4,11 @@ import carpet.patches.FakeClientConnection;
 import com.mojang.authlib.GameProfile;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
+import dev.minebot.bot.SurvivalRestore;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
@@ -55,6 +57,91 @@ public final class RestoreTest {
     public void boundaryBedNeedsLoadedNeighbour(GameTestHelper test) throws ReflectiveOperationException {
         start(test, new Actors(BED_ID, "00000000-0000-8000-8000-000000000098", "MB-Edge", "BedKeeper",
                 "boundary-bed-test.json"), this::boundaryBed);
+    }
+
+    @GameTest(environment = "minebot-gametest:invalid_logout", maxTicks = 1200)
+    public void rejectedLogoutFailsSettlementAndPreventsRejoin(GameTestHelper test) throws ReflectiveOperationException {
+        var id = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000097"));
+        var actors = new Actors(id, "00000000-0000-8000-8000-000000000097", "MB-Unverified", "SaveKeeper",
+                "invalid-logout-test.json");
+        start(test, actors, (helper, owner, camp, manager, fixture) -> {
+            var bot = manager.body(id).orElseThrow();
+            var bodyId = bot.getUUID();
+            var server = owner.level().getServer();
+            var marker = server.getWorldPath(LevelResource.ROOT).resolve("minebot").resolve(bodyId + ".state");
+            // A real removal and vanilla save, but the survival evidence must be rejected.
+            bot.setGameMode(GameType.ADVENTURE);
+            test.assertValueEqual(bot.gameMode(), GameType.ADVENTURE, "Game mode change");
+            manager.leave(owner.getUUID(), id);
+            var settlement = pending(manager, id);
+            fixture.await("Rejected logout", settlement.handle((ignored, error) -> null));
+            var sequence = test.startSequence().thenWaitUntil(() -> test.assertTrue(settlement.isDone(), "Logout"));
+            // First admission observes the failed settlement. The next must still find an ACTIVE claim.
+            for (int attempt = 0; attempt < 2; attempt++) {
+                sequence.thenExecute(() -> manager.join(owner.getUUID(), id))
+                        .thenWaitUntil(() -> test.assertTrue(manager.state(id) != SessionManager.State.JOINING,
+                                "Waiting for refused admission"))
+                        .thenExecute(() -> {
+                            test.assertValueEqual(manager.state(id), SessionManager.State.OFFLINE, "Rejoined");
+                            test.assertTrue(server.getPlayerList().getPlayer(bodyId) == null, "Leaked body");
+                            fixture.await("Rejected admission cleanup", pending(manager, id));
+                        });
+            }
+            sequence.thenExecute(() -> {
+                var protectedClaim = pending(manager, id).thenApplyAsync(ignored -> {
+                    try {
+                        return Files.readString(marker).contains(" ACTIVE ");
+                    } catch (IOException ex) {
+                        throw new AssertionError(ex);
+                    }
+                });
+                fixture.await("Persistent logout protection", protectedClaim);
+                test.startSequence().thenWaitUntil(() -> test.assertTrue(protectedClaim.isDone(), "Reading claim"))
+                        .thenExecute(() -> {
+                            test.assertTrue(protectedClaim.resultNow(), "Claim released");
+                            test.assertTrue(settlement.isCompletedExceptionally(),
+                                    "Rejected survival save reported a successful logout");
+                            test.succeed();
+                        });
+            });
+        });
+    }
+
+    @GameTest(environment = "minebot-gametest:missing_logout", maxTicks = 1200)
+    public void missingSaveOnStopFailsSettlementAndReleasesLock(GameTestHelper test) throws ReflectiveOperationException {
+        var id = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000096"));
+        var actors = new Actors(id, "00000000-0000-8000-8000-000000000096", "MB-Missing", "StopKeeper",
+                "missing-logout-test.json");
+        start(test, actors, (helper, owner, camp, manager, fixture) -> {
+            var world = owner.level().getServer().getWorldPath(LevelResource.ROOT);
+            // Removal callback arrived without a removal save. A later stop must still fail closed.
+            SurvivalRestore.onRemoved(manager.body(id).orElseThrow());
+            manager.stop();
+            var settlement = pending(manager, id);
+            var reopened = settlement.handleAsync((ignored, failure) -> {
+                try (var next = SessionFixture.prepareSession(world.resolve(actors.config()), world)) {
+                    return failure != null;
+                } catch (IOException ex) {
+                    throw new AssertionError(ex);
+                }
+            });
+            fixture.await("Reopening after missing save", reopened);
+            test.startSequence().thenWaitUntil(() -> test.assertTrue(reopened.isDone(), "Profile lock"))
+                    .thenExecute(() -> {
+                        test.assertTrue(reopened.resultNow(), "Missing save reported success on stop");
+                        test.succeed();
+                    });
+        });
+    }
+
+    private static CompletableFuture<?> pending(SessionManager manager, BotId id) {
+        try {
+            var field = SessionManager.class.getDeclaredField("pending");
+            field.setAccessible(true);
+            return (CompletableFuture<?>) ((Map<?, ?>) field.get(manager)).get(id);
+        } catch (ReflectiveOperationException ex) {
+            throw new AssertionError(ex);
+        }
     }
 
     private void start(GameTestHelper test, Actors actors, Joined joined) throws ReflectiveOperationException {

@@ -123,21 +123,25 @@ public final class SurvivalRestore {
         state.expected = null;
         boolean dead = state.keepOnDeath != null;
         var save = state.save;
-        state.settlement = CompletableFuture.runAsync(() -> {
+        state.settlement = reportFailure(CompletableFuture.runAsync(() -> {
             try {
                 save.confirm(tag, dead);
             } catch (IOException ex) {
                 throw new UncheckedIOException(ex);
             }
-        });
+        }), "Could not verify companion logout against saved player data.");
     }
 
     // No verified removal means the claim stays ACTIVE. A never-placed body can release its own claim.
     CompletableFuture<Void> finish() {
-        if (player != null) LIVE.remove(player);
-        if (settlement == null && player == null) {
+        if (settlement != null) return settlement;
+        if (player != null) {
+            LIVE.remove(player);
+            String diagnostic = "Missing or invalid companion logout evidence.";
+            settlement = reportFailure(CompletableFuture.failedFuture(new IllegalStateException(diagnostic)), diagnostic);
+        } else {
             var journal = save;
-            settlement = admission.handleAsync((data, failure) -> {
+            settlement = reportFailure(admission.handleAsync((data, failure) -> {
                 if (data != null) {
                     try {
                         journal.cancel(data);
@@ -146,12 +150,16 @@ public final class SurvivalRestore {
                     }
                 }
                 return null;
-            });
+            }), "Could not release unused companion claim.");
         }
-        if (settlement == null) return CompletableFuture.completedFuture(null);
-        return settlement.whenComplete((ignored, error) -> {
+        return settlement;
+    }
+
+    private static CompletableFuture<Void> reportFailure(CompletableFuture<Void> settlement, String diagnostic) {
+        return settlement.whenCompleteAsync((ignored, error) -> {
             if (error != null) LoggerFactory.getLogger(SurvivalRestore.class)
-                    .error("Unverified companion logout. Automatic recovery disabled.");
+                    .error("{} Automatic recovery disabled. Preserve the world and inspect ACTIVE claims "
+                            + "in minebot/*.state alongside the player saves.", diagnostic);
         });
     }
 }

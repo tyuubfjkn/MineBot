@@ -419,12 +419,10 @@ public final class SessionManager {
         }
         var drained = CompletableFuture.allOf(pending.values().toArray(CompletableFuture[]::new));
         Thread.ofPlatform().daemon(false).name("minebot-profile-close").start(() -> {
+            // Each failed settlement already reports its own cause. Still drain every claim before unlocking.
+            drained.handle((ignored, failure) -> null).join();
             try {
-                try {
-                    drained.join();
-                } finally {
-                    data.close();
-                }
+                data.close();
             } catch (RuntimeException failure) {
                 LoggerFactory.getLogger(SessionManager.class).error("Could not close MineBot profiles");
             }
