@@ -5,7 +5,9 @@ import dev.minebot.carpet.ActionDriver;
 import dev.minebot.carpet.CarpetBody;
 import dev.minebot.display.OverheadStatus;
 import dev.minebot.nav.FollowTask;
+import dev.minebot.skill.Deliver;
 import dev.minebot.skill.MineIron;
+import dev.minebot.skill.MiningDrops;
 import dev.minebot.survival.Needs;
 import dev.minebot.survival.Vitals;
 import dev.minebot.task.SupplyPause;
@@ -77,6 +79,8 @@ public final class SessionManager {
     private final class Session {
         final FollowTask movement = new FollowTask(SessionManager.this);
         MineIron mining;
+        MiningDrops drops;
+        Deliver delivery;
         TargetLock iron;
         final Binding binding;
         final ServerPlayer owner;
@@ -96,6 +100,7 @@ public final class SessionManager {
 
         void release() {
             movement.clear();
+            delivery = null;
             if (task.pause().isEmpty()) {
                 mining = null;
                 iron = null;
@@ -203,8 +208,24 @@ public final class SessionManager {
             throw new IllegalArgumentException("Point at visible iron ore within the permitted work area.");
         }
         session.iron = target;
-        session.mining = new MineIron(this, session.movement);
+        session.drops = new MiningDrops(ticket);
+        session.mining = new MineIron(this, session.movement, session.drops);
         return "Mining up to " + target.positions().size() + " iron ore.";
+    }
+
+    public String deliver(UUID owner, BotId id) {
+        registry().binding(owner, id);
+        var slot = task(id).orElseThrow(() -> new IllegalArgumentException("Companion is offline."));
+        var session = sessions.get(id);
+        int count = session.drops == null ? 0 : session.drops.deliverable(session.player);
+        if (count == 0) throw new IllegalArgumentException("No verified mining drops to deliver.");
+        if (!guard.allowHandoff(id, null))
+            throw new IllegalArgumentException("Come within 3.5 blocks and clear the way for a safe handoff.");
+        var ticket = slot.begin(UUID.randomUUID());
+        if (!slot.accept(ticket, List.of(new Step("deliver", "owner", count))))
+            throw new IllegalArgumentException("Delivery cancelled.");
+        session.delivery = new Deliver(this, session.drops);
+        return "Preparing to toss " + Deliver.quantity(count) + ".";
     }
 
     private void move(Session session) {
@@ -214,6 +235,9 @@ public final class SessionManager {
         switch (slot.plan().getFirst().action()) {
             case "follow", "retreat" -> session.movement.tick(ticket, session.owner, false);
             case "return", "return_to_owner" -> session.movement.tick(ticket, session.owner, true);
+            case "deliver" -> {
+                if (session.delivery != null) session.delivery.tick(ticket, session.owner);
+            }
             case "mine_iron" -> {
                 if (session.mining != null)
                     session.mining.tick(ticket, session.iron, slot.plan().getFirst().count());
@@ -274,6 +298,7 @@ public final class SessionManager {
             if (session.state == State.LEAVING || session.owner != player && session.player != player) continue;
             if (session.player == player) overhead.remove(session.binding.id());
             watch.forget(session.binding.id());
+            session.drops = null;
             session.task = session.task.transition(reason);
         }
     }
@@ -386,6 +411,7 @@ public final class SessionManager {
             else if (!authorized(session) || session.state == State.ONLINE && !session.attempt.owns(session.player))
                 leave(id);
             else if (session.state == State.ONLINE) {
+                if (session.drops != null) session.drops.verify(session.player);
                 guard.tick(id);
                 if (session.state == State.ONLINE) move(session);
                 if (session.state == State.ONLINE) checkNeeds(session);

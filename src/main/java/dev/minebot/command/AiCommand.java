@@ -61,7 +61,8 @@ public final class AiCommand {
             UUID owner = source.getUUID();
             String result = route(manager.registry(), owner, tail,
                     (id, action) -> session(manager, owner, id, action),
-                    (id, step) -> manager.mine(owner, id, step.count()));
+                    (id, step) -> step.action().equals("deliver") ? manager.deliver(owner, id)
+                            : manager.mine(owner, id, step.count()));
             source.sendSystemMessage(Component.literal(result));
             return 1;
         } catch (IllegalArgumentException rejected) {
@@ -139,7 +140,11 @@ public final class AiCommand {
                 if (!query && !(words.length == 3 && words[1].equals("set")))
                     throw new IllegalArgumentException("Use {skin list}, {skin status}, {skin reset} or {skin set Name}.");
             }
-            case "deliver", "confirm" -> {
+            case "deliver" -> {
+                if (words.length != 1) throw usage("deliver");
+                return registry.displayName(owner, id) + " · " + skill.apply(id, new Step("deliver", "owner", 0));
+            }
+            case "confirm" -> {
                 if (words.length != 1) throw usage(words[0]);
             }
             default -> throw new IllegalArgumentException("Natural language commands are unavailable.");

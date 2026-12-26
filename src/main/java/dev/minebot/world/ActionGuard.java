@@ -134,6 +134,32 @@ public final class ActionGuard {
                 && allow(ticket, aim, "aim", affected) && safeChange(ticket, affected, effect);
     }
 
+    /** Issuance uses no ticket. A throw additionally requires the exact current delivery order. */
+    public boolean allowHandoff(BotId id, Ticket ticket) {
+        if (!safeToResume(id)) return false;
+        var bot = sessions.body(id).orElseThrow();
+        var owner = sessions.owner(id).orElseThrow();
+        var slot = sessions.task(id).orElseThrow();
+        if (bot.distanceToSqr(owner) > 3.5 * 3.5 || !bot.onGround() || owner.isSpectator()
+                || !bot.gameMode.isSurvival() || bot.isPassenger() || bot.isSleeping()) return false;
+        var corridor = bot.getBoundingBox().minmax(owner.getBoundingBox());
+        var level = bot.level();
+        if (!WorldWatch.loaded(level, corridor.inflate(2)) || !bot.hasLineOfSight(owner)
+                || LocalSafety.falling(bot, corridor)) return false;
+        var start = bot.position();
+        var end = owner.position();
+        for (int i = 0; i <= 16; i++) {
+            var at = start.lerp(end, i / 16.0);
+            var path = bot.getBoundingBox().move(at.subtract(start)).deflate(1.0e-5);
+            if (!support(bot, BlockPos.containing(at)) || !level.noBlockCollision(bot, path)
+                    || hazard(bot, path) || occupied(bot, path.inflate(1.5), entity -> entity != owner
+                            && (entity instanceof ServerPlayer || entity.getBoundingBox().intersects(path)))) return false;
+        }
+        var view = Observation.local(start, end, "", Set.of(), null);
+        boolean current = ticket == null || slot.isCurrent(ticket) && slot.plan().getFirst().action().equals("deliver");
+        return LawPolicy.decide(view, new Step("deliver", "owner", 0), current, ticket != null && slot.held()).allowed();
+    }
+
     public boolean allowMiningSite(Ticket ticket, BlockPos pos) {
         var slot = sessions.task(ticket.bot()).orElse(null);
         return slot != null && slot.isCurrent(ticket) && slot.plan().getFirst().action().equals("mine_iron")

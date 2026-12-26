@@ -10,14 +10,11 @@ import dev.minebot.task.Ticket;
 import dev.minebot.world.ActionGuard;
 import dev.minebot.world.TargetLock;
 import dev.minebot.world.WorldWatch;
-import java.util.HashMap;
-import java.util.Map;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.AABB;
@@ -29,14 +26,15 @@ public final class MineIron {
     private final SessionManager sessions;
     private final FollowTask movement;
     // Neither reaching the stance nor a stock increase proves we collected a particular drop.
-    private final Map<Item, Integer> reserved = new HashMap<>();
+    private final MiningDrops drops;
     private boolean warned;
     private BlockPos stance;
     private BlockPos pickup;
     private int brokenAt;
     private ItemStack tool;
 
-    public MineIron(SessionManager sessions, FollowTask movement) {
+    public MineIron(SessionManager sessions, FollowTask movement, MiningDrops drops) {
+        this.drops = drops;
         this.sessions = sessions;
         this.movement = movement;
     }
@@ -62,7 +60,7 @@ public final class MineIron {
             return finish(slot, t, State.BLOCKED, "The original ore changed or is protected");
         if (!sessions.guard().allowMiningSite(t, pos)) return slot.outcome();
         var ore = bot.level().getBlockState(pos);
-        var choice = MiningTool.choose(bot, ore, reserved);
+        var choice = MiningTool.choose(bot, ore, drops.ledger.reserved());
         if (!choice.gaps().isEmpty()) return pause(slot, t, bot, owner, target, pos, done);
         if (tool == null) {
             if (stance == null && !clear(bot, bot.getEyePosition(), pos)) stance = approach(bot, pos);
@@ -81,10 +79,10 @@ public final class MineIron {
         var driver = new ActionDriver(t, bot, pos, () -> target.valid(t, pos) && remainingValid(target, done + 1, limit)
                 && sessions.guard().allowEffect(t, pos, pos, "break")
                 && sessions.guard().safeToResume(t.bot())
-                && ItemStack.matches(tool, bot.getMainHandItem()) && MiningTool.equipped(bot, ore, reserved));
-        if (driver.breakOre(bot, pos)) {
+                && ItemStack.matches(tool, bot.getMainHandItem())
+                && MiningTool.equipped(bot, ore, drops.ledger.reserved()));
+        if (drops.dig(driver, bot, pos, tool, ore)) {
             if (!slot.progress(t, done + 1)) return slot.outcome();
-            MiningTool.reserve(reserved, tool, ore);
             sessions.guard().release(t);
             tool = null;
             brokenAt = bot.tickCount;
@@ -97,7 +95,7 @@ public final class MineIron {
         } else if (slot.isCurrent(t)) {
             if (!target.valid(t, pos) || !remainingValid(target, done + 1, limit))
                 return finish(slot, t, State.BLOCKED, "The original ore changed");
-            if (!MiningTool.choose(bot, ore, reserved).gaps().isEmpty())
+            if (!MiningTool.choose(bot, ore, drops.ledger.reserved()).gaps().isEmpty())
                 return pause(slot, t, bot, owner, target, pos, done);
             if (!ItemStack.matches(tool, bot.getMainHandItem()) || !driver.inProgress())
                 return finish(slot, t, State.BLOCKED, "The mining interaction was refused");
@@ -118,7 +116,7 @@ public final class MineIron {
         stance = null;
         var ore = bot.level().getBlockState(pos);
         int limit = slot.plan().getFirst().count();
-        slot.pauseForSupplies(t, owner.getUUID(), done, left -> MiningTool.choose(bot, ore, reserved).gaps(),
+        slot.pauseForSupplies(t, owner.getUUID(), done, left -> MiningTool.choose(bot, ore, drops.ledger.reserved()).gaps(),
                 () -> sessions.guard().safeToResume(t.bot()) && remainingValid(target, done, limit)
                         && !ActionGuard.unstable(bot, pos));
         return slot.outcome();

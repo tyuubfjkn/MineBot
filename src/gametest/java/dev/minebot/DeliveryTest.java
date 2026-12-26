@@ -1,0 +1,238 @@
+package dev.minebot;
+
+import dev.minebot.bot.BotId;
+import dev.minebot.bot.SessionManager;
+import dev.minebot.command.AiCommand;
+import dev.minebot.task.Outcome;
+import dev.minebot.task.TaskSlot;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import net.fabricmc.fabric.api.gametest.v1.GameTest;
+import net.minecraft.commands.arguments.EntityAnchorArgument;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.gametest.framework.GameTestSequence;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.enchantment.Enchantments;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.storage.LevelResource;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+
+public final class DeliveryTest {
+    private static final BotId ID = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000111"));
+
+    @GameTest(environment = "minebot-gametest:delivery", maxTicks = 1200)
+    public void deliverOnlyOnce(GameTestHelper test) throws ReflectiveOperationException {
+        var server = test.getLevel().getServer();
+        server.setUsesAuthentication(true);
+        server.setUsingWhitelist(true);
+        server.setEnforceWhitelist(true);
+        for (int x = 0; x <= 4; x++)
+            for (int z = 0; z <= 4; z++) test.setBlock(x, 0, z, Blocks.STONE);
+        var feet = test.absolutePos(new BlockPos(0, 1, 0)).immutable();
+        var camp = feet.east(2);
+        var owner = new OverheadTest.Viewer(test, feet, "Courier");
+        var other = new OverheadTest.Viewer(test, feet.east(4), "Bystander");
+        var ownerId = owner.player.getUUID();
+        var world = server.getWorldPath(LevelResource.ROOT);
+        var loaded = CompletableFuture.supplyAsync(() -> {
+            try {
+                var dir = Files.createDirectory(world.resolve("delivery-test"));
+                var name = world.toAbsolutePath().normalize().getFileName();
+                var config = Files.writeString(dir.resolve("bots.json"), """
+                        {"bots":[{"world":"%s","id":"%s","owner":"%s",
+                         "body":"00000000-0000-8000-8000-000000000111","name":"MB-Give",
+                         "camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}}]}
+                        """.formatted(name, ID.value(), ownerId, camp.getX(), camp.getY(), camp.getZ()));
+                Files.writeString(dir.resolve("policy.json"), """
+                        {"allowedWorlds":["%s"],"allowedRegions":[{"world":"%s","dimension":"minecraft:overworld",
+                        "min":[%d,%d,%d],"max":[%d,%d,%d]}],"deniedRegions":[]}
+                        """.formatted(name, name, feet.getX(), feet.getY(), feet.getZ(),
+                                feet.getX() + 4, feet.getY() + 2, feet.getZ() + 4));
+                return SessionManager.prepare(config, world);
+            } catch (IOException ex) {
+                throw new AssertionError(ex);
+            }
+        });
+        owner.fixture.whenActive(test, loaded, manager -> {
+            owner.fixture.joinActive(ID);
+            test.startSequence().thenWaitUntil(() -> test.assertTrue(manager.body(ID).isPresent(), "Joining"))
+                    .thenExecuteAfter(3, () -> exercise(test, manager, owner, other, feet));
+        });
+    }
+
+    private static void exercise(GameTestHelper test, SessionManager manager, OverheadTest.Viewer owner,
+                                 OverheadTest.Viewer other, BlockPos feet) {
+        var root = feet.offset(2, 0, 3);
+        var level = test.getLevel();
+
+        var bot = manager.body(ID).orElseThrow();
+        var slot = manager.task(ID).orElseThrow();
+        var inventory = bot.getInventory();
+        inventory.setSelectedItem(new ItemStack(Items.IRON_PICKAXE));
+        inventory.setItem(5, new ItemStack(Items.RAW_IRON, 5));
+        level.setBlockAndUpdate(root, Blocks.IRON_ORE.defaultBlockState());
+        level.setBlockAndUpdate(root.west(), Blocks.IRON_ORE.defaultBlockState());
+        owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(root));
+        test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {mine iron 2}"), 1, owner.message);
+        var seq = test.startSequence();
+        seq.thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
+                .thenExecute(() -> {
+                    test.assertValueEqual(inventory.countItem(Items.RAW_IRON), 7, "Actual ore pickups");
+                    var gift = new ItemEntity(level, bot.getX(), bot.getY(), bot.getZ(),
+                            new ItemStack(Items.RAW_IRON, 4));
+                    level.addFreshEntity(gift);
+                }).thenWaitUntil(() -> test.assertValueEqual(inventory.countItem(Items.RAW_IRON), 11, "Gift"))
+                .thenExecute(() -> {
+                    owner.player.snapTo(Vec3.atBottomCenterOf(root.west().north(3)), 0, 0);
+                    test.assertValueEqual(AiCommand.dispatch(other.player, "MB-Give {deliver}"), 0, "Wrong owner");
+                    level.setBlockAndUpdate(root.west().north(), Blocks.STONE.defaultBlockState());
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 0, "Through wall");
+                    level.removeBlock(root.west().north(), false);
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 1, owner.message);
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {stop}"), 1, "Stop");
+                }).thenExecuteAfter(2, () -> {
+                    test.assertValueEqual(inventory.countItem(Items.RAW_IRON), 11, "Tossed after stop");
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 1, owner.message);
+                    other.player.snapTo(Vec3.atBottomCenterOf(root.west().north()), 0, 0);
+                }).thenExecuteAfter(2, () -> {
+                    test.assertValueEqual(inventory.countItem(Items.RAW_IRON), 11, "Player crossed during handoff");
+                    other.player.snapTo(Vec3.atBottomCenterOf(feet.east(4)), 0, 0);
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {retreat}"), 1, owner.message);
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 1, owner.message);
+                }).thenExecuteAfter(2, () -> {
+                    test.assertValueEqual(inventory.countItem(Items.RAW_IRON), 9, "Old stock and gift");
+                    int tossed = level.getEntitiesOfClass(ItemEntity.class, new AABB(root).inflate(3))
+                            .stream().mapToInt(item -> item.getItem().getCount()).sum();
+                    test.assertValueEqual(tossed, 2, slot.status());
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 0, "Replay");
+                }).thenExecuteAfter(2, () ->
+                        test.assertValueEqual(inventory.countItem(Items.RAW_IRON), 9, "Tossed on replay"));
+        resupply(test, seq, owner, bot, slot, root);
+        tight(test, seq, owner, bot, slot, root);
+        mixed(test, seq, owner, bot, slot, root);
+        transition(test, seq, manager, owner, bot, slot, root);
+        seq.thenSucceed();
+    }
+
+    private static void prepare(OverheadTest.Viewer owner, ServerPlayer bot, BlockPos root) {
+        var level = bot.level();
+        level.getEntitiesOfClass(ItemEntity.class, new AABB(root).inflate(5)).forEach(ItemEntity::discard);
+        bot.getInventory().clearContent();
+        bot.getInventory().setSelectedSlot(0);
+        bot.snapTo(Vec3.atBottomCenterOf(root.north(3)), 0, 0);
+        bot.setOnGround(true);
+        owner.player.snapTo(Vec3.atBottomCenterOf(root.north(3).west(2)), 0, 0);
+        owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(root));
+        level.setBlockAndUpdate(root, Blocks.IRON_ORE.defaultBlockState());
+    }
+
+    private static void resupply(GameTestHelper test, GameTestSequence seq, OverheadTest.Viewer owner,
+                                 ServerPlayer bot, TaskSlot slot, BlockPos root) {
+        var inv = bot.getInventory();
+        seq.thenExecute(() -> {
+            prepare(owner, bot, root);
+            var pick = new ItemStack(Items.IRON_PICKAXE);
+            pick.setDamageValue(pick.getMaxDamage() - 1);
+            inv.setSelectedItem(pick);
+            bot.level().setBlockAndUpdate(root.west(), Blocks.DEEPSLATE_IRON_ORE.defaultBlockState());
+            test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {mine iron 2}"), 1, owner.message);
+        }).thenWaitUntil(() -> test.assertTrue(slot.pause().isPresent(), slot.status()))
+                .thenExecute(() -> {
+                    test.assertValueEqual(inv.countItem(Items.RAW_IRON), 1, "First pick broke");
+                    var pick = new ItemStack(Items.IRON_PICKAXE);
+                    pick.enchant(bot.registryAccess().lookupOrThrow(Registries.ENCHANTMENT)
+                            .getOrThrow(Enchantments.SILK_TOUCH), 1);
+                    inv.setItem(15, pick);
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {resume}"), 1, owner.message);
+                }).thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
+                .thenExecute(() -> {
+                    test.assertValueEqual(inv.countItem(Items.DEEPSLATE_IRON_ORE), 1, "Silk pickup");
+                    owner.player.snapTo(Vec3.atBottomCenterOf(root.west().north(3)), 0, 0);
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 1, owner.message);
+                }).thenWaitUntil(() -> test.assertValueEqual(slot.outcome().completed(), 1, slot.status()))
+                .thenExecute(() -> test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {stop}"), 1, "Stop"))
+                .thenExecuteAfter(2, () -> {
+                    test.assertValueEqual(inv.countItem(Items.RAW_IRON) + inv.countItem(Items.DEEPSLATE_IRON_ORE),
+                            1, "Second throw after stop");
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 1, owner.message);
+                    test.assertTrue(owner.message.contains("1 item."), owner.message);
+                }).thenExecuteAfter(2, () -> {
+                    test.assertValueEqual(slot.outcome().completed(), 1, slot.status());
+                    test.assertTrue(slot.status().contains("1 item."), slot.status());
+                    test.assertValueEqual(inv.countItem(Items.RAW_IRON), 0, "Old ticket lost");
+                    test.assertValueEqual(inv.countItem(Items.DEEPSLATE_IRON_ORE), 0, "New ticket lost");
+                });
+    }
+
+    private static void tight(GameTestHelper test, GameTestSequence seq, OverheadTest.Viewer owner,
+                              ServerPlayer bot, TaskSlot slot, BlockPos root) {
+        var inv = bot.getInventory();
+        seq.thenExecute(() -> {
+            prepare(owner, bot, root);
+            inv.setSelectedItem(new ItemStack(Items.IRON_PICKAXE));
+            inv.setItem(1, new ItemStack(Items.RAW_IRON, 61));
+            for (int i = 2; i < inv.getNonEquipmentItems().size(); i++)
+                inv.setItem(i, new ItemStack(Items.DIRT, 64));
+            bot.level().setBlockAndUpdate(root.west(), Blocks.IRON_ORE.defaultBlockState());
+            bot.level().setBlockAndUpdate(root.east(), Blocks.IRON_ORE.defaultBlockState());
+            test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {mine iron 3}"), 1, owner.message);
+        }).thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
+                .thenExecute(() -> {
+                    test.assertValueEqual(slot.outcome().state(), Outcome.State.DONE, slot.status());
+                    test.assertValueEqual(inv.countItem(Items.RAW_IRON), 64, "Double-counted reservations");
+                });
+    }
+
+    private static void transition(GameTestHelper test, GameTestSequence seq, SessionManager manager,
+                                   OverheadTest.Viewer owner, ServerPlayer bot, TaskSlot slot, BlockPos root) {
+        seq.thenExecute(() -> {
+            prepare(owner, bot, root);
+            bot.getInventory().setSelectedItem(new ItemStack(Items.IRON_PICKAXE));
+            test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {mine iron 1}"), 1, owner.message);
+        }).thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
+                .thenExecute(() -> {
+                    owner.player.snapTo(Vec3.atBottomCenterOf(root.north(3).west()), 0, 0);
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 1, owner.message);
+                    manager.onTransition(owner.player, "death");
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 0, "Death replay");
+                }).thenExecuteAfter(3, () -> test.assertValueEqual(bot.getInventory().countItem(Items.RAW_IRON),
+                        1, "Toss after owner transition"));
+    }
+
+    private static void mixed(GameTestHelper test, GameTestSequence seq, OverheadTest.Viewer owner,
+                              ServerPlayer bot, TaskSlot slot, BlockPos root) {
+        var level = bot.level();
+        var inv = bot.getInventory();
+        seq.thenExecute(() -> {
+            prepare(owner, bot, root);
+            inv.setSelectedItem(new ItemStack(Items.IRON_PICKAXE));
+            test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {mine iron 1}"), 1, owner.message);
+        }).thenWaitUntil(() -> test.assertTrue(level.getBlockState(root).isAir(), slot.status()))
+                .thenExecute(() -> {
+                    var drop = level.getEntitiesOfClass(ItemEntity.class, new AABB(root).inflate(1)).getFirst();
+                    var gift = new ItemEntity(level, drop.getX(), drop.getY(), drop.getZ(),
+                            new ItemStack(Items.RAW_IRON, 4));
+                    drop.setDeltaMovement(Vec3.ZERO);
+                    gift.setDeltaMovement(Vec3.ZERO);
+                    drop.setPickUpDelay(100);
+                    gift.setPickUpDelay(100);
+                    level.addFreshEntity(gift);
+                }).thenWaitUntil(() -> test.assertTrue(level.getEntitiesOfClass(ItemEntity.class,
+                        new AABB(root).inflate(2)).stream().anyMatch(item -> item.getItem().getCount() == 5),
+                        "Waiting for actual merge"))
+                .thenWaitUntil(() -> test.assertValueEqual(inv.countItem(Items.RAW_IRON), 5, "Merged pickup"))
+                .thenExecute(() -> {
+                    owner.player.snapTo(Vec3.atBottomCenterOf(root.north(3).west()), 0, 0);
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 0, "Mixed credit");
+                    test.assertTrue(owner.message.contains("Mixed"), owner.message);
+                });
+    }
+}
