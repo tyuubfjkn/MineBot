@@ -1,0 +1,6 @@
+{
+  "required": true,
+  "package": "dev.minebot.fixture",
+  "mixins": ["DelayedModel"],
+  "injectors": { "defaultRequire": 1 }
+}

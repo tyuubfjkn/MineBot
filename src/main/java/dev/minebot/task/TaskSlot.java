@@ -23,6 +23,8 @@ public final class TaskSlot {
     private final long session = SESSIONS.incrementAndGet();
     private long revision;
     private Ticket pending;
+    private Runnable onDiscard;
+    private String requestFailure = "";
     private Ticket executing;
     private record Target(Ticket origin, Runnable cleanup) {}
     private Target pendingTarget;
@@ -68,17 +70,42 @@ public final class TaskSlot {
         return executingTarget != null && executingTarget.origin.equals(origin);
     }
 
-    private void discardPending() {
+    /** Revoke transport ownership immediately, even on replacement in the same game tick. */
+    public boolean onDiscard(Ticket ticket, Runnable action) {
+        requireThread();
+        if (pending == null || !pending.equals(ticket) || onDiscard != null) return false;
+        onDiscard = Objects.requireNonNull(action);
+        return true;
+    }
+
+    private void clearRequest() {
         pending = null;
+        requestFailure = "";
+        var action = onDiscard;
+        onDiscard = null;
+        if (action != null) action.run();
+    }
+
+    private void discardPending() {
+        clearRequest();
         var old = pendingTarget;
         pendingTarget = null;
         if (old != null) old.cleanup.run();
     }
 
     public void reject(Ticket ticket) {
-        requireThread();
-        if (pending != null && pending.equals(ticket)) discardPending();
+        reject(ticket, "");
     }
+
+    public void reject(Ticket ticket, String reason) {
+        requireThread();
+        if (pending != null && pending.equals(ticket)) {
+            discardPending();
+            requestFailure = reason;
+        }
+    }
+
+    public String requestFailure() { requireThread(); return requestFailure; }
 
     /** Caller validates skills and targets before handing over a plan. Consume the ticket only once. */
     public boolean accept(Ticket ticket, List<Step> steps) {
@@ -95,7 +122,7 @@ public final class TaskSlot {
             // Releasing inputs can invoke game callbacks, including a reentrant stop.
             if (!ticket.equals(pending)) return false;
         }
-        pending = null;
+        clearRequest();
         executing = ticket;
         executingTarget = pendingTarget;
         pendingTarget = null;

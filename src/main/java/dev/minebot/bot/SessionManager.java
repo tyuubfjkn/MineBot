@@ -5,6 +5,7 @@ import dev.minebot.carpet.ActionDriver;
 import dev.minebot.carpet.CarpetBody;
 import dev.minebot.display.OverheadStatus;
 import dev.minebot.model.ModelClient;
+import dev.minebot.model.PendingRequests;
 import dev.minebot.skill.Bridge;
 import dev.minebot.survival.Needs;
 import dev.minebot.survival.Vitals;
@@ -113,6 +114,7 @@ public final class SessionManager {
     private final Map<BotId, Session> sessions = new HashMap<>();
     private final Map<BotId, CompletableFuture<Void>> pending = new HashMap<>();
     private final Runner runner = new Runner(this, id -> sessions.get(id).work);
+    private final PendingRequests requests = new PendingRequests(this);
     private final WorldWatch watch = new WorldWatch(this);
     private final WorkZone workZone;
     private final ActionGuard guard = new ActionGuard(this);
@@ -132,6 +134,7 @@ public final class SessionManager {
 
     public BotRegistry registry() { requireThread(); return data.registry; }
     public ModelClient model() { requireThread(); return data.model; }
+    public PendingRequests requests() { requireThread(); return requests; }
     public Runner runner() { requireThread(); return runner; }
     public WorldWatch watch() { requireThread(); return watch; }
     public WorkZone workZone() { requireThread(); return workZone; }
@@ -358,6 +361,7 @@ public final class SessionManager {
                 if (session.state == State.ONLINE) checkNeeds(session);
             }
         }
+        requests.tick();
     }
 
     public void stop() {

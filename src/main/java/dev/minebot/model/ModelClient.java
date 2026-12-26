@@ -29,7 +29,7 @@ public final class ModelClient implements AutoCloseable {
     /** No URL, response body, headers or underlying exception may cross this boundary. */
     public static final class Failure extends RuntimeException {
         private final Kind kind;
-        private Failure(Kind kind) {
+        Failure(Kind kind) {
             super(kind.name(), null, false, false);
             this.kind = kind;
         }

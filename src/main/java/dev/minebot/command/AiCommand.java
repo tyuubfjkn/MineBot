@@ -9,6 +9,7 @@ import dev.minebot.bot.SessionManager;
 import dev.minebot.carpet.CarpetBody;
 import dev.minebot.display.StatusText;
 import dev.minebot.mixin.ListenerConnection;
+import dev.minebot.model.IntentInput;
 import dev.minebot.skill.Deliver;
 import dev.minebot.survival.LawPolicy;
 import dev.minebot.survival.Needs;
@@ -64,7 +65,8 @@ public final class AiCommand {
                     (id, action) -> session(manager, owner, id, action),
                     (id, step) -> step.action().equals("confirm")
                             ? manager.runner().confirm(owner, id)
-                            : manager.runner().issue(owner, id, step));
+                            : manager.runner().issue(owner, id, step),
+                    (id, input) -> natural(manager, owner, id, input));
             source.sendSystemMessage(Component.literal(result));
             return 1;
         } catch (IllegalArgumentException rejected) {
@@ -100,6 +102,7 @@ public final class AiCommand {
                     var vitals = Vitals.read(bot);
                     var gaps = Needs.observe(bot, vitals, slot.pause().map(SupplyPause::gaps).orElse(Map.of()));
                     return "online · " + StatusText.details(slot, vitals, manager.guard().alert(id).name())
+                            + manager.requests().status(slot)
                             + (gaps.isEmpty() ? "" : " · " + Needs.describe(gaps))
                             + " · " + Vitals.equipment(bot) + model;
                 }
@@ -114,8 +117,44 @@ public final class AiCommand {
         return state.name().toLowerCase(Locale.ROOT);
     }
 
+    private static String natural(SessionManager manager, UUID owner, BotId id, IntentInput input) {
+        String name = manager.registry().displayName(owner, id);
+        var local = input.local("b1").orElse(null);
+        if (local != null) {
+            if (local.action().equals("explain")) {
+                var slot = manager.task(id).orElseThrow(() -> new IllegalArgumentException("Companion is offline."));
+                return name + " · " + slot.status() + manager.requests().status(slot);
+            }
+            var hold = local.action().equals("stop") ? SessionAction.STOP : SessionAction.WAIT;
+            return name + " is " + session(manager, owner, id, hold);
+        }
+        if (!manager.model().allowed(owner))
+            throw new IllegalArgumentException("Natural language unavailable. Try {follow} or {stop}.");
+        var slot = manager.task(id).orElseThrow(() -> new IllegalArgumentException("Companion is offline."));
+        if (!manager.guard().safeToResume(id)) throw new IllegalArgumentException("We cannot work safely here.");
+        var player = manager.owner(id).orElseThrow();
+        var ticket = slot.begin(UUID.randomUUID());
+        try {
+            input.pointed("b1").ifPresent(step -> {
+                boolean bridge = step.action().equals("bridge_preview");
+                var lock = bridge ? manager.watch().lockBridge(player, ticket, step.count())
+                        : manager.watch().lockIron(player, ticket, step.count());
+                if (lock.isEmpty()) throw new IllegalArgumentException(bridge
+                        ? "Point at a safe edge in the permitted work area."
+                        : "Point at visible iron ore in the permitted work area.");
+            });
+            manager.requests().start(Map.of(id, ticket), input);
+        } catch (IllegalArgumentException rejected) {
+            slot.reject(ticket);
+            throw rejected;
+        }
+        return name + " · Request pending. " + (slot.active().isPresent()
+                ? "Still following you." : "Waiting here while I check the order.");
+    }
+
     static String route(BotRegistry registry, UUID owner, String tail,
-                        BiFunction<BotId, SessionAction, String> session, BiFunction<BotId, Step, String> skill) {
+                        BiFunction<BotId, SessionAction, String> session, BiFunction<BotId, Step, String> skill,
+                        BiFunction<BotId, IntentInput, String> natural) {
         Envelope envelope = Envelope.parse(tail);
         var targets = registry.resolve(owner, envelope.selector());
         String selector = Normalizer.normalize(envelope.selector(), Normalizer.Form.NFKC);
@@ -129,6 +168,12 @@ public final class AiCommand {
         String message = envelope.message();
         String[] words = message.split(" +");
         if (words[0].equalsIgnoreCase("attack")) throw new IllegalArgumentException(LawPolicy.NO_COMBAT);
+        // A full sentence can start with a fixed verb. Only a complete authorized phrase may
+        // leave local routing. Misspellings and malformed arguments still get the specific usage.
+        if (words.length > 1 || !words[0].matches("[a-z]+")) {
+            var input = IntentInput.from(new Envelope(registry.displayName(owner, id), message));
+            if (!input.requiresClarification()) return natural.apply(id, input);
+        }
         switch (words[0]) {
             case "join", "leave", "status", "stop", "wait", "resume", "follow", "return", "retreat" -> {
                 if (words.length != 1) throw usage(words[0]);
@@ -168,7 +213,7 @@ public final class AiCommand {
                 if (words.length != 1) throw usage(words[0]);
                 return registry.displayName(owner, id) + " · " + skill.apply(id, new Step("confirm", "", 0));
             }
-            default -> throw new IllegalArgumentException("Natural language commands are unavailable.");
+            default -> throw new IllegalArgumentException("Unclear natural language order. Try {follow} or {stop}.");
         }
         throw new IllegalArgumentException("This skill is unavailable.");
     }

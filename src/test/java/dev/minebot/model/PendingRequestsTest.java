@@ -1,0 +1,193 @@
+package dev.minebot.model;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import dev.minebot.bot.BotId;
+import dev.minebot.command.Envelope;
+import dev.minebot.model.ModelClient.Kind;
+import dev.minebot.task.Step;
+import dev.minebot.task.TaskSlot;
+import dev.minebot.task.Ticket;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
+import org.junit.jupiter.api.Test;
+
+class PendingRequestsTest implements PendingRequests.Access {
+    private static final UUID OWNER = UUID.randomUUID();
+    private static final BotId ID = new BotId(UUID.randomUUID());
+    private IntentInput input = IntentInput.from(new Envelope("Scout", "Please follow me."), null);
+    private static final String FOLLOW = """
+            {"plans":{"b1":[{"action":"follow","target":"owner","count":0}]}}""";
+    private record Attempt(UUID request, long deadline, CompletableFuture<String> reply) {}
+    private final List<Attempt> sent = new ArrayList<>();
+    private final List<Ticket> installed = new ArrayList<>();
+    private final List<String> notices = new ArrayList<>();
+    private final PendingRequests requests = new PendingRequests(this, this::millis);
+    private TaskSlot slot = new TaskSlot(ID, () -> {});
+    private UUID authority = OWNER;
+    private boolean original = true;
+    private long now;
+
+    private long millis() { return now; }
+    @Override public UUID owner(BotId bot) { assertEquals(ID, bot); return authority; }
+    @Override public TaskSlot task(BotId bot) { assertEquals(ID, bot); return slot; }
+    @Override public boolean originalTarget(Ticket ticket, Step pointed) { return original; }
+    @Override public void tell(BotId bot, String message) { assertEquals(ID, bot); notices.add(message); }
+    @Override public CompletionStage<String> submit(UUID owner, UUID request, IntentInput input) {
+        assertEquals(OWNER, owner);
+        assertSame(this.input, input);
+        var reply = new CompletableFuture<String>();
+        sent.add(new Attempt(request, now + 60_000, reply));
+        return reply;
+    }
+    @Override public void install(Ticket ticket, List<Step> plan) {
+        assertEquals(List.of(new Step("follow", "owner", 0)), plan);
+        installed.add(ticket);
+        assertTrue(slot.accept(ticket, plan));
+    }
+
+    private Ticket order() {
+        var ticket = slot.begin(UUID.randomUUID());
+        requests.start(Map.of(ID, ticket), input);
+        return ticket;
+    }
+
+    /** Simulate the transport's own full-body deadline, including a fresh budget for each attempt. */
+    private void advance(long ms) {
+        now += ms;
+        var attempt = sent.getLast();
+        if (now >= attempt.deadline) attempt.reply.completeExceptionally(new ModelClient.Failure(Kind.TIMEOUT));
+        requests.tick();
+    }
+
+    @Test void acceptSlowOnce() {
+        for (int seconds : List.of(3, 8, 20)) {
+            var ticket = order();
+            advance(seconds * 1000L);
+            assertTrue(requests.status(slot).contains(seconds + "s"));
+            assertEquals(ticket, slot.pending().orElseThrow());
+            sent.getLast().reply.complete(FOLLOW);
+            assertFalse(slot.isCurrent(ticket));
+            requests.tick();
+            requests.finish(ticket.requestId(), FOLLOW);
+            assertTrue(slot.isCurrent(ticket));
+        }
+        int completedSlow = installed.size();
+        assertEquals(3, completedSlow);
+        assertEquals(3, sent.size());
+        var old = order();
+        advance(8_000);
+        slot.stop();
+        assertTrue(sent.getLast().reply.isCancelled());
+        requests.finish(old.requestId(), FOLLOW);
+        int afterStop = installed.size() - completedSlow;
+        assertEquals(0, afterStop);
+
+        var retry = order();
+        sent.getLast().reply.completeExceptionally(new ModelClient.Failure(Kind.TEMPORARY));
+        requests.tick();
+        assertEquals(retry.requestId(), sent.getLast().request);
+        assertEquals(6, sent.size());
+        sent.getLast().reply.complete(FOLLOW);
+        requests.tick();
+        requests.finish(retry.requestId(), FOLLOW);
+        int firstValidExecution = installed.size() - completedSlow;
+        assertEquals(1, firstValidExecution);
+    }
+
+    @Test void noResponseReleasesAfterOneRetryAndLeavesWorkingFollowAlone() {
+        var follow = order();
+        sent.getLast().reply.complete(FOLLOW);
+        requests.tick();
+        var next = order();
+        advance(59_999);
+        assertTrue(slot.isCurrent(follow));
+        assertEquals(2, sent.size());
+        advance(1);
+        assertEquals(3, sent.size());
+        assertEquals(next.requestId(), sent.getLast().request);
+        assertTrue(requests.status(slot).contains("60s"));
+        advance(60_000);
+        advance(60_000);
+        assertEquals(3, sent.size());
+        assertTrue(slot.pending().isEmpty());
+        assertTrue(slot.isCurrent(follow));
+        assertEquals(1, notices.size());
+        assertTrue(notices.getFirst().contains("{follow}"));
+        assertFalse(requests.status(slot).isBlank());
+    }
+
+    @Test void noRetryForAuthBudgetBadDataOrObsoleteOrders() {
+        for (var kind : Kind.values()) {
+            if (kind == Kind.TIMEOUT || kind == Kind.TEMPORARY || kind == Kind.CONNECTION) continue;
+            int previous = sent.size();
+            order();
+            sent.getLast().reply.completeExceptionally(new ModelClient.Failure(kind));
+            requests.tick();
+            assertEquals(previous + 1, sent.size());
+            assertTrue(slot.pending().isEmpty());
+        }
+        for (String invalid : List.of("secret", FOLLOW.replace("follow", "deliver"),
+                FOLLOW.replace("follow", "clarify").replace("owner", "self"))) {
+            int previous = sent.size();
+            order();
+            sent.getLast().reply.complete(invalid);
+            requests.tick();
+            assertTrue(slot.pending().isEmpty());
+            assertEquals(previous + 1, sent.size());
+        }
+        order();
+        sent.getLast().reply.completeExceptionally(new ModelClient.Failure(Kind.CONNECTION));
+        slot.waitHere();
+        int count = sent.size();
+        requests.tick();
+        assertEquals(count, sent.size());
+        assertTrue(installed.isEmpty());
+        assertTrue(notices.stream().noneMatch(s -> s.contains("secret") || s.contains("AUTHENTICATION")));
+    }
+
+    @Test void changedOrderOrLifetimeCannotResumeAnOldPlan() {
+        for (String action : List.of("mine_iron", "bridge", "deliver")) {
+            var work = slot.begin(UUID.randomUUID());
+            assertTrue(slot.accept(work, List.of(new Step(action, action.equals("deliver") ? "owner" : "pointed", 1))));
+            var old = order();
+            assertFalse(slot.isCurrent(work));
+            sent.getLast().reply.complete(FOLLOW);
+            var replacement = order();
+            requests.tick();
+            requests.finish(old.requestId(), FOLLOW);
+            assertEquals(replacement, slot.pending().orElseThrow());
+            sent.getLast().reply.completeExceptionally(new ModelClient.Failure(Kind.RESPONSE));
+            requests.tick();
+            assertTrue(slot.active().isEmpty());
+        }
+        order();
+        slot = slot.transition("death");
+        assertTrue(sent.getLast().reply.isCancelled());
+        order();
+        slot.close();
+        assertTrue(sent.getLast().reply.isCancelled());
+        slot = new TaskSlot(ID, () -> {});
+        order();
+        authority = UUID.randomUUID();
+        sent.getLast().reply.complete(FOLLOW);
+        requests.tick();
+        assertTrue(slot.pending().isEmpty());
+        assertTrue(installed.isEmpty());
+    }
+
+    @Test void noRetryAfterOriginalTargetLost() {
+        input = IntentInput.from(new Envelope("Scout", "Mine three blocks from this iron vein."), null);
+        order();
+        original = false;
+        sent.getLast().reply.completeExceptionally(new ModelClient.Failure(Kind.CONNECTION));
+        requests.tick();
+        assertEquals(1, sent.size());
+        assertTrue(slot.pending().isEmpty());
+        assertTrue(requests.status(slot).contains("target"));
+    }
+}

@@ -59,6 +59,10 @@ public final class IntentInput {
      * Observation has no pointed target evidence. Keep terrain, identities and live locks server-side.
      */
     public static IntentInput from(Envelope command, Observation snapshot) {
+        return from(command);
+    }
+
+    public static IntentInput from(Envelope command) {
         var names = new LinkedHashMap<String, String>();
         var roles = new LinkedHashMap<String, String>();
         for (String name : command.selector().split(",", -1)) {
@@ -131,6 +135,13 @@ public final class IntentInput {
     public String modelMessage() { return modelMessage; }
     public Map<String, String> roles() { return roles; }
     public boolean requiresClarification() { return permissions.isEmpty(); }
+
+    /** Only one explicit self-directed instruction can bypass the model. */
+    public Optional<Step> local(String role) {
+        var plan = permissions.getOrDefault(role, List.of());
+        return plan.size() == 1 && plan.getFirst().target().equals("self")
+                ? Optional.of(plan.getFirst()) : Optional.empty();
+    }
 
     /** Select the server lock type and requested count at intake, before waiting for a reply. */
     public Optional<Step> pointed(String role) {

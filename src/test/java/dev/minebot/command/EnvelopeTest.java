@@ -24,7 +24,8 @@ class EnvelopeTest {
 
     private static String route(BotRegistry registry, UUID owner, String tail,
                                 java.util.function.BiFunction<BotId, AiCommand.SessionAction, String> session) {
-        return AiCommand.route(registry, owner, tail, session, (id, step) -> fail("Unexpected skill " + step));
+        return AiCommand.route(registry, owner, tail, session, (id, step) -> fail("Unexpected skill " + step),
+                (id, input) -> fail("Unexpected model order"));
     }
 
     @Test void onlyExactBoundMiningOrdersCanDispatch() throws Exception {
@@ -37,7 +38,7 @@ class EnvelopeTest {
                     assertEquals(scout, id);
                     received.add(step);
                     return "ok";
-                });
+                }, (id, input) -> fail("Unexpected model order"));
                 assertEquals(new Step("mine_iron", "pointed", count), received.getLast());
                 assertThrows(IllegalArgumentException.class, () -> route(registry, friend, tail,
                         (id, action) -> fail("Unauthorized mining")));
@@ -136,12 +137,18 @@ class EnvelopeTest {
                         registry, owner, "MB-Scout {" + message + "}", (id, action) -> fail("Unexpected action")));
                 assertTrue(unsupported.getMessage().contains("skill"), message);
             }
-            for (var message : List.of("Don't stop", "Stop after mining", "Why did you stop?",
-                    "Mine three blocks from this iron vein, then come back.")) {
+            for (var message : List.of("Don't stop", "Stop after mining")) {
                 assertEquals(message, Envelope.parse("MB-Scout {" + message + "}").message());
                 var unavailable = assertThrows(IllegalArgumentException.class, () -> route(
                         registry, owner, "MB-Scout {" + message + "}", (id, action) -> fail("Unexpected action")));
                 assertTrue(unavailable.getMessage().contains("language"), message);
+            }
+            for (var message : List.of("Why did you stop?", "Mine three blocks from this iron vein, then come back.",
+                    "mine three blocks from this iron vein, then come back.", "follow me", "Please follow me.")) {
+                var result = AiCommand.route(registry, owner, "MB-Scout {" + message + "}",
+                        (id, action) -> fail("Unexpected action"), (id, step) -> fail("Unexpected skill"),
+                        (id, input) -> input.message());
+                assertEquals(message, result);
             }
         }
     }
@@ -156,9 +163,10 @@ class EnvelopeTest {
                     assertEquals(scout, id);
                     observed.add(step);
                     return "accepted";
-                });
+                }, (id, input) -> fail("Unexpected model order"));
                 assertThrows(IllegalArgumentException.class, () -> AiCommand.route(registry, friend, tail,
-                        (id, action) -> fail("Wrong owner"), (id, step) -> fail("Wrong owner")));
+                        (id, action) -> fail("Wrong owner"), (id, step) -> fail("Wrong owner"),
+                        (id, input) -> fail("Wrong owner")));
             }
             assertEquals(6, observed.size());
             for (int i = 1; i <= 5; i++) assertEquals(new Step("bridge", "pointed", i), observed.get(i - 1));
