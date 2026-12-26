@@ -285,7 +285,7 @@ public final class SessionManager {
                 pending.getOrDefault(id, CompletableFuture.completedFuture(null)), io);
         session.attempt = new CarpetBody(server, binding, session.restore,
                 () -> session.state == State.JOINING && authorized(session));
-        session.attempt.spawn(id).whenCompleteAsync((body, error) -> {
+        session.attempt.spawn(id, skins).whenCompleteAsync((body, error) -> {
             if (error == null && session.state == State.JOINING && session.attempt.owns(body) && authorized(session)) {
                 session.player = body;
                 session.release();

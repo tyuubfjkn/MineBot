@@ -2,10 +2,12 @@ package dev.minebot.carpet;
 
 import carpet.patches.EntityPlayerMPFake;
 import carpet.patches.FakeClientConnection;
-import com.mojang.authlib.GameProfile;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.BotRegistry.Binding;
 import dev.minebot.bot.SurvivalRestore;
+import dev.minebot.skin.ProfileTextures;
+import dev.minebot.skin.SkinService;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Pattern;
@@ -19,8 +21,10 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.ClientDebugInfo;
 import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.server.players.NameAndId;
+import net.minecraft.world.entity.player.PlayerModelPart;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.AbstractBedBlock;
@@ -54,20 +58,24 @@ public final class CarpetBody {
                 && player.nameAndId().equals(new NameAndId(binding.body(), binding.name()));
     }
 
-    public CompletionStage<ServerPlayer> spawn(BotId id) {
-        return restore.admission().thenApplyAsync(returning -> {
+    public CompletionStage<ServerPlayer> spawn(BotId id, SkinService skins) {
+        // Capture even a concurrent profile-store failure in the admission stage for normal claim cleanup.
+        var verified = CompletableFuture.completedFuture(id).thenCompose(skins::restore);
+        return restore.admission().thenCombineAsync(verified, (returning, ignored) -> {
             if (!binding.id().equals(id) || placed != null || !current.getAsBoolean())
                 throw new IllegalStateException("Companion admission failed");
             var level = server.overworld();
             var players = server.getPlayerList();
-            var profile = new GameProfile(binding.body(), binding.name());
+            // A reset may have invalidated the earlier verification while the body was loading.
+            var profile = ProfileTextures.forJoin(binding, skins);
             if (players.getPlayer(binding.body()) != null || players.getPlayerByName(binding.name()) != null
                     || level.getEntityInAnyDimension(binding.body()) != null || players.isOp(new NameAndId(profile))
                     || !returning && server.services().nameToIdCache().get(binding.body()).isPresent())
                 throw new IllegalStateException("Identity unavailable");
 
             // createFake does profile lookup and overwrites position and health. Construct an exact non-shadow instead.
-            var body = EntityPlayerMPFake.respawnFake(server, level, profile, ClientInformation.createDefault());
+            var options = companionOptions();
+            var body = EntityPlayerMPFake.respawnFake(server, level, profile, options);
             boolean respawn = returning && restore.load(body);
             if (!returning) {
                 var camp = binding.camp();
@@ -86,7 +94,7 @@ public final class CarpetBody {
                 var transition = ScopedValue.where(RESPAWNING, dead).call(() ->
                         dead.findRespawnPositionAndUseSpawnBlock(true, TeleportTransition.DO_NOTHING));
                 if (transition.newLevel() != level) throw new IllegalStateException("Wrong dimension");
-                var next = EntityPlayerMPFake.respawnFake(server, level, profile, ClientInformation.createDefault());
+                var next = EntityPlayerMPFake.respawnFake(server, level, profile, options);
                 next.restoreFrom(body, false);
                 if (!transition.missingRespawnBlock()) next.copyRespawnPosition(body);
                 next.snapTo(transition.position(), transition.yRot(), transition.xRot());
@@ -103,7 +111,7 @@ public final class CarpetBody {
             placed = body;
             restore.onJoin(body, respawn);
             players.placeNewPlayer(new FakeClientConnection(PacketFlow.SERVERBOUND), body,
-                    CommonListenerCookie.createInitial(profile, false));
+                    new CommonListenerCookie(profile, 0, options, false, new ClientDebugInfo()));
             body.connection.handleAcceptPlayerLoad(new ServerboundPlayerLoadedPacket());
             if (!returning) {
                 body.setOnGround(true);
@@ -111,6 +119,16 @@ public final class CarpetBody {
             }
             return body;
         }, server);
+    }
+
+    // A fake has no client to enable the skin layers after login. Set them before the initial player info.
+    private static ClientInformation companionOptions() {
+        var defaults = ClientInformation.createDefault();
+        int layers = 0;
+        for (var part : PlayerModelPart.values()) layers |= part.getMask();
+        return new ClientInformation(defaults.language(), defaults.viewDistance(), defaults.chatVisibility(),
+                defaults.chatColors(), layers, defaults.mainHand(), defaults.textFilteringEnabled(),
+                defaults.allowsListing(), defaults.particleStatus());
     }
 
     public static boolean resolvingWorldSpawn(ServerPlayer player) {

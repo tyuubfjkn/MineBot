@@ -158,7 +158,7 @@ final class SessionFixture implements GameTestListener {
 
     // Headless ticks can exhaust a test in milliseconds. While frozen, 26.4 still drains
     // server tasks and chunk work. Never pause for an event that needs a player or world tick.
-    private void await(String phase, CompletableFuture<?> work) {
+    void await(String phase, CompletableFuture<?> work) {
         var server = info.getLevel().getServer();
         var clock = server.tickRateManager();
         if (!(server instanceof GameTestServer) || activeTests.size() != 1 || !activeTests.contains(info)

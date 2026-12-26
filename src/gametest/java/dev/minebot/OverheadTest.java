@@ -29,6 +29,7 @@ import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket;
+import net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
@@ -53,6 +54,7 @@ public final class OverheadTest {
         final SessionFixture fixture;
         final Set<Integer> labels = new HashSet<>();
         final List<String> literals = new ArrayList<>();
+        final List<ClientboundPlayerInfoUpdatePacket.Entry> additions = new ArrayList<>();
         String text = "", message = "";
         Vec3 position;
         int spawns, updates, messages;
@@ -75,7 +77,9 @@ public final class OverheadTest {
         @Override public <T extends PacketListener> void setupInboundProtocol(ProtocolInfo<T> info, T listener) {}
 
         @Override public void send(Packet<?> packet, ChannelFutureListener listener, boolean flush) {
-            if (packet instanceof ClientboundAddEntityPacket add && add.getType() == EntityTypes.TEXT_DISPLAY) {
+            if (packet instanceof ClientboundPlayerInfoUpdatePacket update) {
+                additions.addAll(update.newEntries());
+            } else if (packet instanceof ClientboundAddEntityPacket add && add.getType() == EntityTypes.TEXT_DISPLAY) {
                 labels.add(add.getId());
                 spawns++;
                 position = new Vec3(add.getX(), add.getY(), add.getZ());
