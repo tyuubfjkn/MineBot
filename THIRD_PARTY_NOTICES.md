@@ -13,12 +13,12 @@ MineBot 的服务端代码、共享协议和独立设置工具采用 [MIT 许可
 | 文件 | 版本及条款 | SHA-256 |
 | --- | --- | --- |
 | Minecraft Java 服务端 | 26.4 · [Minecraft EULA](https://www.minecraft.net/eula) | `1b7108022d738aa558ae4834cc361f9fc0082f63b9d4962f21b191866e62465d` |
-| [Fabric 服务端启动器](https://fabricmc.net/use/server/) | 实测启动器 2.0.1，选择下行 Loader | `0abccb63b8da78d517ab06010790988e6d95f5a2b1f22fbca6c91fd2337f09ab` |
+| [Fabric 服务端启动器](https://fabricmc.net/use/server/) | Fabric Installer 2.0.1，内置选择 Minecraft 26.4 和 Loader 0.20.1 | `0abccb63b8da78d517ab06010790988e6d95f5a2b1f22fbca6c91fd2337f09ab` |
 | Fabric Loader | 0.20.1 · Apache-2.0，见上游 JAR 的 `LICENSE_fabric-loader` | `d0c5a082e07410aaff9de7ab196aa6b4236002870f9ba3ad5c1260fcce5110ad` |
 | [Fabric API](https://github.com/FabricMC/fabric-api/releases/tag/0.169.4%2B26.4) | 0.169.4+26.4 · [Apache-2.0](https://github.com/FabricMC/fabric-api/blob/0.169.4%2B26.4/LICENSE) | `789eaeb483dc47eb26946550e3df675c44051d92f7c5d1658a585e9c5fcc29a7` |
 | [Fabric Carpet](https://github.com/gnembon/fabric-carpet/releases/tag/v26.4.1) | 26.4.1+v261219 · [MIT](https://github.com/gnembon/fabric-carpet/blob/v26.4.1/LICENSE) | `52e418c67dbc2170f9775cb9ca1a2570177f45876b3e53a54485f26fdcdadfbc` |
 
-[独立服扩展组合](docs/testing/dedicated.md)另记录 Lithium 0.27.1 和 Essential Commands 0.43.0 的来源、哈希与测试范围。这两个模组仅用于兼容性测试，基础安装可跳过。模型服务与自选皮肤也可跳过，未附带账号、密钥或皮肤图片。
+[独立服扩展组合](docs/testing/dedicated.md)另记录 Lithium 0.27.1+mc26.4 和 Essential Commands 0.43.0-mc26.4 的来源、哈希与测试范围。这两个模组仅用于兼容性测试，基础安装可跳过。模型服务与自选皮肤也可跳过，未附带账号、密钥或皮肤图片。
 
 ## 构建和测试
 

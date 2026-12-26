@@ -1,8 +1,8 @@
 # MineBot
 
-MineBot 是面向 Minecraft Java 版的 Fabric 服务端模组。玩家用英文指令指挥自己的生存伙伴。设计目标是让伙伴使用自己的背包和工具，在游戏规则允许的范围内跟随、采铁、交货和搭桥。
+MineBot 是 Minecraft Java 版 26.4 的 Fabric 服务端模组。你可以用英文指令叫来一名或多名生存伙伴。它们用自己的背包、工具和材料，能跟随你、开采你指向的铁矿、交货和搭短桥。
 
-**开发版，仅用于独立空世界。** 先按照[第一次让伙伴上线](docs/testing/first-join.md)准备营地和角色。使用示例注册名，依次改名、上线、跟随和急停。每条指令单独发送。等到伙伴上线再发 `follow`，走一段路再发 `stop`。
+**开发版，仅用于独立空世界。** 第一次请先[在本机安装服务端模组](docs/ops/install.md)，再按[第一次让伙伴上线](docs/testing/first-join.md)准备营地和角色。下面从尚未改名且已离线的 `MB-Scout` 开始。每条指令单独发送。等到伙伴上线再发 `follow`，走一段路再发 `stop`。
 
 ```text
 /ai MB-Scout {rename MineBot}
@@ -15,7 +15,13 @@ MineBot 是面向 Minecraft Java 版的 Fabric 服务端模组。玩家用英文
 
 伙伴会在低血量、缺食物、工具快坏或背包已满时私聊主人。附近玩家能收到头顶状态，工具与背包详情只发给主人。用 `/ai MineBot {return}` 叫它走回来，`/ai MineBot {retreat}` 让它放弃当前任务并跟着你撤离。
 
-普通聊天不会给伙伴派任务。固定口令在本地处理。自然语言功能默认关闭，启用后也只能提出有限的动作计划。目标、权限、施工范围和玩家安全由服务端逐步检查。
+**以上口令不需要 API Key。** 普通聊天不会给伙伴派任务。只有服主[配置模型并授予权限](docs/api-key.md)后，你才可以试用一句话指挥。比如，先让 [MineBot 和 Nova 一起上线](docs/testing/team.md)，给 MineBot 一把能挖铁的镐，对准[允许开采的区域](docs/testing/work-zone.md)内的铁矿输入下面这句。
+
+```text
+/ai MineBot,Nova {MineBot, mine the iron block I'm pointing at. Nova, follow me.}
+```
+
+正常情况下，两位伙伴共用一次模型请求。MineBot 负责挖一块铁矿，Nova 跟着你。刷怪、移动和遇阻由服务器在本地检查。查询和急停不用等模型。输入 `/ai MineBot {stop}` 只喊停采矿者，`/ai all {stop}` 叫停你能控制的所有伙伴。模型不能代你确认搭桥或直接改方块。
 
 ## 验收进度
 
@@ -36,6 +42,7 @@ MineBot 是面向 Minecraft Java 版的 Fabric 服务端模组。玩家用英文
 | P3 一句话采铁 | 用一条英文请求采铁、返回并交货。测试覆盖主人移动、刷怪、临时故障、主动取消和另一名玩家先采走目标 | [试玩方法与实测用时](docs/testing/english.md) |
 | P4 伙伴外观 | 可为每位伙伴选不同皮肤，下次正常上线生效。已验证出站玩家资料、装备、缓存恢复与超时降级。双端画面待验收 | [皮肤目录和指令](docs/appearance.md) · [选择与存档](docs/testing/skin-selection.md) · [上线验证](docs/testing/appearance.md) |
 | P5 多伙伴分工 | 两名伙伴共用一次英文解析，可单独叫停。固定口令能分配采矿总量、预览一座桥、指定施工者，也能让伙伴轮流通过窄路 | [双伙伴试玩](docs/testing/team.md) · [分矿、搭桥和让路](docs/testing/reservations.md) |
+| P6 行为与性能 | 核对离线玩法、模拟接口和双伙伴施工，分开统计等待、动手、取消、超时和实际交货 | [三场试玩与复测](docs/testing/acceptance.md) · [五组性能对照](docs/testing/performance.md) |
 
 [双客户端验收单](docs/testing/vanilla-clients.md)单独记录原版游戏画面。服务端观察连接无法判断名牌遮挡、皮肤和客户端实际渲染。测试均在本机隔离环境中进行。
 
@@ -43,6 +50,7 @@ MineBot 是面向 Minecraft Java 版的 Fabric 服务端模组。玩家用英文
 
 | 想了解什么 | 从这里开始 |
 | --- | --- |
+| 准备测试服或撤回安装 | [安装步骤](docs/ops/install.md) · [依赖和校验值](THIRD_PARTY_NOTICES.md) · [停用和回退](docs/ops/rollback.md) |
 | 第一次带伙伴下矿 | [入门讲解](docs/MineBot-入门讲解.md) · [英文指令](docs/commands.md) |
 | 伙伴何时停手、提醒或求助 | [生存状态和三大定律](docs/survival-status.md) |
 | 名字、外观和模型接入 | [外观](docs/appearance.md) · [API Key](docs/api-key.md) |
@@ -50,11 +58,11 @@ MineBot 是面向 Minecraft Java 版的 Fabric 服务端模组。玩家用英文
 
 ## 参与开发
 
-开发目标为 Minecraft 26.4、Java 25、Fabric Loader 0.20.1、Fabric API 0.169.4+26.4 和 Carpet 26.4.1。保持在线身份验证和白名单，不给角色授予 OP。测试使用全新世界、模拟模型和假凭据。
+开发目标为 Minecraft 26.4、Java 25、Fabric Loader 0.20.1、Fabric API 0.169.4+26.4 和 Carpet 26.4.1+v261219。保持在线身份验证和白名单，不给角色授予 OP。测试使用全新世界、模拟模型和假凭据。
 
 主枝 `MainBranch` 保存源码、自动化测试、构建文件、示例配置和文档。每次提交聚焦一项可验证的改动。外部贡献者可从主枝建立短期分支，通过拉取请求提交变更。[参与开发](CONTRIBUTING.md)中列出了复现步骤、测试命令和隐私注意事项。
 
-仅将已验证的发行包作为 GitHub Release 附件发布。世界、日志、私人配置、密钥和外部模组 JAR 均留在本地。
+构建与实测范围见[发布检查表](docs/ops/release-checklist.md)。仅将已验证的发行包作为 GitHub Release 附件发布。世界、日志、私人配置、密钥和外部模组 JAR 均留在本地。涉及越权、隐私或物品复制的情况请先看[安全问题反馈](SECURITY.md)。
 
 ## 许可
 

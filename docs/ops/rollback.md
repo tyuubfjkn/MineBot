@@ -18,16 +18,16 @@
 | 文件 | 核对内容 |
 | --- | --- |
 | `world/minebot/<body>.state` | 文本记录的世界目录名、`id`、`body`、`owner`、登记名都与配置一致。存活并正常离线应为 `LEFT`，已死亡则为 `DEAD`。最后一段是 SHA-256 |
-| `world/players/data/<body>.dat` | 这是原版保存的角色数据，包含背包。计算整个文件的 SHA-256，与上面最后一段逐字比对，忽略大小写 |
+| `world/players/data/<body>.dat` | 这是原版保存的角色数据，包含背包。计算整个文件的 SHA-256，将计算结果转成小写，与记录的最后一段逐字比对。保留记录原样 |
 
-在测试服目录用 **Windows PowerShell** 可以做只读比对。先填入真实的伙伴 `body`，世界目录不同也要相应替换。下面整段一起运行。`True` 表示文件摘要与 `LEFT` 或 `DEAD` 记录一致，身份和死亡情况仍须单独确认。
+在测试服目录用 **Windows PowerShell** 可以做只读比对。先填入真实的伙伴 `body`，世界目录不同也要相应替换。下面整段一起运行。`True` 只表示状态行末尾的 `LEFT` 或 `DEAD` 与文件摘要格式正确且摘要相符。还要单独核对身份和死亡情况。游戏在重登时会进一步检查存档内容和退出标记。
 
 ```powershell
 & {
     $body = '换成伙伴的 body UUID'
     $record = Get-Content -Raw -LiteralPath "world/minebot/$body.state" -ErrorAction Stop
     $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath "world/players/data/$body.dat" -ErrorAction Stop).Hash
-    $record -match " (LEFT|DEAD) $hash$"
+    $record -cmatch " (LEFT|DEAD) $($hash.ToLowerInvariant())\z"
 }
 ```
 

@@ -6,6 +6,8 @@
 
 在普通用户终端运行 `java -version`，确认这次启动使用 Java 25。[从源码构建并核对 SHA-256](release-checklist.md) 后，按下表准备文件。将启动器保存为 `fabric-server-launch.jar`，方便按下面的命令启动。完整版本与校验值见[依赖清单](../../THIRD_PARTY_NOTICES.md)。
 
+**复制 MineBot 之前先留底。** 记下原有启动器和模组的文件名、版本及配置。全新目录就记下尚未生成世界和配置。若要演练从安装前的世界恢复，先只装基础依赖，按第 2 步启动新空服、安全停服，另存完整副本，再放入 MineBot。
+
 | 文件 | 在哪里使用 |
 | --- | --- |
 | [Fabric 专用服务端启动器](https://fabricmc.net/use/server/) 2.0.1，选择 Minecraft Java 26.4、Loader 0.20.1 | 单独新建一个空目录，启动器放在这一层。下文称它为测试服目录 |
@@ -41,7 +43,7 @@ java -jar fabric-server-launch.jar nogui
 
 1. 在服务端控制台输入 `whitelist add 玩家名`，把“玩家名”换成 A 的正版名字，再输入 `whitelist list` 检查。需要旁观者 B 时才单独加 B。**只加真人**，不要把 `MB-Scout`、昵称或角色 UUID 加入白名单或 OP 名单。
 2. A 在本机连接 `127.0.0.1:25565`，在主世界找一块安全平地。记录无人占用、脚下有实心地面、上方留有两格空气的位置。地面方块在 Y=70 时，营地 Y 填 71。A 离开营地几格再退出游戏。
-3. 控制台依次输入 `save-all flush`、`stop`。等保存完成、进程退出，再从本目录 `whitelist.json` 找到 A 的 `uuid`。保留一份停服后的空世界、配置和模组清单，供[回退演练](rollback.md)对照。
+3. 控制台依次输入 `save-all flush`、`stop`。等保存完成、进程退出，再从本目录 `whitelist.json` 找到 A 的 `uuid`。将这份已加载 MineBot、还没登记伙伴的世界、配置和模组清单单独保存，供[回退演练](rollback.md)对照。保留第 1 步的原始清单和副本。
 
 ## 3. 登记一个伙伴
 
@@ -73,4 +75,4 @@ java -jar fabric-server-launch.jar nogui
 
 [英文口令](../commands.md) · [改名和重登](../testing/first-join.md) · [采铁和交货](../testing/offline-trip.md) · [皮肤选择](../appearance.md) · [回退](rollback.md)
 
-需要自然语言时再读[设置工具](setup.md)和[密钥说明](../api-key.md)。同一 Linux 系统上的实例可能共用 `/etc/minebot`。即使向导显示 `Configured, unverified`，一旦游戏策略放行也可能发送收费请求。练习只用[普通用户临时目录](setup.md#无特权演练)、假输入和本机模拟端点，跳过联网测试。
+需要自然语言时再读[设置工具](setup.md)和[密钥说明](../api-key.md)。同一 Linux 系统上的实例可能共用 `/etc/minebot`。即使向导显示 `Configured, unverified`，一旦游戏策略放行也可能发送收费请求。练习向导时保持 `enableAI=false`，只用[普通用户临时目录](setup.md#无特权演练)、假输入和本机模拟端点，跳过联网测试。测试服不会自动切换到这个临时目录，联调前请按该节指定启动参数。
