@@ -330,6 +330,111 @@ class ModelClientTest {
         }
     }
 
+    /** Stop the worker at an exact dispatch boundary, independently of transport latency. */
+    private static final class GateClock implements java.util.function.LongSupplier {
+        final CountDownLatch reached = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+        private final java.util.concurrent.atomic.AtomicInteger steps;
+        private volatile Thread worker;
+
+        GateClock(int steps) {
+            this.steps = new java.util.concurrent.atomic.AtomicInteger(steps);
+        }
+
+        @Override public long getAsLong() {
+            if (steps.decrementAndGet() == 0) {
+                worker = Thread.currentThread();
+                reached.countDown();
+                while (release.getCount() > 0) {
+                    try {
+                        if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("Release worker");
+                    } catch (InterruptedException ignored) {
+                        // Cancellation must not release capacity while the worker still owns the transport.
+                    }
+                }
+            }
+            return System.nanoTime() / 1_000_000;
+        }
+    }
+
+    private ModelClient timed(FakeEndpoint server, GateClock clock, int daily) throws Exception {
+        pair(server.url(), false);
+        var config = Files.writeString(dir.resolve("policy.json"), POLICY.replace(":2,", ":" + daily + ","));
+        var policy = ProviderConfig.Policy.load(config);
+        var http = HttpClient.newBuilder().sslContext(tls).version(HttpClient.Version.HTTP_1_1).build();
+        var budget = new Budget(dir.resolve("data"), policy.daily(), Clock.systemUTC());
+        return new ModelClient(policy, ProviderConfig.load(dir), http, budget, clock);
+    }
+
+    @Test void closingAnUndispatchedReservationSendsNothingAndCancelsItsReplacement() throws Exception {
+        var gate = new GateClock(1);
+        try (var server = new FakeEndpoint(tls); var client = timed(server, gate, 1)) {
+            var first = send(client);
+            assertTrue(gate.reached.await(5, TimeUnit.SECONDS));
+            assertTrue(first.cancel(true));
+            var discarded = send(client);
+            assertTrue(discarded.cancel(true));
+            var replacement = send(client);
+            client.close();
+            assertTrue(replacement.isCancelled());
+            gate.release.countDown();
+            assertTrue(gate.worker.join(java.time.Duration.ofSeconds(5)));
+            assertTrue(server.requests.isEmpty());
+            var usage = dir.resolve("data/usage.json");
+            assertEquals(0, JsonParser.parseString(Files.readString(usage)).getAsJsonObject().get("requests").getAsInt());
+            server.replies.add(new FakeEndpoint.Reply(200, REPLY, null, null));
+            try (var restarted = open(server, POLICY.replace(":2,", ":1,"))) {
+                assertEquals(PLAN, send(restarted).get(5, TimeUnit.SECONDS));
+            }
+            assertEquals(1, server.requests.size());
+        } finally {
+            gate.release.countDown();
+        }
+    }
+
+    @Test void cancelledReservationGivesBackTheLastRequestBeforeReplacement() throws Exception {
+        var beforeDispatch = new GateClock(1);
+        try (var server = new FakeEndpoint(tls); var client = timed(server, beforeDispatch, 1)) {
+            server.replies.add(new FakeEndpoint.Reply(200, REPLY, null, null));
+            var first = send(client);
+            assertTrue(beforeDispatch.reached.await(5, TimeUnit.SECONDS));
+            var usage = dir.resolve("data/usage.json");
+            assertEquals(1, JsonParser.parseString(Files.readString(usage)).getAsJsonObject().get("requests").getAsInt());
+            assertTrue(first.cancel(true));
+            var replacement = send(client);
+            beforeDispatch.release.countDown();
+            assertEquals(PLAN, replacement.get(5, TimeUnit.SECONDS));
+            assertEquals(1, server.requests.size());
+            fails(send(client), Kind.BUDGET, false);
+        } finally {
+            beforeDispatch.release.countDown();
+        }
+    }
+
+    @Test void cancelledWorkerRetainsCapacityUntilItCancelsTransport() throws Exception {
+        var afterDispatch = new GateClock(2);
+        var hold = new CountDownLatch(1);
+        try (var server = new FakeEndpoint(tls); var client = timed(server, afterDispatch, 2)) {
+            server.replies.add(new FakeEndpoint.Reply(200, REPLY, null, hold));
+            server.replies.add(new FakeEndpoint.Reply(200, REPLY, null, null));
+            var first = send(client);
+            assertTrue(afterDispatch.reached.await(5, TimeUnit.SECONDS));
+            assertNotNull(server.requests.poll(5, TimeUnit.SECONDS));
+            assertTrue(first.cancel(true));
+            var replacement = send(client);
+            assertTrue(server.requests.poll(750, TimeUnit.MILLISECONDS) == null, "Overlapping HTTP requests after cancellation");
+            assertFalse(replacement.isDone());
+            fails(send(client), Kind.BUSY, false);
+            afterDispatch.release.countDown();
+            assertEquals(PLAN, replacement.get(5, TimeUnit.SECONDS));
+            assertEquals(1, server.requests.size());
+            fails(send(client), Kind.BUDGET, false);
+        } finally {
+            hold.countDown();
+            afterDispatch.release.countDown();
+        }
+    }
+
     @Test void cancellationAndShutdownDoNotWaitForTheProvider() throws Exception {
         try (var server = new FakeEndpoint(tls)) {
             pair(server.url(), false);

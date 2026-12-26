@@ -13,6 +13,7 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import javax.net.ssl.SSLException;
@@ -51,7 +52,7 @@ public final class ModelClient implements AutoCloseable {
     private final HttpClient http;
     private final Budget budget;
     private final LongSupplier millis;
-    private final Set<CompletableFuture<String>> active = new HashSet<>();
+    private final Set<Attempt> active = new HashSet<>();
     private volatile String status;
     private volatile boolean closed;
 
@@ -79,8 +80,8 @@ public final class ModelClient implements AutoCloseable {
         return new ModelClient(policy, null, null, budget, millis);
     }
 
-    private ModelClient(ProviderConfig.Policy policy, ProviderConfig provider, HttpClient http,
-                        Budget budget, LongSupplier millis) {
+    ModelClient(ProviderConfig.Policy policy, ProviderConfig provider, HttpClient http,
+                Budget budget, LongSupplier millis) {
         this.policy = policy;
         this.provider = provider;
         this.http = http;
@@ -105,46 +106,127 @@ public final class ModelClient implements AutoCloseable {
         if (provider == null) return CompletableFuture.failedFuture(new Failure(Kind.DISABLED));
         if (!allowed(owner) || requestId == null || input == null || input.requiresClarification())
             return CompletableFuture.failedFuture(new Failure(Kind.DENIED));
-        if (active.size() >= policy.concurrent()) return CompletableFuture.failedFuture(new Failure(Kind.BUSY));
-
-        var result = new CompletableFuture<String>();
-        active.add(result);
-        var worker = Thread.ofVirtual().name("minebot-model").unstarted(() -> attempt(owner, requestId, input, result));
-        result.whenComplete((reply, error) -> {
-            if (result.isCancelled()) {
-                synchronized (this) { active.remove(result); }
-                Thread.startVirtualThread(worker::interrupt);
+        var attempt = new Attempt(owner, requestId, input);
+        if (active.size() < policy.concurrent()) {
+            start(attempt);
+            return attempt.result;
+        }
+        // One immediate replacement may inherit a cancelling worker's slot, never an ordinary backlog.
+        for (var running : active) {
+            if (running.result.cancelled() && (running.next == null || running.next.result.cancelled())) {
+                running.next = attempt;
+                return attempt.result;
             }
-        });
-        worker.start();
-        return result;
+        }
+        return CompletableFuture.failedFuture(new Failure(Kind.BUSY));
     }
 
-    private void attempt(UUID owner, UUID requestId, IntentInput input, CompletableFuture<String> result) {
-        String reply = null;
-        Failure failure = null;
-        try {
-            var request = request(input);
-            if (result.isCancelled() || closed) return;
-            if (!budget.tryAcquire(owner, requestId)) throw new Failure(Kind.BUDGET);
-            if (result.isCancelled() || closed) return;
-            reply = exchange(request);
-        } catch (Failure rejected) {
-            failure = rejected;
-        } catch (RuntimeException invalid) {
-            failure = new Failure(Kind.RESPONSE);
+    private void start(Attempt attempt) {
+        active.add(attempt);
+        Thread.ofVirtual().name("minebot-model").start(attempt);
+    }
+
+    private static final class Result extends CompletableFuture<String> {
+        private enum State { RESERVED, DISPATCHED, CANCELLED }
+        private final AtomicReference<State> state = new AtomicReference<>(State.RESERVED);
+        boolean claim() { return state.compareAndSet(State.RESERVED, State.DISPATCHED); }
+        boolean cancelled() { return state.get() == State.CANCELLED; }
+        @Override public boolean cancel(boolean interrupt) {
+            state.set(State.CANCELLED);
+            return super.cancel(interrupt);
         }
-        synchronized (this) {
-            if (closed || !active.remove(result) || result.isCancelled()) return;
-            status = failure == null ? SUCCESS : switch (failure.kind()) {
-                case AUTHENTICATION -> "Authentication failed";
-                case RATE_LIMITED -> "Rate limited";
-                case BUDGET -> status;
-                default -> "Connection failed";
-            };
+    }
+
+    private final class Attempt implements Runnable {
+        final UUID owner, requestId;
+        final IntentInput input;
+        final Result result = new Result();
+        final AtomicInteger statusCode = new AtomicInteger();
+        final LimitedBody body = new LimitedBody();
+        Attempt next; // Guarded by ModelClient.this.
+        CompletableFuture<HttpResponse<byte[]>> transport;
+        long started;
+
+        Attempt(UUID owner, UUID requestId, IntentInput input) {
+            this.owner = owner;
+            this.requestId = requestId;
+            this.input = input;
         }
-        if (failure == null) result.complete(reply);
-        else result.completeExceptionally(failure);
+
+        @Override public void run() {
+            String reply = null;
+            Failure failure = null;
+            try {
+                if (result.cancelled() || closed) return;
+                var request = request(input);
+                if (!budget.tryAcquire(owner, requestId, () -> dispatch(request))) throw new Failure(Kind.BUDGET);
+                reply = await();
+            } catch (Failure rejected) {
+                failure = rejected;
+            } catch (RuntimeException invalid) {
+                failure = new Failure(Kind.RESPONSE);
+            } finally {
+                if (transport != null) transport.cancel(true);
+                finish(this, failure);
+            }
+            if (result.cancelled() || closed) result.cancel(true);
+            else if (failure == null) result.complete(reply);
+            else result.completeExceptionally(failure);
+        }
+
+        private boolean dispatch(HttpRequest request) {
+            started = millis.getAsLong();
+            // Linearize dispatch against both cancel and close. Never hold this lock over HTTP or disk.
+            synchronized (ModelClient.this) {
+                if (closed || !result.claim()) return false;
+            }
+            transport = http.<byte[]>sendAsync(request, info -> {
+                statusCode.set(info.statusCode());
+                if (info.statusCode() == 200) return body;
+                return HttpResponse.BodySubscribers.mapping(HttpResponse.BodySubscribers.ofInputStream(), stream -> {
+                    try { stream.close(); } catch (IOException ignored) {}
+                    return new byte[0];
+                });
+            });
+            return true;
+        }
+
+        /** Wake on cancellation without interrupting a file write. Only this virtual worker ever waits. */
+        private String await() {
+            try {
+                long remaining = policy.responseMs() - (millis.getAsLong() - started);
+                CompletableFuture.anyOf(transport, result).get(remaining, TimeUnit.MILLISECONDS);
+                var response = transport.getNow(null);
+                if (response == null) throw new Failure(Kind.CLOSED);
+                if (response.statusCode() != 200) throw httpError(response.statusCode());
+                return decode(response.body());
+            } catch (InterruptedException cancelled) {
+                Thread.currentThread().interrupt();
+                throw new Failure(Kind.CLOSED);
+            } catch (TimeoutException | ExecutionException ex) {
+                int code = statusCode.get();
+                if (code != 0 && code != 200) throw httpError(code);
+                if (body.oversized) throw new Failure(Kind.RESPONSE);
+                if (ex instanceof TimeoutException || ex.getCause() instanceof HttpTimeoutException)
+                    throw new Failure(Kind.TIMEOUT);
+                if (ex.getCause() instanceof IOException && !(ex.getCause() instanceof SSLException))
+                    throw new Failure(Kind.CONNECTION);
+                throw new Failure(Kind.RESPONSE);
+            }
+        }
+    }
+
+    private synchronized void finish(Attempt attempt, Failure failure) {
+        active.remove(attempt);
+        if (closed) return;
+        if (attempt.next != null && !attempt.next.result.cancelled()) start(attempt.next);
+        if (attempt.result.cancelled()) return;
+        status = failure == null ? SUCCESS : switch (failure.kind()) {
+            case AUTHENTICATION -> "Authentication failed";
+            case RATE_LIMITED -> "Rate limited";
+            case BUDGET -> status;
+            default -> "Connection failed";
+        };
     }
 
     private HttpRequest request(IntentInput input) {
@@ -164,41 +246,6 @@ public final class ModelClient implements AutoCloseable {
         message.addProperty("role", role);
         message.addProperty("content", content);
         return message;
-    }
-
-    /** Bound the entire attempt including stalled bodies. Only this request's virtual thread waits. */
-    private String exchange(HttpRequest request) {
-        var statusCode = new AtomicInteger();
-        var body = new LimitedBody();
-        long start = millis.getAsLong();
-        var future = http.<byte[]>sendAsync(request, info -> {
-            statusCode.set(info.statusCode());
-            if (info.statusCode() == 200) return body;
-            return HttpResponse.BodySubscribers.mapping(HttpResponse.BodySubscribers.ofInputStream(), stream -> {
-                try { stream.close(); } catch (IOException ignored) {}
-                return new byte[0];
-            });
-        });
-        try {
-            long remaining = policy.responseMs() - (millis.getAsLong() - start);
-            var response = future.get(remaining, TimeUnit.MILLISECONDS);
-            if (response.statusCode() != 200) throw httpError(response.statusCode());
-            return decode(response.body());
-        } catch (InterruptedException cancelled) {
-            Thread.currentThread().interrupt();
-            throw new Failure(Kind.CLOSED);
-        } catch (TimeoutException | ExecutionException ex) {
-            int code = statusCode.get();
-            if (code != 0 && code != 200) throw httpError(code);
-            if (body.oversized) throw new Failure(Kind.RESPONSE);
-            if (ex instanceof TimeoutException || ex.getCause() instanceof HttpTimeoutException)
-                throw new Failure(Kind.TIMEOUT);
-            if (ex.getCause() instanceof IOException && !(ex.getCause() instanceof SSLException))
-                throw new Failure(Kind.CONNECTION);
-            throw new Failure(Kind.RESPONSE);
-        } finally {
-            future.cancel(true);
-        }
     }
 
     // BodyHandlers.limiting reports IOException for both overflow and a broken stream.
@@ -258,11 +305,14 @@ public final class ModelClient implements AutoCloseable {
     }
 
     @Override public void close() {
-        List<CompletableFuture<String>> pending;
+        var pending = new ArrayList<Result>();
         synchronized (this) {
             if (closed) return;
             closed = true;
-            pending = List.copyOf(active);
+            for (var attempt : active) {
+                pending.add(attempt.result);
+                if (attempt.next != null) pending.add(attempt.next.result);
+            }
         }
         for (var result : pending) result.cancel(true);
         if (http != null) Thread.startVirtualThread(http::shutdownNow);

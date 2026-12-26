@@ -12,6 +12,7 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 import static java.nio.file.StandardOpenOption.*;
@@ -29,7 +30,12 @@ public final class Budget {
     }
 
     /** A dispatch attempt is charged even if the transport fails. Never persist player or request IDs. */
-    public synchronized boolean tryAcquire(UUID owner, UUID requestId) {
+    public boolean tryAcquire(UUID owner, UUID requestId) {
+        return tryAcquire(owner, requestId, () -> true);
+    }
+
+    /** Keep the worker-only file lock through dispatch so an undone reservation cannot erase another charge. */
+    synchronized boolean tryAcquire(UUID owner, UUID requestId, BooleanSupplier dispatch) {
         if (owner == null || requestId == null || limit <= 0) return false;
         try {
             if (directory.getFileSystem().supportedFileAttributeViews().contains("posix")) {
@@ -59,7 +65,10 @@ public final class Budget {
                 next.addProperty("date", today.toString());
                 next.addProperty("requests", count + 1);
                 persist(file, next);
-                return true;
+                if (dispatch.getAsBoolean()) return true;
+                next.addProperty("requests", count);
+                persist(file, next);
+                return false;
             }
         } catch (IOException | RuntimeException unavailable) {
             return false;
