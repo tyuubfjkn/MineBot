@@ -260,15 +260,24 @@ public final class SessionManager {
         return runner.resume(id);
     }
 
+    /** Releasing the cancelled order can change the session or disconnect the original recipient. */
+    public Optional<String> pauseReceipt(Ticket ticket, TaskSlot origin, ServerPlayer recipient, String reason) {
+        var id = ticket.bot();
+        if (task(id).orElse(null) != origin || owner(id).orElse(null) != recipient) return Optional.empty();
+        return Optional.of(registry().displayName(recipient.getUUID(), id) + " stopped because " + reason);
+    }
+
     private void checkNeeds(Session session) {
         if (!session.player.isAlive() || session.restore.died()) return;
-        var before = session.task.pause();
+        var origin = session.task;
+        var before = origin.pause();
         var pause = before.filter(SupplyPause::recheck);
         var gaps = pause.map(SupplyPause::gaps).orElse(Map.of());
         var id = session.binding.id();
-        if (!authorized(session) || session.state != State.ONLINE) return;
-        before.map(SupplyPause::cancellation).ifPresent(reason -> session.owner.sendSystemMessage(Component.literal(
-                registry().displayName(session.binding.owner(), id) + " stopped because " + reason)));
+        if (!authorized(session) || session.state != State.ONLINE || session.task != origin) return;
+        before.filter(p -> p.cancellation() != null)
+                .flatMap(p -> pauseReceipt(p.ticket(), origin, session.owner, p.cancellation()))
+                .ifPresent(message -> session.owner.sendSystemMessage(Component.literal(message)));
         var all = Needs.observe(session.player, Vitals.read(session.player), gaps);
         var requests = session.needs.requests(all);
         boolean ready = pause.isPresent() && gaps.isEmpty();

@@ -1,6 +1,7 @@
 package dev.minebot.task;
 
 import dev.minebot.bot.BotId;
+import dev.minebot.survival.Needs;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -13,6 +14,42 @@ class TaskSlotTest {
     private final List<Step> follow = List.of(new Step("follow", "owner", 0));
     private final List<Step> bridge = List.of(new Step("bridge", "pointed", 3));
     private final TaskSlot slot = new TaskSlot(id, () -> {});
+
+    @Test void onlyAnActualInitialCancellationReportsItsReasonOnce() {
+        var ticket = slot.begin(UUID.randomUUID());
+        var owner = UUID.randomUUID();
+        assertTrue(slot.accept(ticket, bridge));
+        var notices = new ArrayList<String>();
+        assertFalse(slot.pauseWithReason(ticket, owner, 1, left -> Needs.bridge(left, 2),
+                () -> fail("No shortage"), notices::add));
+        var checks = new ArrayList<Integer>();
+        assertFalse(slot.pauseWithReason(ticket, owner, 1, left -> Needs.bridge(left, 0), () -> {
+            checks.add(slot.outcome().completed());
+            return "occupied. Placed 1 of 3.";
+        }, notices::add));
+        assertEquals(List.of(1), checks);
+        assertEquals(List.of("occupied. Placed 1 of 3."), notices);
+        assertTrue(slot.pause().isEmpty() && slot.active().isEmpty());
+    }
+
+    @Test void reentrantStopsCannotSendAStalePauseReceipt() {
+        for (boolean beforeCheck : List.of(true, false)) {
+            var onRelease = new AtomicReference<Runnable>();
+            var current = new TaskSlot(id, () -> {
+                var action = onRelease.getAndSet(null);
+                if (action != null) action.run();
+            });
+            var ticket = current.begin(UUID.randomUUID());
+            assertTrue(current.accept(ticket, bridge));
+            if (beforeCheck) onRelease.set(current::stop);
+            assertFalse(current.pauseWithReason(ticket, UUID.randomUUID(), 0, left -> Needs.bridge(left, 0), () -> {
+                assertFalse(beforeCheck, "Checked a superseded pause");
+                onRelease.set(current::stop);
+                return "occupied";
+            }, reason -> fail("Reported after stop: " + reason)));
+            assertTrue(current.held() && current.pause().isEmpty());
+        }
+    }
 
     @Test void retiringRequestsReleasesEachTargetExactlyOnce() {
         var closed = new ArrayList<Ticket>();

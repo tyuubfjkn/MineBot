@@ -63,7 +63,7 @@ public final class Bridge {
             throw new IllegalArgumentException("Check the solid edge, empty span and work area.");
         }
         if (slot.isCurrent(t)) {
-            if (pause(t, bot)) return null;
+            if (pause(t, bot, true)) return null;
             if (!slot.awaitConfirmation(t)) throw new IllegalArgumentException("Bridge cancelled.");
         }
         if (slot.outcome().state() != State.AWAIT_CONFIRM)
@@ -90,7 +90,7 @@ public final class Bridge {
             slot.interrupt("bridge preview expired or changed");
             return false;
         }
-        if (pause(t, bot)) return false;
+        if (pause(t, bot, true)) return false;
         if (!sessions.reservations().claimAll(t, line.subList(completed, line.size()))) {
             slot.interrupt("another companion has reserved this bridge");
             return false;
@@ -115,7 +115,7 @@ public final class Bridge {
         if (!t.equals(confirmed) || !slot.isCurrent(t)) return slot.outcome();
         if (!sessions.reservations().owns(t, line.get(completed + 1)) || !site(t, bot))
             return end(t, State.BLOCKED, "Bridge site changed or unsafe");
-        if (pause(t, bot)) return slot.outcome();
+        if (pause(t, bot, false)) return slot.outcome();
         var floor = line.get(completed);
         if (!atEdge) {
             var result = movement.walkTo(t, sessions.owner(t.bot()).orElseThrow(), floor.above());
@@ -145,7 +145,7 @@ public final class Bridge {
                 && t.equals(confirmed) && sessions.reservations().owns(t, cell)
                 && stance(bot, floor) && bot.isCrouching() && stock(bot) == before
                 && sessions.guard().allowEffect(t, floor, cell, "place") && site(t, bot))) {
-            if (slot.isCurrent(t) && site(t, bot) && pause(t, bot)) return slot.outcome();
+            if (slot.isCurrent(t) && site(t, bot) && pause(t, bot, false)) return slot.outcome();
             return end(t, State.BLOCKED, "Bridge placement cancelled");
         }
         if (!slot.isCurrent(t)) return slot.outcome();
@@ -158,7 +158,7 @@ public final class Bridge {
         return slot.outcome();
     }
 
-    private boolean pause(Ticket t, ServerPlayer bot) {
+    private boolean pause(Ticket t, ServerPlayer bot, boolean commandReply) {
         if (stock(bot) >= line.size() - 1 - completed) return false;
         confirmed = null;
         // At the lip blockPosition().below() can be air. Resume only from the same proven
@@ -167,12 +167,16 @@ public final class Bridge {
         steps = 0;
         var slot = sessions.task(t.bot()).orElseThrow();
         var owner = sessions.owner(t.bot()).orElseThrow();
-        if (!slot.pauseWithReason(t, owner.getUUID(), completed, left -> Needs.bridge(left, stock(bot)), () -> {
+        boolean paused = slot.pauseWithReason(t, owner.getUUID(), completed, left -> Needs.bridge(left, stock(bot)), () -> {
             if (site(t, bot)) return null;
             var cause = target.occupied(bot, completed) ? "the bridge site is occupied" : "the bridge site changed or is unsafe";
             return cause + ". Placed " + completed + " of " + (line.size() - 1) + ".";
-        }))
-            end(t, State.BLOCKED, "Bridge supplies unavailable");
+        }, reason -> sessions.pauseReceipt(t, slot, owner, reason).ifPresent(message -> {
+            // Preview and confirm already have a private reply channel.
+            if (commandReply) throw new IllegalArgumentException(message);
+            owner.sendSystemMessage(Component.literal(message));
+        }));
+        if (!paused && slot.isCurrent(t)) end(t, State.BLOCKED, "Bridge supplies unavailable");
         return true;
     }
 

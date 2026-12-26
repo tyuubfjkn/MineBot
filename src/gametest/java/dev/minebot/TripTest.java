@@ -4,10 +4,13 @@ import dev.minebot.OverheadTest.Viewer;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.command.AiCommand;
+import dev.minebot.nav.FollowTask;
+import dev.minebot.skill.Bridge;
 import dev.minebot.task.Outcome.State;
 import dev.minebot.task.Step;
 import dev.minebot.task.TaskSlot;
 import dev.minebot.task.Ticket;
+import dev.minebot.world.Observation;
 import java.io.IOException;
 import java.net.Proxy;
 import java.net.ProxySelector;
@@ -16,11 +19,14 @@ import java.net.URI;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
+import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockPos;
@@ -126,6 +132,8 @@ public final class TripTest {
         var seq = test.startSequence();
         seq.thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()));
         sealedStance(seq);
+        seq.thenExecute(this::invalidBridgeOnConfirm);
+        vetoedMining(seq);
         var warnings = new ArrayList<String>();
         interruptedMining(seq, false, warnings);
         interruptedMining(seq, true, warnings);
@@ -173,6 +181,107 @@ public final class TripTest {
                         bot.level().removeBlock(p, false);
                     }
                 });
+    }
+
+    private void invalidBridgeOnConfirm() {
+        prepare(1);
+        var lip = ore.east(6);
+        owner.player.snapTo(Vec3.atBottomCenterOf(lip).add(-2.25, 0, 0), -90, 36);
+        bot.getInventory().setItem(12, new ItemStack(Items.COBBLESTONE, 3));
+        var ticket = slot.begin(UUID.randomUUID());
+        var target = manager.watch().lockBridge(owner.player, ticket, 3).orElseThrow();
+        test.assertTrue(slot.accept(ticket, List.of(new Step("bridge", "pointed", 3))), "No bridge order");
+        var confirming = new AtomicBoolean();
+        // The confirmation clock runs after the initial site check and before the supply check.
+        var bridge = new Bridge(manager, new FollowTask(manager), target, () -> {
+            if (confirming.get()) {
+                bot.getInventory().clearContent();
+                visitor.player.snapTo(Vec3.atBottomCenterOf(lip.east()), 0, 0);
+            }
+            return 1;
+        });
+        var view = Observation.local(bot.position(), owner.player.position(), "", Set.of(), null);
+        test.assertTrue(bridge.preview(ticket, view, 3) != null, "No bridge preview");
+        confirming.set(true);
+        owner.literals.clear();
+        visitor.literals.clear();
+        try {
+            bridge.confirm(owner.player.getUUID(), ticket);
+            test.fail("Expected a private confirmation error with the initial bridge cancellation");
+        } catch (IllegalArgumentException stopped) {
+            test.assertTrue(stopped.getMessage().contains("occupied") && stopped.getMessage().contains("Placed 0 of 3"),
+                    stopped.getMessage());
+        }
+        test.assertTrue(slot.outcome().state() == State.CANCELLED && slot.pause().isEmpty()
+                && owner.literals.isEmpty() && visitor.literals.isEmpty(), "Duplicate or public bridge receipt");
+        visitor.player.snapTo(Vec3.atBottomCenterOf(ore.south(4).west(5)), 0, 0);
+    }
+
+    private enum Veto { STOP, REPLACE, AFTER_PAUSE, IMMEDIATE }
+
+    private void vetoedMining(GameTestSequence seq) {
+        var intercept = new AtomicReference<Runnable>();
+        var id = bot.getUUID();
+        PlayerBlockBreakEvents.BEFORE.register((level, player, pos, state, entity) -> {
+            if (!id.equals(player.getUUID())) return true;
+            var veto = intercept.getAndSet(null);
+            if (veto == null) return true;
+            veto.run();
+            return false;
+        });
+        owner.fixture.defer(() -> intercept.set(null));
+        for (var mode : Veto.values()) {
+            var withdrawn = new AtomicReference<ItemStack>();
+            seq.thenExecute(() -> {
+                prepare(1);
+                intercept.set(() -> {
+                    var bag = bot.getInventory();
+                    withdrawn.set(bag.removeItemNoUpdate(bag.getSelectedSlot()));
+                    if (mode != Veto.AFTER_PAUSE)
+                        bot.level().setBlockAndUpdate(ore.above(), Blocks.SAND.defaultBlockState());
+                    if (mode == Veto.STOP) manager.stop(owner.player.getUUID(), ID);
+                    if (mode == Veto.REPLACE)
+                        manager.runner().issue(owner.player.getUUID(), ID, new Step("follow", "owner", 0));
+                });
+                command("mine iron 1", 1);
+                owner.literals.clear();
+                visitor.literals.clear();
+            }).thenWaitUntil(() -> test.assertTrue(withdrawn.get() != null, "Waiting for veto: " + slot.status()));
+            if (mode == Veto.AFTER_PAUSE) {
+                seq.thenExecute(() -> {
+                    test.assertTrue(slot.pause().isPresent() && !slot.pause().orElseThrow().gaps().isEmpty(),
+                            "Expected an established supply pause");
+                    owner.literals.clear();
+                    bot.level().setBlockAndUpdate(ore.above(), Blocks.SAND.defaultBlockState());
+                }).thenExecuteAfter(1, () -> checkVeto(mode));
+            } else seq.thenExecute(() -> checkVeto(mode));
+            seq.thenExecuteAfter(5, () -> {
+                checkVeto(mode);
+                test.assertTrue(withdrawn.get().is(Items.IRON_PICKAXE) && withdrawn.get().getDamageValue() == 0
+                        && bot.getInventory().isEmpty() && bot.level().getBlockState(ore).is(Blocks.IRON_ORE)
+                        && bot.level().getBlockState(ore.above()).is(Blocks.SAND), "Vetoed dig changed stock or ore");
+                bot.level().removeBlock(ore.above(), false);
+                if (mode == Veto.REPLACE) command("stop", 1);
+            });
+        }
+    }
+
+    private void checkVeto(Veto mode) {
+        test.assertTrue(visitor.literals.isEmpty(), "Leaked progress: " + visitor.literals);
+        test.assertTrue(slot.pause().isEmpty() && slot.pending().isEmpty(), "Stale supply pause");
+        if (mode == Veto.STOP || mode == Veto.REPLACE) {
+            test.assertTrue(owner.literals.isEmpty(), "Stale receipt: " + owner.literals);
+            if (mode == Veto.STOP) test.assertTrue(slot.held() && slot.active().isEmpty(), "Ignored stop");
+            else test.assertTrue(slot.outcome().state() == State.RUNNING
+                    && slot.plan().getFirst().action().equals("follow"), "Lost replacement order");
+            return;
+        }
+        test.assertTrue(slot.outcome().state() == State.CANCELLED && slot.outcome().completed() == 0
+                && slot.active().isEmpty() && slot.plan().isEmpty(), "Expected cancellation: " + slot.status());
+        test.assertTrue(owner.literals.size() == 1 && owner.literals.getFirst().contains("MineBot stopped because")
+                && owner.literals.getFirst().contains("fall") && owner.literals.getFirst().contains("Mined 0 of 1")
+                && owner.literals.getFirst().contains("Collected 0 items"),
+                mode + " expected one private cancellation receipt: " + owner.literals);
     }
 
     private void interruptedMining(GameTestSequence seq, boolean damage, List<String> warnings) {

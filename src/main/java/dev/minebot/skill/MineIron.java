@@ -147,7 +147,8 @@ public final class MineIron {
                     var cause = sessions.guard().miningHazard(t.bot(), target, done);
                     if (cause == null && !sessions.guard().safeToResume(t.bot())) cause = "it is unsafe to mine";
                     return cause == null ? null : cause + "." + progress(slot);
-                });
+                }, reason -> sessions.pauseReceipt(t, slot, owner, reason)
+                        .ifPresent(message -> owner.sendSystemMessage(Component.literal(message))));
         return slot.outcome();
     }
 

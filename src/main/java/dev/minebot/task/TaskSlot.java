@@ -279,6 +279,13 @@ public final class TaskSlot {
     /** A non-null failure captures the cause and verified progress before release discards the skill. */
     public boolean pauseWithReason(Ticket ticket, UUID owner, int completed,
                                    IntFunction<Map<Kind, Integer>> inventory, Supplier<String> invalidation) {
+        return pauseWithReason(ticket, owner, completed, inventory, invalidation, reason -> {});
+    }
+
+    /** Report only a cancellation observed by this first check, never a failed or superseded request. */
+    public boolean pauseWithReason(Ticket ticket, UUID owner, int completed,
+                                   IntFunction<Map<Kind, Integer>> inventory, Supplier<String> invalidation,
+                                   Consumer<String> onCancellation) {
         if (!isCurrent(ticket) || owner == null || pending != null || completed < outcome.completed()) return false;
         var step = plan.getFirst();
         if (!List.of("mine_iron", "bridge", "deliver").contains(step.action()) || completed >= step.count())
@@ -286,10 +293,17 @@ public final class TaskSlot {
         int left = step.count() - completed;
         if (inventory.apply(left).isEmpty() || !isCurrent(ticket)) return false;
         relinquish.accept(ticket);
-        pause = new SupplyPause(this, owner, ticket, left, inventory, Objects.requireNonNull(invalidation));
+        if (!isCurrent(ticket)) return false;
+        var created = new SupplyPause(this, owner, ticket, left, inventory, Objects.requireNonNull(invalidation));
+        pause = created;
         outcome = new Outcome(State.BLOCKED, "MISSING_SUPPLIES", completed);
         release.run();
-        return pause != null && ticket.equals(executing) && pause.recheck();
+        if (pause != created || !ticket.equals(executing)) return false;
+        // The interrupt itself advances the revision once. A reentrant stop or replacement advances it again.
+        long before = revision;
+        if (created.recheck()) return true;
+        if (created.cancellation() != null && revision == before + 1) onCancellation.accept(created.cancellation());
+        return false;
     }
 
     boolean resume(SupplyPause expected) {
