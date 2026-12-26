@@ -96,6 +96,19 @@ public final class DelayedPlanTest {
         test.assertValueEqual(result, expected, action + " -> " + owner.message);
     }
 
+    private void rejectCompoundHolds() {
+        var active = slot.active();
+        var pending = slot.pending();
+        int count = attempts.size();
+        for (var order : List.of("come back and wait here", "come back and stop")) {
+            command(order, 0);
+            test.assertValueEqual(attempts.size(), count, "Submitted an unsupported hold");
+            test.assertValueEqual(slot.active(), active, "Interrupted current work");
+            test.assertValueEqual(slot.pending(), pending, "Lost pending order");
+            test.assertFalse(attempts.getLast().isCancelled(), "Cancelled the original request");
+        }
+    }
+
     private void exercise() {
         slot = manager.task(ID).orElseThrow();
         test.assertValueEqual(AiCommand.dispatch(guest.player, name + " {Please follow me.}"), 0, "Wrong issuer");
@@ -125,6 +138,7 @@ public final class DelayedPlanTest {
             owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore));
             command("mine the iron block I'm pointing at.", 1);
             test.assertTrue(slot.isCurrent(original) && slot.pending().isPresent(), slot.status());
+            rejectCompoundHolds();
             command("status", 1);
             test.assertTrue(owner.message.contains("Following") && owner.message.contains("pending"), owner.message);
             test.getLevel().setBlockAndUpdate(ore, Blocks.AIR.defaultBlockState());
@@ -135,6 +149,7 @@ public final class DelayedPlanTest {
             command("status", 1);
             test.assertTrue(owner.message.contains("target") && owner.message.contains("Following"), owner.message);
             command("mine iron 1", 1);
+            rejectCompoundHolds();
             command("Why can't you get through?", 1);
             test.assertTrue(slot.active().isPresent() && owner.message.contains("mine_iron"), owner.message);
             command("Please follow me.", 1);

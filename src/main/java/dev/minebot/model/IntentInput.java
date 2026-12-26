@@ -171,7 +171,11 @@ public final class IntentInput {
             if (step == null) return List.of();
             boolean last = plan.size() + 1 == clauses.length;
             switch (step.action()) {
-                case "follow", "retreat", "stop", "wait" -> {
+                case "stop", "wait" -> {
+                    // Holds are immediate local commands, never deferred steps in a runner plan.
+                    if (clauses.length != 1) return List.of();
+                }
+                case "follow", "retreat" -> {
                     if (!last) return List.of();
                 }
                 case "mine_iron", "bridge_preview" -> {

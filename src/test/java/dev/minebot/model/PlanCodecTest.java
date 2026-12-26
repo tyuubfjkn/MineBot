@@ -80,6 +80,24 @@ class PlanCodecTest {
         }
     }
 
+    @Test void holdsAreStandaloneButMovementCanEndAPlan() {
+        for (String hold : List.of("stop", "wait")) {
+            String order = hold.equals("wait") ? "wait here" : "stop";
+            assertEquals(new Step(hold, "self", 0), input(order).local("b1").orElseThrow());
+            var composite = input("come back and " + order);
+            assertTrue(composite.requiresClarification(), order);
+            assertTrue(composite.local("b1").isEmpty());
+            assertThrows(IllegalArgumentException.class, () ->
+                    codec.decode(plan(RETURN, step(hold, "self", 0)), ALLOWED, composite));
+        }
+        for (String movement : List.of("follow", "retreat")) {
+            String order = movement.equals("follow") ? "follow me" : "retreat";
+            assertEquals(List.of(new Step("return_to_owner", "owner", 0), new Step(movement, "owner", 0)),
+                    codec.decode(plan(RETURN, step(movement, "owner", 0)), ALLOWED,
+                            input("come back and " + order)).get(SCOUT));
+        }
+    }
+
     @Test void preserveOrderAndQuantitiesInPublishedTrips() {
         var mine = new Step("mine_iron", "pointed", 3);
         var comeBack = new Step("return_to_owner", "owner", 0);
