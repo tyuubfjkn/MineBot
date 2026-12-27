@@ -1,10 +1,10 @@
 # MineBot 第三方组件和校验值
 
-MineBot 的服务端代码、共享协议和独立设置工具采用 [MIT 许可](LICENSE)。服务端 JAR 中为 `LICENSE-minebot`，管理工具 ZIP 中为 `minebot-admin/LICENSE`。Minecraft 和第三方组件各自保留其许可。MineBot 为独立社区项目，与 Mojang 或 Microsoft 无隶属关系。
+MineBot 的客户端、世界端、共享协议和独立设置工具采用 [MIT 许可](LICENSE)。通用模组 JAR 中为 `LICENSE-minebot`，管理工具 ZIP 中为 `minebot-admin/LICENSE`。Minecraft 和第三方组件各自保留其许可。MineBot 为独立社区项目，与 Mojang 或 Microsoft 无隶属关系。
 
 ## 随管理工具分发
 
-[Google Gson 2.15.0](https://github.com/google/gson/tree/gson-parent-2.15.0) 由 Google 开发，采用 [Apache License 2.0](admin/licenses/gson-LICENSE.txt)。管理工具 ZIP 保留原始 `minebot-admin/lib/gson-2.15.0.jar` 和 `minebot-admin/licenses/gson-LICENSE.txt`。JAR 的 SHA-256 为 `96d3dd843dc2911de01cdabcd50064cb9e860353102a0a78c96fd833d396fc7d`。服务端模组使用游戏提供的 Gson，不再内嵌一份。
+[Google Gson 2.15.0](https://github.com/google/gson/tree/gson-parent-2.15.0) 由 Google 开发，采用 [Apache License 2.0](admin/licenses/gson-LICENSE.txt)。管理工具 ZIP 保留原始 `minebot-admin/lib/gson-2.15.0.jar` 和 `minebot-admin/licenses/gson-LICENSE.txt`。JAR 的 SHA-256 为 `96d3dd843dc2911de01cdabcd50064cb9e860353102a0a78c96fd833d396fc7d`。客户端和世界端模组使用游戏提供的 Gson。
 
 ## 由测试服另行准备
 
