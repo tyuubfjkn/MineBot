@@ -60,6 +60,8 @@ class DistributionTest {
         assertEquals(4, DistributionVerifier.checkMixins(target, legacy).getAsJsonArray("client").size());
         assertThrows(IllegalStateException.class, () -> DistributionVerifier.checkMixins(target, current));
         if (!TARGET.equals("1.21.11")) {
+            assertEquals(List.of(Path.of("src/main/java"), Path.of("src/targets/current/java")),
+                    ReleaseTarget.current().sourceRoots());
             assertThrows(IllegalStateException.class, () -> DistributionVerifier.checkMixins(ReleaseTarget.current(), legacy));
         }
         for (String key : List.of("minebot.devMod", "minebot.reference", "minebot.referenceSha256")) {

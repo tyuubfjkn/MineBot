@@ -63,8 +63,7 @@ record ReleaseTarget(String minecraft, int javaVersion, String loader, String ap
         Path main = Path.of("src/main/java");
         Path variant = Path.of("src/targets", legacy ? "legacy" : "current", "java");
         return new ReleaseTarget(target, javaVersion, lock.getProperty("loader"), lock.getProperty("api"),
-                lock.getProperty("carpet"), output, mod,
-                legacy || Files.exists(variant) ? List.of(main, variant) : List.of(main), remap);
+                lock.getProperty("carpet"), output, mod, List.of(main, variant), remap);
     }
 
     Path mixinConfig() {
