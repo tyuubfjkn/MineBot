@@ -4,7 +4,7 @@
   "version": "${version}",
   "name": "MineBot",
   "license": "MIT",
-  "environment": "server",
+  "environment": "*",
   "mixins": ["minebot.mixins.json"],
   "entrypoints": {
     "main": ["dev.minebot.MineBot"]

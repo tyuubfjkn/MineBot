@@ -1,6 +1,9 @@
 package dev.minebot.release;
 
+import com.google.gson.JsonParser;
+import dev.minebot.protocol.StrictJson;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.nio.file.FileSystem;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
@@ -8,6 +11,7 @@ import java.nio.file.Path;
 import java.util.zip.ZipFile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 import static org.junit.jupiter.api.Assertions.*;
@@ -16,6 +20,51 @@ class DistributionTest {
     private static final Path MOD = Path.of("build/libs/minebot.jar");
     private static final Path ADMIN = Path.of("admin/build/distributions/minebot-admin.zip");
     @TempDir Path temp;
+
+    @Test void universalJar() throws IOException {
+        try (var jar = new ZipFile(MOD.toFile())) {
+            assertEquals(1, jar.stream().filter(e -> e.getName().equals("fabric.mod.json")).count());
+            var descriptor = StrictJson.readObject(new InputStreamReader(
+                    jar.getInputStream(jar.getEntry("fabric.mod.json")), UTF_8));
+            assertEquals("*", descriptor.get("environment").getAsString());
+            assertEquals("=26.4", descriptor.getAsJsonObject("depends").get("minecraft").getAsString());
+            assertEquals(JsonParser.parseString("{\"main\":[\"dev.minebot.MineBot\"]}"), descriptor.get("entrypoints"));
+            assertEquals(1, jar.stream().filter(e -> e.getName().equals("dev/minebot/MineBot.class")).count());
+            assertTrue(descriptor.get("version").getAsString().contains("-c1-preview"));
+        }
+    }
+
+    @Test void rejectsInvalidSourceDescriptorsEvenWhenPackagedVerbatim() throws IOException {
+        Path resources = copyResources();
+        Path descriptor = resources.resolve("fabric.mod.json");
+        String original = Files.readString(descriptor);
+        for (String invalid : new String[] {
+                original.replace("\"*\"", "\"server\""),
+                original.replace("\"=26.4\"", "\">=26.4\""),
+                original.replace("\"dev.minebot.MineBot\"", "\"dev.minebot.BootTest\""),
+                original.replace("\"dev.minebot.MineBot\"", "\"dev.minebot.MineBot\",\"dev.minebot.MineBot\""),
+                original.replace("\"main\":", "\"main\": [], \"main\":")}) {
+            assertNotEquals(original, invalid);
+            Files.writeString(descriptor, invalid);
+            Path jar = Files.copy(MOD, temp.resolve("bad-descriptor.jar"), REPLACE_EXISTING);
+            put(jar, "fabric.mod.json", invalid.replace("${version}", System.getProperty("minebot.version")));
+            assertThrows(IllegalStateException.class, () -> DistributionVerifier.verifyMod(jar, resources), invalid);
+        }
+    }
+
+    @Test void rejectsDuplicateDescriptorEvenWithIdenticalBytes() throws IOException {
+        Path jar = Files.copy(MOD, temp.resolve("duplicate.jar"));
+        try (var fs = FileSystems.newFileSystem(jar)) {
+            Files.copy(fs.getPath("fabric.mod.json"), fs.getPath("fabric.mod.copy"));
+        }
+        // ZIP writers disallow duplicate names. Patch both equal-length headers without touching payloads.
+        String archive = new String(Files.readAllBytes(jar), ISO_8859_1);
+        Files.write(jar, archive.replace("fabric.mod.copy", "fabric.mod.json").getBytes(ISO_8859_1));
+        try (var zip = new ZipFile(jar.toFile())) {
+            assertEquals(2, zip.stream().filter(e -> e.getName().equals("fabric.mod.json")).count());
+        }
+        assertThrows(IllegalStateException.class, () -> DistributionVerifier.verify(jar, ADMIN));
+    }
 
     @Test void excludeTestAndSecretFiles() throws IOException {
         Path fixture = Files.copy(MOD, temp.resolve("polluted.jar"));
@@ -61,6 +110,14 @@ class DistributionTest {
 
     @Test void rejectsPersonalConfigurationPlacedInTheSourceExamples() throws IOException {
         Path jar = Files.copy(MOD, temp.resolve("custom.jar"));
+        Path resources = copyResources();
+        String config = "{\"enableAI\":true,\"apiKey\":\"fake-test-value\"}";
+        Files.writeString(resources.resolve("examples/policy.json"), config);
+        put(jar, "examples/policy.json", config);
+        assertThrows(IllegalStateException.class, () -> DistributionVerifier.verifyMod(jar, resources));
+    }
+
+    private Path copyResources() throws IOException {
         Path source = Path.of("src/main/resources");
         Path resources = temp.resolve("resources");
         try (var files = Files.walk(source)) {
@@ -70,10 +127,7 @@ class DistributionTest {
                 Files.copy(file, copy);
             }
         }
-        String config = "{\"enableAI\":true,\"apiKey\":\"fake-test-value\"}";
-        Files.writeString(resources.resolve("examples/policy.json"), config);
-        put(jar, "examples/policy.json", config);
-        assertThrows(IllegalStateException.class, () -> DistributionVerifier.verifyServer(jar, resources));
+        return resources;
     }
 
     @Test void requiresProductionClassesInBothApplications() throws IOException {

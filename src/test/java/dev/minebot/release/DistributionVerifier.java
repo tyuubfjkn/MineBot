@@ -1,8 +1,12 @@
 package dev.minebot.release;
 
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
+import dev.minebot.protocol.StrictJson;
 import java.io.File;
 import java.io.IOException;
+import java.io.StringReader;
 import java.lang.classfile.ClassFile;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -35,29 +39,40 @@ final class DistributionVerifier {
     }
 
     static void verify(Path mod, Path admin) throws IOException {
-        verifyServer(mod, Path.of("src/main/resources"));
+        verifyMod(mod, Path.of("src/main/resources"));
         verifyAdmin(admin);
     }
 
-    static void verifyServer(Path mod, Path resources) throws IOException {
-        Map<String, byte[]> server = classes(false);
+    static void verifyMod(Path mod, Path resources) throws IOException {
+        Map<String, byte[]> production = classes(false);
         String metadata = Files.readString(resources.resolve("fabric.mod.json")).replace("${version}", VERSION);
-        var descriptor = JsonParser.parseString(metadata).getAsJsonObject();
-        require(descriptor.get("id").getAsString().equals("minebot")
-                && descriptor.get("environment").getAsString().equals("server")
-                && descriptor.get("entrypoints").equals(JsonParser.parseString("{\"main\":[\"dev.minebot.MineBot\"]}")),
-                "Unexpected server entrypoint");
-        server.put("fabric.mod.json", metadata.getBytes(UTF_8));
-        server.put("LICENSE-minebot", Files.readAllBytes(Path.of("LICENSE")));
+        JsonObject descriptor;
+        try {
+            descriptor = StrictJson.readObject(new StringReader(metadata));
+        } catch (IOException invalid) {
+            throw new IllegalStateException("Invalid Fabric metadata", invalid);
+        }
+        require(new JsonPrimitive("minebot").equals(descriptor.get("id"))
+                && new JsonPrimitive("*").equals(descriptor.get("environment"))
+                && new JsonPrimitive(VERSION).equals(descriptor.get("version"))
+                && JsonParser.parseString("{\"main\":[\"dev.minebot.MineBot\"]}").equals(descriptor.get("entrypoints"))
+                && JsonParser.parseString("[\"minebot.mixins.json\"]").equals(descriptor.get("mixins")),
+                "Unexpected universal mod descriptor");
+        require(JsonParser.parseString("""
+                {"java":">=25","minecraft":"=26.4","fabricloader":"=0.20.1",
+                 "fabric-api":"=0.169.4+26.4","carpet":"=26.4.1+v261219"}
+                """).equals(descriptor.get("depends")), "Unexpected mod dependencies");
+        production.put("fabric.mod.json", metadata.getBytes(UTF_8));
+        production.put("LICENSE-minebot", Files.readAllBytes(Path.of("LICENSE")));
         for (String file : List.of("minebot.mixins.json", "prompts/intent-en.txt")) {
-            server.put(file, Files.readAllBytes(resources.resolve(file)));
+            production.put(file, Files.readAllBytes(resources.resolve(file)));
         }
         for (String file : EXAMPLES.keySet()) {
             byte[] bytes = Files.readAllBytes(resources.resolve(file));
             require(sha256(bytes).equals(EXAMPLES.get(file)), "Unreviewed example " + file);
-            server.put(file, bytes);
+            production.put(file, bytes);
         }
-        checkArchive(mod, server, MANIFEST);
+        checkArchive(mod, production, MANIFEST);
     }
 
     private static void verifyAdmin(Path admin) throws IOException {
