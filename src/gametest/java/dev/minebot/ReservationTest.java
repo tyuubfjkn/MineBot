@@ -259,7 +259,21 @@ public final class ReservationTest {
         test.assertFalse(sessions.reservations().claim(stale, ore.west()), "Accepted expired claim");
         sessions.reservations().release(stale);
         test.assertValueEqual(sessions.reservations().size(), 1, "Stale release stole the new claim");
-        test.startSequence().thenWaitUntil(() -> test.assertTrue(second.active().isEmpty(), second.status()))
+        var collector = second.active().orElseThrow();
+        test.startSequence().thenWaitUntil(() -> test.assertTrue(second.outcome().completed() == 1
+                        || second.active().isEmpty(), second.status()))
+                .thenExecute(() -> {
+                    test.assertTrue(sessions.reservations().owns(collector, ore), "Lost pickup claim " + second.outcome());
+                    var drops = level.getEntitiesOfClass(ItemEntity.class, new AABB(ore).inflate(1),
+                            item -> item.getItem().is(Items.RAW_IRON));
+                    test.assertValueEqual(drops.size(), 1, "Fresh raw iron drops");
+                    var drop = drops.getFirst();
+                    test.assertValueEqual(drop.getItem().getCount(), 1, "Fresh raw iron count");
+                    test.assertTrue(drop.hasPickUpDelay() && ((MiningDrops.Carrier) drop).minebot$receipt() != null,
+                            "Missing pickup delay or receipt");
+                    // Keep this handoff's real drop within reach without changing its spawn or pickup delay.
+                    drop.setDeltaMovement(0, drop.getDeltaMovement().y, 0);
+                }).thenWaitUntil(() -> test.assertTrue(second.active().isEmpty(), second.status()))
                 .thenExecute(() -> {
                     test.assertValueEqual(sessions.reservations().size(), 0, "Pickup claim leaked");
                     test.assertValueEqual(second.outcome().completed(), 1, second.status());
