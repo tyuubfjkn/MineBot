@@ -1,8 +1,6 @@
 package dev.minebot.skin;
 
-import com.mojang.authlib.GameProfileRepository;
 import com.mojang.authlib.SignatureState;
-import com.mojang.authlib.minecraft.SessionService;
 import com.mojang.authlib.properties.Property;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.ProfileStore;
@@ -36,8 +34,7 @@ public final class SkinService implements AutoCloseable {
     private final Function<BotId, ?> onlineSession;
     private final Function<BotId, ?> receiptSession;
     private final Executor game;
-    private final GameProfileRepository repository;
-    private final SessionService sessionService;
+    private final SkinAuth sessionService;
     private final LongSupplier millis;
     private final Map<BotId, Request> pending = new HashMap<>();
     private final Map<BotId, Check> checked = new HashMap<>();
@@ -48,20 +45,19 @@ public final class SkinService implements AutoCloseable {
     private boolean closed;
 
     public SkinService(ProfileStore profiles, SkinCatalog catalog, Function<BotId, ?> onlineSession,
-                       Executor game, GameProfileRepository repository, SessionService sessionService,
+                       Executor game, SkinAuth sessionService,
                        LongSupplier millis) {
-        this(profiles, catalog, onlineSession, onlineSession, game, repository, sessionService, millis);
+        this(profiles, catalog, onlineSession, onlineSession, game, sessionService, millis);
     }
 
     public SkinService(ProfileStore profiles, SkinCatalog catalog, Function<BotId, ?> onlineSession,
-                       Function<BotId, ?> receiptSession, Executor game, GameProfileRepository repository,
-                       SessionService sessionService, LongSupplier millis) {
+                       Function<BotId, ?> receiptSession, Executor game,
+                       SkinAuth sessionService, LongSupplier millis) {
         this.profiles = profiles;
         this.catalog = catalog;
         this.onlineSession = onlineSession;
         this.receiptSession = receiptSession;
         this.game = game;
-        this.repository = repository;
         this.sessionService = sessionService;
         this.millis = millis;
     }
@@ -100,9 +96,8 @@ public final class SkinService implements AutoCloseable {
         var previous = pending.put(id, request);
         if (previous != null) previous.result().complete(false);
         failed.remove(id);
-        var names = repository;
         var auth = sessionService;
-        submit(lookups, () -> lookup(names, auth, entry), 30).handleAsync((texture, error) -> {
+        submit(lookups, () -> lookup(auth, entry), 30).handleAsync((texture, error) -> {
             if (closed || pending.get(id) != request) return null;
             Object authorized = onlineSession.apply(id);
             if (profiles.writeFailed()) {
@@ -232,14 +227,12 @@ public final class SkinService implements AutoCloseable {
         return state + (profile.skin() == null ? "" : "Cached skin unavailable. ") + "Default skin for next join.";
     }
 
-    private static Texture lookup(GameProfileRepository repository, SessionService sessionService,
-                                  SkinCatalog.Entry entry) {
-        var source = repository.findProfileByName(entry.player()).orElse(null);
+    private static Texture lookup(SkinAuth sessionService, SkinCatalog.Entry entry) {
+        var source = sessionService.findProfileByName(entry.player()).orElse(null);
         if (source == null || !entry.player().equalsIgnoreCase(source.name())
                 || source.id() == null || source.id().equals(new UUID(0, 0))) return null;
-        var result = sessionService.fetchProfile(source.id(), true);
-        if (result == null) return null;
-        var profile = result.profile();
+        var profile = sessionService.fetchProfile(source.id(), true);
+        if (profile == null) return null;
         if (!source.id().equals(profile.id()) || !entry.player().equalsIgnoreCase(profile.name())) return null;
         var values = profile.properties().get("textures");
         var packed = sessionService.getPackedTextures(profile);
@@ -252,7 +245,7 @@ public final class SkinService implements AutoCloseable {
         return new Property("textures", cache.value(), cache.signature());
     }
 
-    private static Texture verify(SessionService sessionService, SkinCatalog.Entry entry, Texture cache) {
+    private static Texture verify(SkinAuth sessionService, SkinCatalog.Entry entry, Texture cache) {
         if (cache.value() == null || cache.value().length() > 8192
                 || cache.signature() == null || cache.signature().length() > 2048 || cache.signature().isBlank())
             return null;

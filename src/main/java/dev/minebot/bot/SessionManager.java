@@ -10,6 +10,7 @@ import dev.minebot.model.ModelClient;
 import dev.minebot.model.PendingRequests;
 import dev.minebot.skill.Bridge;
 import dev.minebot.skin.SkinCatalog;
+import dev.minebot.skin.SkinAuth;
 import dev.minebot.skin.SkinService;
 import dev.minebot.survival.Needs;
 import dev.minebot.survival.Vitals;
@@ -166,7 +167,7 @@ public final class SessionManager {
         });
         this.skins = new SkinService(data.profiles, data.catalog,
                 id -> body(id).isPresent() ? sessions.get(id).task : null, this::receiptSession, server,
-                server.services().profileRepository(), server.services().sessionService(),
+                SkinAuth.from(server.services()),
                 () -> System.nanoTime() / 1_000_000);
         this.io = io;
     }

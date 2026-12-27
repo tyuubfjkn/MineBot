@@ -383,7 +383,7 @@ class EnvelopeTest {
         var profiles = ProfileStore.open(world);
         var messages = new java.util.concurrent.LinkedBlockingQueue<String>();
         var catalog = SkinCatalog.load(world.resolve("skins.json"));
-        try (var skins = new SkinService(profiles, catalog, id -> null, Runnable::run, null, null, () -> 0)) {
+        try (var skins = new SkinService(profiles, catalog, id -> null, Runnable::run, null, () -> 0)) {
             profiles.save(scout, null, "Copper");
             profiles.flush().join();
             Files.createDirectory(world.resolve("minebot/profiles.json.tmp"));

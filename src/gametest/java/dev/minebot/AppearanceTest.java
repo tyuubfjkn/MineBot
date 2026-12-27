@@ -7,11 +7,10 @@ import com.mojang.authlib.minecraft.MinecraftProfileTexture;
 import com.mojang.authlib.minecraft.MinecraftProfileTextures;
 import com.mojang.authlib.properties.Property;
 import com.mojang.authlib.properties.PropertyMap;
-import com.mojang.authlib.services.ProfileResult;
-import com.mojang.authlib.services.response.NameAndId;
 import dev.minebot.OverheadTest.Viewer;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
+import dev.minebot.skin.SkinAuth;
 import dev.minebot.skin.SkinService;
 import java.io.IOException;
 import java.lang.reflect.InvocationHandler;
@@ -173,17 +172,19 @@ public final class AppearanceTest {
                 "Expected only verified signed textures on MB-Fox after normal rejoin");
     }
 
-    // Only this manager's two external authlib adapters. The server services remain untouched.
+    // Replace only this manager's authlib access, leaving server services untouched.
     private static void stubSource(SkinService skins) {
-        stub(skins, "repository", (proxy, method, args) -> {
-            if (!method.getName().equals("findProfileByName") || !args[0].equals("ExampleFox"))
-                throw new AssertionError(method);
-            return Optional.of(new NameAndId(SOURCE, "ExampleFox"));
-        });
         var source = new GameProfile(SOURCE, "ExampleFox", new PropertyMap(ImmutableMultimap.of(
                 "textures", SKIN, "extra", new Property("extra", "source-only"))));
         stub(skins, "sessionService", (proxy, method, args) -> switch (method.getName()) {
-            case "fetchProfile" -> new ProfileResult(source);
+            case "findProfileByName" -> {
+                if (!args[0].equals("ExampleFox")) throw new AssertionError(method);
+                yield Optional.of(new SkinAuth.Source(SOURCE, "ExampleFox"));
+            }
+            case "fetchProfile" -> {
+                if (!args[0].equals(SOURCE) || !Boolean.TRUE.equals(args[1])) throw new AssertionError(method);
+                yield source;
+            }
             case "getPackedTextures" -> SKIN;
             case "unpackTextures" -> new MinecraftProfileTextures(
                     new MinecraftProfileTexture(URL, Map.of()), null, null, SignatureState.SIGNED);

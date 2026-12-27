@@ -4,8 +4,6 @@ import com.google.common.collect.ImmutableMultimap;
 import com.mojang.authlib.*;
 import com.mojang.authlib.minecraft.*;
 import com.mojang.authlib.properties.*;
-import com.mojang.authlib.services.ProfileResult;
-import com.mojang.authlib.services.response.NameAndId;
 import dev.minebot.bot.*;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
@@ -67,32 +65,29 @@ class SkinServiceTest {
     }
 
     SkinService service(ProfileStore profiles, java.util.function.Function<BotId, ?> authorized) {
-        var repository = (GameProfileRepository) Proxy.newProxyInstance(getClass().getClassLoader(),
-                new Class<?>[]{GameProfileRepository.class}, (proxy, method, args) -> {
-                    assertNotSame(server, Thread.currentThread());
-                    assertEquals("findProfileByName", method.getName());
-                    queries.incrementAndGet();
-                    if (offline) throw new IllegalStateException("private diagnostic");
-                    String name = (String) args[0];
-                    if ("ExampleFox".equals(name)) {
-                        start.countDown();
-                        release.await(5, TimeUnit.SECONDS);
-                        return Optional.of(new NameAndId(fox, name));
-                    }
-                    assertEquals("ExampleCopper", name);
-                    return Optional.of(new NameAndId(copper, name));
-                });
-        var auth = (SessionService) Proxy.newProxyInstance(getClass().getClassLoader(),
-                new Class<?>[]{SessionService.class}, (proxy, method, args) -> {
+        var auth = (SkinAuth) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{SkinAuth.class}, (proxy, method, args) -> {
                     assertNotSame(server, Thread.currentThread());
                     return switch (method.getName()) {
+                        case "findProfileByName" -> {
+                            queries.incrementAndGet();
+                            if (offline) throw new IllegalStateException("private diagnostic");
+                            String name = (String) args[0];
+                            if ("ExampleFox".equals(name)) {
+                                start.countDown();
+                                release.await(5, TimeUnit.SECONDS);
+                                yield Optional.of(new SkinAuth.Source(fox, name));
+                            }
+                            assertEquals("ExampleCopper", name);
+                            yield Optional.of(new SkinAuth.Source(copper, name));
+                        }
                         case "fetchProfile" -> {
                             assertEquals(true, args[1]);
                             UUID id = (UUID) args[0];
                             String name = id.equals(fox) ? "ExampleFox" : "ExampleCopper";
                             var p = replacement == null ? texture(id, name) : replacement;
-                            yield new ProfileResult(new GameProfile(id, name,
-                                    new PropertyMap(ImmutableMultimap.of("textures", p))));
+                            yield new GameProfile(id, name,
+                                    new PropertyMap(ImmutableMultimap.of("textures", p)));
                         }
                         case "getPackedTextures" -> ((GameProfile) args[0]).properties().get("textures").iterator().next();
                         case "unpackTextures" -> new MinecraftProfileTextures(
@@ -103,7 +98,7 @@ class SkinServiceTest {
         return new SkinService(profiles, SkinCatalog.load(world.resolve("skins.json")), authorized, id -> {
             assertSame(server, Thread.currentThread());
             return session;
-        }, queue::add, repository, auth, () -> now);
+        }, queue::add, auth, () -> now);
     }
 
     <T> T finish(CompletionStage<T> result) throws Exception {
