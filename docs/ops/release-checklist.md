@@ -36,7 +36,11 @@ java -version
 
 [发行包测试](../../src/test/java/dev/minebot/release/DistributionTest.java)会在临时副本中加入假密钥、测试入口、世界、日志或被替换的文件。把私人配置误写进源码里的 `examples` 也会导致校验失败。若有意修改默认样例，先核对没有私人数据、模型关闭、未登记角色且未授权施工，再更新[校验程序](../../src/test/java/dev/minebot/release/DistributionVerifier.java)中的样例摘要。发布前仍需人工审查源码及变更。
 
-## 历史记录 · 0.1.0 独立服
+## 哪些证据已经具备
+
+当前版本 `0.2.0` 的校验值、测试结果和待验项见 [26.4 验收记录](../testing/client-26.4.md)。
+
+### 历史记录 · 0.1.0 独立服
 
 **本次候选构建**　用 Windows、JDK 25、Gradle 9.9.4 和提交 [10aa14e](https://github.com/tyuubfjkn/MineBot/commit/10aa14e5f2b80f3b74487478b9eed0fe1529dc9c) 在干净的构建目录编译。开发版号仍为 `0.1.0`。请按校验值识别文件。
 
