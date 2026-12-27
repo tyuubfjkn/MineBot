@@ -21,9 +21,20 @@ class LocalSessionsTest {
     @Test void onlyOneNamedJoinStartsPreparation() {
         for (String tail : List.of("MineBot {status}", "MineBot {leave}", "MineBot {join now}",
                 "ALL {join}", "Ａｌｌ {join}", "MineBot,MineBot {join}", "One，Two {join}"))
-            assertNull(LocalSessions.joinName(Envelope.parse(tail)), tail);
-        assertEquals("MineBot", LocalSessions.joinName(Envelope.parse("MineBot {join}")));
-        assertEquals("小星", LocalSessions.joinName(Envelope.parse("小星 {join}")));
+            assertNull(LocalSessions.joinName(Envelope.parse(tail), "Host"), tail);
+        assertEquals("MineBot", LocalSessions.joinName(Envelope.parse("MineBot {join}"), "Host"));
+        assertEquals("小星", LocalSessions.joinName(Envelope.parse("小星 {join}"), "MineBot"));
+    }
+
+    @Test void refusesAHostNameCollisionBeforeSchedulingRegistration() {
+        for (String host : List.of("MineBot", "minebot", "MINEBOT", "MıneBot")) {
+            var collision = assertThrows(IllegalArgumentException.class,
+                    () -> LocalSessions.joinName(Envelope.parse("MineBot {join}"), host));
+            assertTrue(collision.getMessage().contains("player name"));
+        }
+        assertThrows(IllegalArgumentException.class,
+                () -> LocalSessions.joinName(Envelope.parse("Ａｔｌａｓ {join}"), "Atlas"));
+        assertNull(LocalSessions.joinName(Envelope.parse("MineBot {status}"), "MineBot"));
     }
 
     @Test void requiresExactSessionProfileAndTheOriginalWorldOwnerIfPresent() {

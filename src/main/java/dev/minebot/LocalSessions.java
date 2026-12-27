@@ -66,10 +66,14 @@ final class LocalSessions {
                 && server.getPlayerList().getPlayer(host.id()) == player;
     }
 
-    static String joinName(Envelope command) {
+    static String joinName(Envelope command, String ownerName) {
         if (!command.message().equals("join")) return null;
         var name = Normalizer.normalize(command.selector(), Normalizer.Form.NFKC);
-        return name.contains(",") || name.equalsIgnoreCase("all") ? null : command.selector();
+        if (name.contains(",") || name.equalsIgnoreCase("all")) return null;
+        if (name.equalsIgnoreCase(Normalizer.normalize(ownerName, Normalizer.Form.NFKC)))
+            throw new IllegalArgumentException("Companion name conflicts with your player name. "
+                    + "Use the saved companion's distinct name or change your player name.");
+        return command.selector();
     }
 
     private static String key(String name) {
@@ -88,7 +92,7 @@ final class LocalSessions {
             } else {
                 source.sendSystemMessage(Component.literal("A companion join is already pending."));
             }
-        } else if (joinName(command) == null) {
+        } else if (joinName(command, host.name()) == null) {
             source.sendSystemMessage(Component.literal("Use /ai MineBot {join} or the saved companion name."));
         } else {
             lease = new WorldLease(world);

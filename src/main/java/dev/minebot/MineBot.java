@@ -25,6 +25,7 @@ import net.fabricmc.fabric.api.networking.v1.EntityTrackingEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.storage.LevelResource;
 import org.slf4j.LoggerFactory;
@@ -128,6 +129,14 @@ public final class MineBot implements ModInitializer {
     public static void beforeLan(MinecraftServer server) {
         var local = LOCAL.get(server);
         if (local != null) local.beforeLan();
+    }
+
+    /** A local logout receipt is only valid in the Overworld. Stop before vanilla moves the body. */
+    public static boolean blockLocalTravel(ServerPlayer player, ServerLevel target) {
+        var server = player.level().getServer();
+        if (player.level() == target || !LOCAL.containsKey(server) || !SurvivalRestore.managed(player)) return false;
+        sessions(server).ifPresent(manager -> manager.onTransition(player, "cannot leave the Overworld"));
+        return true;
     }
 
     static void onServerTick(MinecraftServer server) {
