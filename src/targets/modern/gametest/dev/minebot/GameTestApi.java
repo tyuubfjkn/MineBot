@@ -9,20 +9,18 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.EntityType;
-import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.animal.cow.Cow;
 import net.minecraft.world.entity.monster.zombie.Zombie;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
 
 /** Modern test fixtures and observations, separate from the behavior under test. */
 final class GameTestApi {
     private GameTestApi() {}
 
-    static EntityType<Zombie> zombie() { return EntityTypes.ZOMBIE; }
-    static EntityType<Cow> cow() { return EntityTypes.COW; }
-    static Block redBed() { return Blocks.BED.red(); }
+    static EntityType<Zombie> zombie() { return WorldTestTypes.zombie(); }
+    static EntityType<Cow> cow() { return WorldTestTypes.cow(); }
+    static Block redBed() { return WorldTestTypes.redBed(); }
 
     static boolean isSwinging(ServerPlayer player) { return PlayerTestApi.isSwinging(player); }
 

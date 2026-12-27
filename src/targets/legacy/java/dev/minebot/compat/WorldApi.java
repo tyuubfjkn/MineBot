@@ -16,7 +16,6 @@ import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.PointedDripstoneBlock;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.level.storage.WorldData;
 
@@ -46,11 +45,11 @@ public final class WorldApi {
     }
 
     public static boolean isBed(Block block) { return PlayerActions.isBed(block); }
-    public static boolean isSpeleothem(Block block) { return block instanceof PointedDripstoneBlock; }
+    public static boolean isSpeleothem(Block block) { return WorldTypes.isSpeleothem(block); }
 
     public static void swing(ServerPlayer bot) { PlayerActions.swing(bot); }
 
     public static ItemEntity toss(ServerPlayer bot, ItemStack stack) { return PlayerActions.toss(bot, stack); }
 
-    public static EntityType<Display.TextDisplay> textDisplay() { return EntityType.TEXT_DISPLAY; }
+    public static EntityType<Display.TextDisplay> textDisplay() { return WorldTypes.textDisplay(); }
 }

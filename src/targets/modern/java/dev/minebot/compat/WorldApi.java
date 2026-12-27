@@ -9,11 +9,9 @@ import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.EntityType;
-import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.SpeleothemBlock;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.level.storage.WorldData;
 
@@ -37,11 +35,11 @@ public final class WorldApi {
     }
 
     public static boolean isBed(Block block) { return PlayerActions.isBed(block); }
-    public static boolean isSpeleothem(Block block) { return block instanceof SpeleothemBlock; }
+    public static boolean isSpeleothem(Block block) { return WorldTypes.isSpeleothem(block); }
 
     public static void swing(ServerPlayer bot) { PlayerActions.swing(bot); }
 
     public static ItemEntity toss(ServerPlayer bot, ItemStack stack) { return PlayerActions.toss(bot, stack); }
 
-    public static EntityType<Display.TextDisplay> textDisplay() { return EntityTypes.TEXT_DISPLAY; }
+    public static EntityType<Display.TextDisplay> textDisplay() { return WorldTypes.textDisplay(); }
 }
