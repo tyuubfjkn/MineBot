@@ -7,7 +7,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
+import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
@@ -21,8 +21,9 @@ import net.minecraft.world.phys.Vec3;
 
 /** Server thread only. Only positions() may be copied into a worker request. */
 public final class TargetLock implements AutoCloseable {
-    private static final Observation.Risk OBSTRUCTED =
-            new Observation.Risk("the original target was obstructed", Set.of(), null);
+    record Obstruction(String reason, Map<UUID, String> warnings) {}
+    private static final Obstruction OBSTRUCTED =
+            new Obstruction("the original target was obstructed", Map.of());
     private final SessionManager sessions;
     private final Ticket issued;
     private final ServerLevel level;
@@ -139,7 +140,7 @@ public final class TargetLock implements AutoCloseable {
     public List<BlockPos> positions() { return positions; }
 
     /** Preserve the first sample and keep watching the original ray even after the owner turns away. */
-    Observation.Risk obstruction(ServerPlayer bot, ServerPlayer owner) {
+    Obstruction obstruction(ServerPlayer bot, ServerPlayer owner) {
         if (bridge) return bridgeOccupiedAtIssue || occupied(bot, 0) ? OBSTRUCTED : null;
         var risk = miningRisk(bot, 0);
         if (risk != null) return risk;
@@ -152,16 +153,23 @@ public final class TargetLock implements AutoCloseable {
         return blocked ? OBSTRUCTED : null;
     }
 
-    /** Each worker keeps only its own initial evidence. Always resample unfinished cells at use. */
-    Observation.Risk miningRisk(ServerPlayer bot, int completed) {
+    /** Keep the first stop reason, but check every unfinished cell of this worker's share for recipients. */
+    Obstruction miningRisk(ServerPlayer bot, int completed) {
+        String reason = null;
+        var warnings = new LinkedHashMap<UUID, String>();
         for (int i = completed; i < positions.size(); i++) {
             var pos = positions.get(i);
             var current = ActionGuard.changeRisk(bot, pos, false);
-            if (!current.warning().isEmpty()) return current;
-            var original = miningRisksAtIssue.get(pos);
-            if (original != null) return original;
+            var risk = current.warning().isEmpty() ? miningRisksAtIssue.get(pos) : current;
+            if (risk == null) continue;
+            if (reason == null) reason = risk.warning();
+            for (var player : risk.threatened()) {
+                // A direct spike warning takes precedence over a neighbouring block's general danger.
+                if (ActionGuard.HANGING_SPIKE.equals(risk.warning())) warnings.put(player, risk.warning());
+                else warnings.putIfAbsent(player, risk.warning());
+            }
         }
-        return null;
+        return reason == null ? null : new Obstruction(reason, Map.copyOf(warnings));
     }
 
     /** At most eight ore cells or five remaining placements. The lip is never a destination. */

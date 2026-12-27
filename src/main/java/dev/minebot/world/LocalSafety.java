@@ -98,6 +98,18 @@ final class LocalSafety {
                 && openColumn(player, pos, box, -1, depth);
     }
 
+    /** After the swept box intersects, diagonal motion must overlap X and Z at the same time. */
+    static boolean diagonalOverlap(AABB body, Vec3 motion, AABB column) {
+        if (motion.x == 0 || motion.z == 0) return true;
+        double x1 = (column.minX - body.maxX) / motion.x;
+        double x2 = (column.maxX - body.minX) / motion.x;
+        double z1 = (column.minZ - body.maxZ) / motion.z;
+        double z2 = (column.maxZ - body.minZ) / motion.z;
+        double enter = Math.max(Math.min(x1, x2), Math.min(z1, z2));
+        double leave = Math.min(Math.max(x1, x2), Math.max(z1, z2));
+        return Math.max(0, enter) < Math.min(1, leave);
+    }
+
     private static boolean openColumn(ServerPlayer player, BlockPos pos, AABB box, int direction, int limit) {
         var level = player.level();
         for (int offset = 1; offset <= limit; offset++) {

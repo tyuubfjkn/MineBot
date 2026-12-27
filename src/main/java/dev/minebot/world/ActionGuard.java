@@ -36,6 +36,7 @@ import net.minecraft.world.phys.Vec3;
  */
 public final class ActionGuard {
     public enum Alert { NONE, PLAYER_DANGER, SELF_DANGER }
+    static final String HANGING_SPIKE = "a hanging spike could fall";
     private static final String BLOCKED = "the path is blocked";
     private record Intent(Ticket ticket, BlockPos pos, String action, int bodyTick, BooleanSupplier edge) {}
     private final Map<BotId, Intent> held = new HashMap<>();
@@ -223,15 +224,19 @@ public final class ActionGuard {
                 : level.getEntitiesOfClass(ServerPlayer.class, cell.inflate(3, LocalSafety.COLUMN, 3),
                         p -> p != bot && p.isAlive() && !p.isSpectator());
         for (var player : players) {
-            var box = player.getBoundingBox().expandTowards(LocalSafety.motion(player));
-            boolean below = spike && LocalSafety.belowSpike(player, pos, box);
-            if (below || (unstable && !spike && nearby.intersects(player.getBoundingBox())) || danger.intersects(box)
-                    || LocalSafety.exposed(player, pos, placing)) {
-                blocked = true;
-                if (spike || LocalSafety.visible(bot, player)) threatened.add(player.getUUID());
-            }
+            var body = player.getBoundingBox();
+            var motion = LocalSafety.motion(player);
+            var swept = body.expandTowards(motion);
+            boolean nearbyFall = unstable && !spike && nearby.intersects(body);
+            boolean inDanger = danger.intersects(swept);
+            boolean below = spike && LocalSafety.belowSpike(player, pos, swept);
+            if (!nearbyFall && !inDanger && !below && !LocalSafety.exposed(player, pos, placing)) continue;
+            blocked = true;
+            // Keep the conservative veto. Only warn for a path that actually crosses the affected column.
+            if (!nearbyFall && !LocalSafety.diagonalOverlap(body, motion, inDanger ? danger : cell)) continue;
+            if (spike || LocalSafety.visible(bot, player)) threatened.add(player.getUUID());
         }
-        String reason = spike ? "a hanging spike could fall" : unstable ? "a block or liquid could fall" : !blocked ? ""
+        String reason = spike ? HANGING_SPIKE : unstable ? "a block or liquid could fall" : !blocked ? ""
                 : placing ? "the placement could block an exit" : "the footing could give way";
         return new Observation.Risk(reason, threatened, null);
     }
@@ -253,15 +258,17 @@ public final class ActionGuard {
         var bot = sessions.body(id).orElseThrow();
         var owner = sessions.owner(id).orElseThrow();
         interrupt(id, decision.reason());
-        warnAffected(bot, owner, decision.warn(), decision.reason());
+        for (var uuid : decision.warn()) warnBystander(bot, owner, uuid, decision.reason());
     }
 
-    private static void warnAffected(ServerPlayer bot, ServerPlayer owner, Set<UUID> threatened, String reason) {
-        for (var uuid : threatened) {
-            var player = bot.level().getServer().getPlayerList().getPlayer(uuid);
-            if (player != null && player != owner && LocalSafety.visible(bot, player))
-                player.sendSystemMessage(Component.literal("Watch out! " + reason + "."));
-        }
+    private static void warnAffected(ServerPlayer bot, ServerPlayer owner, TargetLock.Obstruction risk) {
+        risk.warnings().forEach((uuid, reason) -> warnBystander(bot, owner, uuid, reason));
+    }
+
+    private static void warnBystander(ServerPlayer bot, ServerPlayer owner, UUID uuid, String reason) {
+        var player = bot.level().getServer().getPlayerList().getPlayer(uuid);
+        if (player != null && player != owner && LocalSafety.visible(bot, player))
+            player.sendSystemMessage(Component.literal("Watch out! " + reason + "."));
     }
 
     /** The caller retires the exact active or paused order and reports progress only to its owner. */
@@ -269,8 +276,8 @@ public final class ActionGuard {
         var bot = sessions.body(id).orElseThrow();
         var risk = target.miningRisk(bot, done);
         if (risk == null) return null;
-        warnAffected(bot, sessions.owner(id).orElseThrow(), risk.threatened(), risk.warning());
-        return risk.warning();
+        warnAffected(bot, sessions.owner(id).orElseThrow(), risk);
+        return risk.reason();
     }
 
     public boolean allowRemaining(Ticket ticket, TargetLock target, int done) {
@@ -362,11 +369,12 @@ public final class ActionGuard {
         slot.pending().ifPresent(ticket -> {
             var risk = sessions.watch().obstruction(ticket, bot, owner);
             if (risk != null) {
-                String reason = "I stopped checking because " + risk.warning() + ". Point again.";
+                String reason = "I stopped checking because " + risk.reason() + ". Point again.";
                 slot.reject(ticket, reason);
-                warnAffected(bot, owner, risk.threatened(), risk.warning());
-                owner.sendSystemMessage(Component.literal(sessions.registry().displayName(owner.getUUID(), id)
-                        + " · " + reason));
+                warnAffected(bot, owner, risk);
+                if (sessions.owner(id).orElse(null) == owner)
+                    owner.sendSystemMessage(Component.literal(sessions.registry().displayName(owner.getUUID(), id)
+                            + " · " + reason));
             }
         });
         boolean blocking = false;

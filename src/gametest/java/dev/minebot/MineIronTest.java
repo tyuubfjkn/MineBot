@@ -27,8 +27,10 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.enchantment.Enchantments;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.SpeleothemBlock;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
@@ -51,6 +53,7 @@ public final class MineIronTest {
         var camp = feet.east(2);
         var owner = new OverheadTest.Viewer(test, feet, "Miner");
         var other = new OverheadTest.Viewer(test, feet.east(4), "Bystander");
+        var second = new OverheadTest.Viewer(test, feet.east(4).south(), "Visitor");
         var ownerId = owner.player.getUUID();
         var world = server.getWorldPath(LevelResource.ROOT);
         var loaded = CompletableFuture.supplyAsync(() -> {
@@ -75,12 +78,12 @@ public final class MineIronTest {
         owner.fixture.whenActive(test, loaded, manager -> {
             owner.fixture.joinActive(ID);
             test.startSequence().thenWaitUntil(() -> test.assertTrue(manager.body(ID).isPresent(), "Joining"))
-                    .thenExecuteAfter(3, () -> exercise(test, manager, owner, other, feet));
+                    .thenExecuteAfter(3, () -> exercise(test, manager, owner, other, second, feet));
         });
     }
 
     private static void exercise(GameTestHelper test, SessionManager manager, OverheadTest.Viewer owner,
-                                 OverheadTest.Viewer other, BlockPos feet) {
+                                 OverheadTest.Viewer other, OverheadTest.Viewer second, BlockPos feet) {
         var root = feet.offset(2, 0, 3);
         var level = test.getLevel();
         for (int dx = -1; dx <= 2; dx++) level.setBlockAndUpdate(root.east(dx), Blocks.IRON_ORE.defaultBlockState());
@@ -104,7 +107,7 @@ public final class MineIronTest {
             owner.player.setYRot(180);
         };
         var sequence = test.startSequence();
-        hangingSpike(test, sequence, manager, owner, other, root);
+        hangingSpike(test, sequence, manager, owner, other, second, root);
         supplies(test, sequence, owner.player, bot, slot, root, start);
         sequence.thenExecute(() -> {
             inventory.clearContent();
@@ -236,7 +239,8 @@ public final class MineIronTest {
     }
 
     private static void hangingSpike(GameTestHelper test, GameTestSequence sequence, SessionManager manager,
-                                     OverheadTest.Viewer owner, OverheadTest.Viewer other, BlockPos ore) {
+                                     OverheadTest.Viewer owner, OverheadTest.Viewer other,
+                                     OverheadTest.Viewer second, BlockPos ore) {
         var level = test.getLevel();
         var slot = manager.task(ID).orElseThrow();
         var bot = manager.body(ID).orElseThrow();
@@ -265,8 +269,10 @@ public final class MineIronTest {
         };
         sequence.thenExecute(() -> {
             bot.getInventory().setSelectedItem(pick);
-            for (int i = 0; i < 3; i++)
+            for (int i = -1; i <= 2; i++)
                 for (int dy = 1; dy <= 10; dy++) level.removeBlock(ore.north(i).below(dy), false);
+            for (int i = -1; i <= 2; i++)
+                for (int dy = 1; dy <= 10; dy++) level.removeBlock(ore.west().north(i).below(dy), false);
             for (int i = 1; i <= 8; i++) {
                 level.removeBlock(ore.east(i).below(7), false);
                 level.removeBlock(ore.east(i).below(8), false);
@@ -283,7 +289,7 @@ public final class MineIronTest {
         var shallow = Vec3.atBottomCenterOf(ore.below(8));
         var deep = Vec3.atBottomCenterOf(ore.below(10));
         var wall = ore.north().below(5);
-        enum Motion { STILL, WALK_IN, STAY_IN_RANGE, LEAVE_RANGE }
+        enum Motion { STILL, WALK_IN, DIAGONAL, STAY_IN_RANGE, LEAVE_RANGE }
         record Shaft(String name, Vec3 body, Vec3 visitor, BlockPos barrier, Motion motion, boolean warn) {}
         for (var shaft : List.of(
                 new Shaft("depth 8", ledge, shallow, null, Motion.STILL, true),
@@ -293,6 +299,9 @@ public final class MineIronTest {
                 new Shaft("hidden", ledge, deep, wall, Motion.STILL, false),
                 new Shaft("beside shaft", ledge, deep.add(1, 0, 0), null, Motion.STILL, false),
                 new Shaft("walking in", ledge, deep.add(1, 0, 0), null, Motion.WALK_IN, true),
+                // Moving northwest, the body leaves X after .05 blocks. Z enters after .12 or .02.
+                new Shaft("diagonal miss", ledge, deep.add(-.75, 0, .92), null, Motion.DIAGONAL, false),
+                new Shaft("diagonal crossing", ledge, deep.add(-.75, 0, .82), null, Motion.DIAGONAL, true),
                 new Shaft("solid floor", ledge, deep, ore.below(3), Motion.STILL, false),
                 new Shaft("stayed near", shallow.add(8, 0, 0), shallow, null, Motion.STAY_IN_RANGE, true),
                 new Shaft("moved away", shallow.add(8, 0, 0), shallow, null, Motion.LEAVE_RANGE, false))) {
@@ -307,7 +316,8 @@ public final class MineIronTest {
                 bot.setOnGround(true);
                 other.player.snapTo(shaft.visitor(), 0, 0);
                 other.player.setOnGround(true);
-                other.player.setDeltaMovement(shaft.motion() == Motion.WALK_IN ? -0.4 : 0, 0, 0);
+                if (shaft.motion() == Motion.DIAGONAL) other.player.setDeltaMovement(-.18, 0, -.18);
+                else other.player.setDeltaMovement(shaft.motion() == Motion.WALK_IN ? -0.4 : 0, 0, 0);
                 test.assertValueEqual(bot.hasLineOfSight(other.player), !wall.equals(shaft.barrier()), shaft.name());
                 issue.run();
                 if (cleared) {
@@ -331,6 +341,7 @@ public final class MineIronTest {
                 level.removeBlock(landing, false);
             });
         }
+        adjacentHazards(test, sequence, manager, owner, other, second, ore, spike, pick, failures);
         sequence.thenExecute(() -> {
             bot.snapTo(home, 0, 0);
             bot.setOnGround(true);
@@ -356,9 +367,95 @@ public final class MineIronTest {
                             && bot.getInventory().countItem(Items.RAW_IRON) == 0 && other.player.getHealth() == 20,
                             "Restart, damage or unauthorized pickup");
                     other.player.snapTo(visitorHome, 0, 0);
-                    for (int i = 0; i < 3; i++) level.setBlockAndUpdate(ore.north(i).below(), Blocks.STONE.defaultBlockState());
+                    for (int i = -1; i <= 2; i++) level.setBlockAndUpdate(ore.north(i).below(), Blocks.STONE.defaultBlockState());
                     level.removeBlock(ore.below(8), false);
                 });
+    }
+
+    private static void adjacentHazards(GameTestHelper test, GameTestSequence sequence, SessionManager manager,
+                                        OverheadTest.Viewer owner, OverheadTest.Viewer first,
+                                        OverheadTest.Viewer second, BlockPos ore, BlockState spike,
+                                        ItemStack pick, List<String> failures) {
+        var level = test.getLevel();
+        var slot = manager.task(ID).orElseThrow();
+        var bot = manager.body(ID).orElseThrow();
+        var next = ore.west();
+        var ledge = ore.north(2).below(4);
+        var landing = ore.below(8);
+        var spikeReason = "a hanging spike could fall";
+        var sandReason = "a block or liquid could fall";
+        enum Case { PENDING_EMPTY_FIRST, ACTIVE, OVERLAP, SPIKE_THEN_SAND, SAND_THEN_SPIKE, PAUSED }
+        for (var sample : Case.values()) {
+            boolean pending = sample == Case.PENDING_EMPTY_FIRST;
+            boolean paused = sample == Case.PAUSED;
+            boolean sandFirst = sample == Case.SAND_THEN_SPIKE;
+            boolean sandSecond = sample == Case.SPIKE_THEN_SAND;
+            var firstHazard = sandFirst ? ore.above() : ore.below();
+            var secondHazard = sandSecond ? next.above() : next.below();
+            // At depth four both players are near the sand, but only the second is under the spike.
+            var firstFeet = pending ? landing.south() : sandFirst ? ore.below(4) : landing;
+            var secondFeet = next.below(sandFirst ? 4 : sandSecond ? 3 : 8);
+            var firstReason = sandFirst ? sandReason : spikeReason;
+            var secondReason = sandSecond ? sandReason : spikeReason;
+            Runnable hazards = () -> {
+                level.setBlockAndUpdate(firstHazard, sandFirst ? Blocks.SAND.defaultBlockState() : spike);
+                level.setBlockAndUpdate(secondHazard, sandSecond ? Blocks.SAND.defaultBlockState() : spike);
+            };
+            sequence.thenExecute(() -> {
+                level.removeBlock(ore.below(), false);
+                for (var feet : List.of(ledge, firstFeet, secondFeet))
+                    level.setBlockAndUpdate(feet.below(), Blocks.STONE.defaultBlockState());
+                bot.snapTo(Vec3.atBottomCenterOf(ledge), 0, 0);
+                bot.setOnGround(true);
+                bot.getInventory().setSelectedItem(paused ? ItemStack.EMPTY : pick);
+                first.player.snapTo(Vec3.atBottomCenterOf(firstFeet).add(sample == Case.OVERLAP ? -.4 : 0, 0, 0), 0, 0);
+                second.player.snapTo(Vec3.atBottomCenterOf(secondFeet).add(-.2, 0, 0), 0, 0);
+                for (var viewer : List.of(first, second)) {
+                    viewer.player.setOnGround(true);
+                    viewer.player.setDeltaMovement(Vec3.ZERO);
+                    test.assertTrue(bot.hasLineOfSight(viewer.player) && bot.distanceToSqr(viewer.player) <= 64,
+                            sample + " " + viewer.player.getName().getString() + " not visible");
+                    viewer.literals.clear();
+                }
+                owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore));
+                if (pending) {
+                    hazards.run();
+                    var lock = manager.watch().lockIron(owner.player, slot.begin(UUID.randomUUID()), 2).orElseThrow();
+                    test.assertValueEqual(lock.positions(), List.of(ore, next), "Pending vein");
+                    level.removeBlock(ore.below(), false); // Only the issue-time veto remains on the empty column.
+                } else {
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Dig {mine iron 2}"), 1, owner.message);
+                    if (!paused) hazards.run();
+                }
+                owner.literals.clear();
+            });
+            if (paused) sequence.thenExecuteAfter(2, () -> {
+                test.assertTrue(slot.pause().isPresent(), slot.status());
+                owner.literals.clear();
+                hazards.run();
+            });
+            sequence.thenExecuteAfter(2, () -> {
+                if (!first.literals.equals(pending ? List.of() : List.of("Watch out! " + firstReason + ".")))
+                    failures.add(sample + " first " + first.literals);
+                if (!second.literals.equals(List.of("Watch out! " + secondReason + ".")))
+                    failures.add(sample + " second " + second.literals);
+                if (owner.literals.size() != 1 || !owner.literals.getFirst().contains(firstReason)
+                        || !owner.literals.getFirst().contains(pending ? "stopped checking" : "Mined 0 of 2. Collected 0 items."))
+                    failures.add(sample + " owner " + owner.literals);
+                test.assertTrue(slot.pending().isEmpty() && slot.active().isEmpty() && slot.pause().isEmpty()
+                        && !bot.isSwinging() && breaks == 0 && pick.getDamageValue() == 0
+                        && level.getBlockState(ore).is(Blocks.IRON_ORE) && level.getBlockState(next).is(Blocks.IRON_ORE),
+                        sample + " unsafe task survived or changed the world");
+                level.removeBlock(firstHazard, false);
+                level.removeBlock(secondHazard, false);
+                for (var feet : List.of(ledge, firstFeet, secondFeet)) level.removeBlock(feet.below(), false);
+                bot.getInventory().setSelectedItem(pick);
+            });
+        }
+        sequence.thenExecute(() -> {
+            second.player.setGameMode(GameType.SPECTATOR);
+            for (int i = -1; i <= 2; i++) level.setBlockAndUpdate(next.north(i).below(), Blocks.STONE.defaultBlockState());
+        });
     }
 
     private static void overflow(GameTestHelper test, GameTestSequence sequence, OverheadTest.Viewer owner,

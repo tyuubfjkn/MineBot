@@ -184,7 +184,7 @@ public final class WorldWatch {
         return Optional.ofNullable(targets.get(ticket)).filter(lock -> lock.matches(ticket, bridge, count));
     }
 
-    Observation.Risk obstruction(Ticket pending, ServerPlayer bot, ServerPlayer owner) {
+    TargetLock.Obstruction obstruction(Ticket pending, ServerPlayer bot, ServerPlayer owner) {
         var target = targets.get(pending);
         return target == null ? null : target.obstruction(bot, owner);
     }
