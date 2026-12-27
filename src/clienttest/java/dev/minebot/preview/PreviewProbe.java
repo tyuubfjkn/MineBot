@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
+import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
@@ -69,15 +70,21 @@ public final class PreviewProbe implements ClientModInitializer {
     private static final int ROUNDS = 10;
     private static final String PRIVATE_ONLY = "Use MineBot in a private singleplayer Survival Overworld.";
     // Invoke only the installed pre-publication handler. Never call the networking method itself.
-    private static void beforeLan(MinecraftServer server) throws ReflectiveOperationException {
+    private void beforeLan(MinecraftServer server, UUID companion, boolean client) throws ReflectiveOperationException {
+        check(server.isSameThread() != client && Minecraft.getInstance().isSameThread() == client,
+                "unexpected publication thread");
+        check(!server.isPublished(), "unexpected LAN publication");
         var target = (IntegratedServer) server;
         var handler = java.util.Arrays.stream(IntegratedServer.class.getDeclaredMethods())
                 .filter(m -> m.getName().contains("minebot$beforePublish"))
                 .findFirst().orElseThrow(() -> new IllegalStateException("missing client guard"));
         handler.setAccessible(true);
+        departed = null;
         handler.invoke(target, MinecraftServer.MultiplayerScope.LAN, 0,
                 new CallbackInfoReturnable<Boolean>("publishServer", false));
-        log("pre-publication handler invoked without opening a port");
+        check(companion.equals(departed), "publication handler returned before companion left");
+        check(!server.isPublished(), "unexpected LAN publication");
+        log((client ? "client" : "server") + " pre-publication handler waited for departure without opening a port");
     }
 
     private final String mode = System.getProperty("minebot.probe", "");
@@ -95,6 +102,7 @@ public final class PreviewProbe implements ClientModInitializer {
     private int rounds;
     private UUID identity;
     private UUID second;
+    private volatile UUID departed;
     private volatile Vec3 respawn;
     private volatile Vec3 deathSite;
     private Vec3 origin;
@@ -113,6 +121,7 @@ public final class PreviewProbe implements ClientModInitializer {
         started = System.nanoTime();
         ClientTickEvents.END_CLIENT_TICK.register(this::client);
         ServerTickEvents.END_SERVER_TICK.register(this::server);
+        ServerPlayerEvents.LEAVE.register(player -> departed = player.getUUID());
         ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
             if (world == null || overlay) return;
             String line = message.getString().replace('\n', ' ');
@@ -238,7 +247,7 @@ public final class PreviewProbe implements ClientModInitializer {
         mc.stop();
     }
 
-    private void run(Minecraft mc, Frame f) throws IOException {
+    private void run(Minecraft mc, Frame f) throws IOException, ReflectiveOperationException {
         Bot b = f.bot;
         int age = f.tick - sinceTick;
         UUID expected = f.cheats ? second : identity;
@@ -371,8 +380,13 @@ public final class PreviewProbe implements ClientModInitializer {
             case STATUS_B -> {
                 if (!replies.contains("MineBot") || !replies.contains("HP ")) return;
                 check(!replies.contains("Following"), "second world replayed old task");
+                if (rounds == ROUNDS) {
+                    log("private reopen after client publication guard restored companion");
+                    finish(mc, null);
+                    return;
+                }
                 log("verified A->B " + ++rounds + "/" + ROUNDS);
-                if (rounds == 1 || rounds == ROUNDS) {
+                if (rounds == 1 || rounds >= ROUNDS - 1) {
                     request.set(Fixture.STAND_NEAR);
                     advance(Phase.STAND_NEAR);
                 } else switchTo(mc, A);
@@ -383,9 +397,10 @@ public final class PreviewProbe implements ClientModInitializer {
             }
             case ACTIVE_TASK -> {
                 if (b == null || !visible(mc, b, "Following")) return;
-                if (rounds < ROUNDS) switchTo(mc, A);
+                if (rounds == 1) switchTo(mc, A);
                 else {
-                    request.set(Fixture.BEFORE_LAN);
+                    if (rounds == ROUNDS) beforeLan(f.server, b.id, true);
+                    else request.set(Fixture.BEFORE_LAN);
                     advance(Phase.BEFORE_LAN);
                 }
             }
@@ -394,7 +409,11 @@ public final class PreviewProbe implements ClientModInitializer {
             }
             case BLOCKED -> {
                 check(b == null, "admitted after pre-publication shutdown");
-                if (age >= 40 && replies.lines().anyMatch(PRIVATE_ONLY::equals)) finish(mc, null);
+                if (age < 40 || replies.lines().noneMatch(PRIVATE_ONLY::equals)) return;
+                // Logout verification is asynchronous. Require a settled receipt before reopening.
+                if (!Files.readString(world.resolve("minebot").resolve(second + ".state")).contains(" LEFT ")) return;
+                log("publication guard rejected join and saved LEFT in round " + rounds);
+                switchTo(mc, rounds == ROUNDS ? B : A);
             }
             case FINISH -> {
                 if (b == null && age >= 8) finish(mc, null);
@@ -654,9 +673,7 @@ public final class PreviewProbe implements ClientModInitializer {
                 } else if (action == Fixture.STAND_NEAR) {
                     host.teleportTo(bot.getX() + 2.5, bot.getY(), bot.getZ());
                 } else if (action == Fixture.BEFORE_LAN) {
-                    check(!server.isPublished(), "unexpected LAN publication");
-                    beforeLan(server);
-                    check(!server.isPublished(), "unexpected LAN publication");
+                    beforeLan(server, bot.getUUID(), false);
                 } else if (action == Fixture.DAMAGE) {
                     bot.getInventory().setItem(3, new ItemStack(Items.DIAMOND, 3));
                     bot.getFoodData().setFoodLevel(14);

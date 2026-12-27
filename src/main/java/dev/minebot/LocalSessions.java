@@ -21,14 +21,14 @@ import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.storage.LevelResource;
 import org.slf4j.LoggerFactory;
 
-/** One integrated server instance. Only the publish veto crosses threads. */
+/** One integrated server instance. All session state belongs to the server thread. */
 final class LocalSessions {
     private final MinecraftServer server;
     private final Path world;
     private final NameAndId host;
     private final UUID originalOwner;
     private Connection connection;
-    private volatile boolean disabled;
+    private boolean disabled;
     private WorldLease lease;
     private ServerPlayer requester;
     private String selector;
@@ -177,8 +177,8 @@ final class LocalSessions {
     }
 
     void beforeLan() {
-        disabled = true;
-        // Like vanilla halt(), wait for removal on the server thread, never for disk I/O.
+        // Revoke and remove together, never between two owner checks in a running tick.
+        // Publication waits for removal on the server thread, never for disk I/O.
         if (server.isRunning() && !server.isStopped()) server.executeBlocking(this::close);
     }
 
