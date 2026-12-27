@@ -34,6 +34,17 @@ class BotRegistryTest {
             || binding.body().equals(uuid(99)) ? BotRegistry.Verdict.CONFLICT
             : binding.name().equals("Unknown") ? BotRegistry.Verdict.UNKNOWN : BotRegistry.Verdict.VERIFIED;
 
+    @Test void dedicatedRegistryCannotUseLocalControls() throws IOException {
+        Path file = config(row(11, owner, 21, "Scout"));
+        try (var store = ProfileStore.open(root)) {
+            var registry = BotRegistry.load(file, "fixture", store, guard);
+            assertTrue(registry.localRoster(owner).isEmpty());
+            assertThrows(IllegalArgumentException.class, () -> registry.addLocal(owner));
+            assertThrows(IllegalArgumentException.class, () -> registry.renameLocal(owner, scout, "Other"));
+            assertEquals(List.of(scout), registry.resolve(owner, "Scout"));
+        }
+    }
+
     @Test void rejectIdentityCollision() throws Exception {
         Path file = config(row(11, owner, 21, "Scout"), row(12, owner, 22, "RealPlayer"),
             row(13, owner, 23, "Copy"), row(14, friend, 23, "Twin"), row(15, owner, 25, "ALL"),

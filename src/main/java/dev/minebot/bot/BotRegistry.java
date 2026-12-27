@@ -11,7 +11,12 @@ import java.util.concurrent.CompletionStage;
 /** One registration table for one save. Command callers supply authenticated owner UUIDs. */
 public final class BotRegistry {
     public record Camp(String dimension, int x, int y, int z) {}
-    public record Binding(BotId id, UUID owner, UUID body, String name, Camp camp) {}
+    public record Binding(BotId id, UUID owner, UUID body, String name, Camp camp, String defaultName) {
+        public Binding(BotId id, UUID owner, UUID body, String name, Camp camp) {
+            this(id, owner, body, name, camp,
+                    LocalRegistration.CAMP.equals(camp) ? LocalRegistration.DEFAULT_NAME : name);
+        }
+    }
     public enum Verdict { VERIFIED, CONFLICT, UNKNOWN }
 
     /**
@@ -41,10 +46,19 @@ public final class BotRegistry {
             throws IOException {
         if (world == null || world.isBlank()) throw new IllegalArgumentException("Missing world key");
         var table = new BotRegistry(profiles, guard);
+        if (botsJson.endsWith("minebot/" + LocalRegistration.FILE)) {
+            for (var binding : LocalRegistration.load(botsJson, world, profiles)) {
+                // The current alias may conflict with a guest. Only the authenticated local
+                // rename path can repair it. A compromised internal identity blocks admission.
+                if (guard.check(binding, binding.name()) != Verdict.VERIFIED)
+                    throw new IOException("Local companion identity unavailable");
+                table.registerLocal(binding);
+            }
+            return table;
+        }
         var claims = new HashMap<UUID, Integer>();
         var knownOwners = new HashSet<UUID>();
         var candidates = new ArrayList<Binding>();
-        boolean local = botsJson.endsWith("minebot/" + LocalRegistration.FILE);
         for (JsonElement element : ProfileStore.readRows(botsJson, "bots")) {
             if (!element.isJsonObject()) continue;
             var row = element.getAsJsonObject();
@@ -63,8 +77,7 @@ public final class BotRegistry {
             if (name != null) table.reservedNames.merge(key(name), 1, Integer::sum);
             if (id == null || body == null || owner == null || name == null
                     || !name.matches("[A-Za-z0-9_-]{1,16}") || key(name).equals("all")) continue;
-            Camp camp = local && LocalRegistration.CAMP.dimension().equals(string(row, "camp"))
-                    ? LocalRegistration.CAMP : readCamp(row.get("camp"));
+            Camp camp = readCamp(row.get("camp"));
             if (camp != null) candidates.add(new Binding(new BotId(id), owner, body, name, camp));
         }
         for (Binding b : candidates) {
@@ -126,7 +139,7 @@ public final class BotRegistry {
     }
 
     private boolean available(Binding binding, String name) {
-        boolean reserved = reservedNames.containsKey(key(name)) && !key(binding.name()).equals(key(name));
+        boolean reserved = reservedNames.containsKey(key(name)) && (local(binding) || !key(binding.name()).equals(key(name)));
         return !reserved && profiles.aliasAvailable(binding.id(), name) && guard.check(binding, name) == Verdict.VERIFIED;
     }
 
@@ -163,11 +176,11 @@ public final class BotRegistry {
     }
 
     /** Keep registered names reserved even if a damaged profile prevents command routing. */
-    public boolean reserves(String name) {
+    public synchronized boolean reserves(String name) {
         return reservedNames.containsKey(key(name));
     }
 
-    public boolean reserves(UUID body) {
+    public synchronized boolean reserves(UUID body) {
         return reservedBodies.contains(body);
     }
 
@@ -177,8 +190,6 @@ public final class BotRegistry {
 
     private CompletionStage<Void> save(Binding b, String alias, String skin) {
         String current = alias == null ? defaultName(b) : alias(alias);
-        if (local(b) && alias != null && !LocalRegistration.fitsProfile(b.id(), current))
-            throw new IllegalArgumentException("Companion alias too long");
         if (!available(b, current)) throw unavailable();
         return profiles.saveAsync(b.id(), alias, skin);
     }
@@ -194,7 +205,49 @@ public final class BotRegistry {
     }
 
     public static String defaultName(Binding binding) {
-        return local(binding) ? LocalRegistration.DEFAULT_NAME : binding.name();
+        return binding.defaultName();
+    }
+
+    private void registerLocal(Binding b) {
+        owners.computeIfAbsent(b.owner(), ignored -> new ArrayList<>()).add(b);
+        bindings.put(b.id(), b);
+        reservedNames.put(key(b.name()), 1);
+        reservedBodies.add(b.body());
+    }
+
+    /** Host panel only. Includes an alias that can no longer route commands after a name collision. */
+    public synchronized Map<BotId, String> localRoster(UUID owner) {
+        var roster = new LinkedHashMap<BotId, String>();
+        for (Binding b : owners.getOrDefault(owner, List.of())) {
+            if (!local(b) || profiles.disabled(b.id())) continue;
+            String alias = profiles.get(b.id()).alias();
+            roster.put(b.id(), alias == null ? defaultName(b) : alias);
+        }
+        return Collections.unmodifiableMap(roster);
+    }
+
+    /** Caller authenticates the local host and requires an offline target. */
+    public synchronized CompletionStage<Void> renameLocal(UUID owner, BotId id, String alias) {
+        Binding b = bindings.get(id);
+        if (b == null || !local(b) || !b.owner().equals(owner)
+                || guard.check(b, b.name()) != Verdict.VERIFIED) throw unavailable();
+        return save(b, alias, profiles.get(id).skin());
+    }
+
+    /** Only the authenticated local host may request the second slot. No admission is implied. */
+    public synchronized CompletionStage<BotId> addLocal(UUID owner) {
+        var owned = owners.getOrDefault(owner, List.of());
+        if (owned.size() != 1 || !local(owned.getFirst())) throw unavailable();
+        Binding next = LocalRegistration.second(owner);
+        if (!available(next, next.defaultName())) throw unavailable();
+        return profiles.appendLocal(next).thenApply(ignored -> {
+            synchronized (this) {
+                // The writer never consults the live world. Routing rechecks the current guard.
+                if (profiles.disabled(next.id())) throw unavailable();
+                registerLocal(next);
+                return next.id();
+            }
+        });
     }
 
     /** A null nickname restores the default command name. Each edit preserves the other appearance field. */

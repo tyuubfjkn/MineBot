@@ -3,22 +3,22 @@ package dev.minebot.bot;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import dev.minebot.bot.BotRegistry.Binding;
+import dev.minebot.bot.ProfileStore.Profile;
+import dev.minebot.skin.SkinCatalog;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.List;
-import java.util.Locale;
-import java.util.Set;
-import java.util.UUID;
+import java.util.*;
 import net.minecraft.SharedConstants;
 import net.minecraft.world.level.storage.LevelResource;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 import static java.nio.file.StandardOpenOption.CREATE_NEW;
 
-/** Worker-only. The caller authenticates a local join and serializes opens with world shutdown. */
+/** All filesystem access is worker-only. The caller authenticates the host and serializes world opens. */
 public final class LocalRegistration {
     static final String DEFAULT_NAME = "MineBot";
+    private static final String SECOND_NAME = "Nova";
     static final String FILE = "local.json";
     private static final int MAX_DOCUMENT_BYTES = 64 * 1024;
     // Deliberately not a valid dimension identifier in an operator's bots.json.
@@ -33,38 +33,66 @@ public final class LocalRegistration {
         Path dir = world.resolve("minebot");
         Path file = dir.resolve(FILE);
         Path profiles = dir.resolve("profiles.json");
-        boolean create = Files.notExists(dir, NOFOLLOW_LINKS);
-        if (create && !DEFAULT_NAME.toLowerCase(Locale.ROOT).equals(selector.toLowerCase(Locale.ROOT)))
-            throw invalid();
-        if (!create && !directory(dir)) throw invalid();
-        var document = create ? null : read(file);
-        UUID id = create ? UUID.randomUUID() : readId(document);
-        var binding = binding(id, owner);
-        var expected = document(world.getFileName().toString(), binding);
-        checkPlayerDirectories(world, create ? null : binding);
-        if (create) {
-            if (!BodyIdentity.unused(world, binding)) throw invalid();
+        if (Files.notExists(dir, NOFOLLOW_LINKS)) {
+            if (!DEFAULT_NAME.toLowerCase(Locale.ROOT).equals(selector.toLowerCase(Locale.ROOT))) throw invalid();
+            var first = binding(UUID.randomUUID(), owner, DEFAULT_NAME);
+            checkPlayerDirectories(world, List.of());
+            if (!BodyIdentity.unused(world, first)) throw invalid();
             // Exclusive directory creation is the claim. A partial write stays quarantined.
             Files.createDirectory(dir);
-            Files.writeString(profiles, profile(id, null).toString(), CREATE_NEW);
-            Files.writeString(file, expected.toString(), CREATE_NEW);
+            var rows = new JsonArray();
+            rows.add(ProfileStore.row(first.id(), new Profile(null, null)));
+            Files.writeString(profiles, ProfileStore.document(rows).toString(), CREATE_NEW);
+            Files.writeString(file, document(world, List.of(first)).toString(), CREATE_NEW);
         } else {
-            // Gson's numeric equality can round fractional values to an integer.
-            if (!expected.equals(document)
-                    || !expected.get("schema").toString().equals(document.get("schema").toString())
-                    || !expected.get("dataVersion").toString().equals(document.get("dataVersion").toString()))
-                throw invalid();
-            var allowed = Set.of(FILE, "profiles.json", "profiles.lock", binding.body() + ".state");
-            try (var contents = Files.newDirectoryStream(dir)) {
-                for (Path path : contents) {
-                    if (!allowed.contains(path.getFileName().toString())
-                            || !Files.isRegularFile(path, NOFOLLOW_LINKS)) throw invalid();
-                }
+            var saved = inspect(world);
+            boolean found = false;
+            for (var b : saved.bindings()) {
+                if (!owner.equals(b.owner()) || !new BodySave(world, b).available()) throw invalid();
+                String alias = saved.profiles().get(b.id()).alias();
+                String name = alias == null ? b.defaultName() : alias;
+                found |= BotRegistry.key(name).equals(BotRegistry.key(selector));
             }
-            checkAlias(read(profiles), id, selector);
-            if (!new BodySave(world, binding).available()) throw invalid();
+            if (!found) throw invalid();
         }
         return file;
+    }
+
+    private record Snapshot(List<Binding> bindings, Map<BotId, Profile> profiles) {}
+
+    /** Revalidate the exact registration and its profiles under the world writer lock. */
+    static List<Binding> load(Path file, String key, ProfileStore profiles) throws IOException {
+        file = file.toAbsolutePath().normalize();
+        var world = file.getParent().getParent();
+        if (!key.equals(world.getFileName().toString())) throw invalid();
+        var saved = inspect(world);
+        profiles.bindLocal(file, saved.bindings(), saved.profiles());
+        return saved.bindings();
+    }
+
+    private static Snapshot inspect(Path world) throws IOException {
+        Path dir = world.resolve("minebot");
+        if (!directory(world) || !directory(dir)) throw invalid();
+        var bindings = readBindings(world, read(dir.resolve(FILE)));
+        var allowed = new HashSet<>(Set.of(FILE, "profiles.json", "profiles.lock"));
+        for (var b : bindings) allowed.add(b.body() + ".state");
+        try (var contents = Files.newDirectoryStream(dir)) {
+            for (Path path : contents) {
+                if (!allowed.contains(path.getFileName().toString())
+                        || !Files.isRegularFile(path, NOFOLLOW_LINKS)) throw invalid();
+            }
+        }
+        checkPlayerDirectories(world, bindings);
+        return new Snapshot(bindings, readProfiles(read(dir.resolve("profiles.json")), bindings));
+    }
+
+    /** A previous failed append or external repair must not be undone by a queued nickname or skin edit. */
+    static void requireUnchanged(Path file, List<Binding> bindings, JsonObject profiles) throws IOException {
+        var dir = file.toAbsolutePath().normalize().getParent();
+        var world = dir.getParent();
+        if (!directory(world) || !directory(dir)
+                || !readBindings(world, read(dir.resolve(FILE))).equals(bindings)
+                || !read(file).equals(profiles)) throw invalid();
     }
 
     private static boolean directory(Path dir) throws IOException {
@@ -76,75 +104,130 @@ public final class LocalRegistration {
         return ProfileStore.readObject(file);
     }
 
-    private static UUID readId(JsonObject document) throws IOException {
-        var bots = document.get("bots");
-        if (bots == null || !bots.isJsonArray() || bots.getAsJsonArray().size() != 1
-                || !(bots.getAsJsonArray().get(0) instanceof JsonObject row)) throw invalid();
-        UUID id = BotRegistry.parseUuid(BotRegistry.string(row, "id"));
-        if (id == null || id.version() != 4 || id.variant() != 2) throw invalid();
-        return id;
+    private static List<Binding> readBindings(Path world, JsonObject doc) throws IOException {
+        if (!(doc.get("bots") instanceof JsonArray bots) || bots.isEmpty() || bots.size() > 2) throw invalid();
+        var bindings = new ArrayList<Binding>();
+        for (var element : bots) {
+            if (!(element instanceof JsonObject row)) throw invalid();
+            UUID id = BotRegistry.parseUuid(BotRegistry.string(row, "id"));
+            UUID owner = BotRegistry.parseUuid(BotRegistry.string(row, "owner"));
+            if (id == null || id.version() != 4 || id.variant() != 2 || owner == null
+                    || !bindings.isEmpty() && !owner.equals(bindings.getFirst().owner())) throw invalid();
+            bindings.add(binding(id, owner, bindings.isEmpty() ? DEFAULT_NAME : SECOND_NAME));
+        }
+        var expected = document(world, bindings);
+        // Gson's numeric equality can round fractional values to an integer.
+        if (!expected.equals(doc)
+                || !expected.get("schema").toString().equals(doc.get("schema").toString())
+                || !expected.get("dataVersion").toString().equals(doc.get("dataVersion").toString())) throw invalid();
+        return List.copyOf(bindings);
     }
 
-    private static Binding binding(UUID id, UUID owner) throws IOException {
+    private static Binding binding(UUID id, UUID owner, String defaultName) throws IOException {
         UUID body = new UUID((id.getMostSignificantBits() & ~0xf000L) | 0x8000L, id.getLeastSignificantBits());
         String name = "MB-" + id.toString().replace("-", "").substring(0, 13);
         if (owner.equals(id) || owner.equals(body)) throw invalid();
-        return new Binding(new BotId(id), owner, body, name, CAMP);
+        return new Binding(new BotId(id), owner, body, name, CAMP, defaultName);
     }
 
-    private static JsonObject document(String world, Binding b) {
+    static Binding second(UUID owner) {
+        try {
+            return binding(UUID.randomUUID(), owner, SECOND_NAME);
+        } catch (IOException collision) {
+            throw new IllegalArgumentException("Identity conflict", collision);
+        }
+    }
+
+    /** Serialized on the profile writer. The first body may be ACTIVE. Never inspect or claim it. */
+    static void append(Path world, List<Binding> pair, Map<BotId, Profile> proposed) throws IOException {
+        var first = pair.getFirst();
+        var next = pair.getLast();
+        var expected = new Snapshot(List.of(first), Map.of(first.id(), proposed.get(first.id())));
+        if (!inspect(world).equals(expected) || !BodyIdentity.unused(world, next)) throw invalid();
+        var dir = world.resolve("minebot");
+        var rows = new JsonArray();
+        for (var b : pair) rows.add(ProfileStore.row(b.id(), proposed.get(b.id())));
+        // The registration is the commit point. A crash in between leaves a surplus profile,
+        // which cannot be distinguished from a lost registration. Quarantine it on next open.
+        ProfileStore.replace(dir.resolve("profiles.json"), ProfileStore.document(rows));
+        ProfileStore.replace(dir.resolve(FILE), document(world, pair));
+    }
+
+    private static JsonObject document(Path world, List<Binding> bindings) {
         var doc = new JsonObject();
         var version = SharedConstants.getCurrentVersion();
         doc.addProperty("schema", 1);
         doc.addProperty("game", version.id());
         doc.addProperty("dataVersion", version.dataVersion().version());
-        var row = new JsonObject();
-        row.addProperty("world", world);
-        row.addProperty("owner", b.owner().toString());
-        row.addProperty("id", b.id().value().toString());
-        row.addProperty("body", b.body().toString());
-        row.addProperty("name", b.name());
-        row.addProperty("camp", CAMP.dimension());
         var bots = new JsonArray();
-        bots.add(row);
+        for (Binding b : bindings) {
+            var row = new JsonObject();
+            row.addProperty("world", world.getFileName().toString());
+            row.addProperty("owner", b.owner().toString());
+            row.addProperty("id", b.id().value().toString());
+            row.addProperty("body", b.body().toString());
+            row.addProperty("name", b.name());
+            row.addProperty("camp", CAMP.dimension());
+            if (b.defaultName().equals(SECOND_NAME)) row.addProperty("default", SECOND_NAME);
+            bots.add(row);
+        }
         doc.add("bots", bots);
         return doc;
     }
 
-    private static JsonObject profile(UUID id, String alias) {
-        var row = new JsonObject();
-        row.addProperty("id", id.toString());
-        row.addProperty("alias", alias);
-        row.addProperty("skin", (String) null);
-        var rows = new JsonArray();
-        rows.add(row);
-        var doc = new JsonObject();
-        doc.add("profiles", rows);
-        return doc;
-    }
-
-    /** Match the normalized, JSON-escaped UTF-8 bytes that ProfileStore will persist. */
-    static boolean fitsProfile(BotId id, String alias) {
-        return alias.length() <= MAX_DOCUMENT_BYTES
-                && profile(id.value(), alias).toString().getBytes(StandardCharsets.UTF_8).length <= MAX_DOCUMENT_BYTES;
-    }
-
-    private static void checkAlias(JsonObject doc, UUID id, String selector) throws IOException {
-        var rows = doc.get("profiles");
-        if (rows == null || !rows.isJsonArray() || rows.getAsJsonArray().size() != 1
-                || !(rows.getAsJsonArray().get(0) instanceof JsonObject row)) throw invalid();
-        String alias = BotRegistry.string(row, "alias");
-        if (!profile(id, alias).equals(doc)) throw invalid();
+    private static Map<BotId, Profile> readProfiles(JsonObject doc, List<Binding> bindings) throws IOException {
+        if (doc.size() != 1 || !(doc.get("profiles") instanceof JsonArray rows)
+                || rows.size() != bindings.size()) throw invalid();
+        var profiles = new HashMap<BotId, Profile>();
         try {
-            String current = alias == null ? DEFAULT_NAME : BotRegistry.alias(alias);
-            if (!BotRegistry.key(current).equals(BotRegistry.key(selector))) throw invalid();
+            for (var element : rows) {
+                if (!(element instanceof JsonObject row)) throw invalid();
+                UUID uuid = BotRegistry.parseUuid(BotRegistry.string(row, "id"));
+                if (uuid == null) throw invalid();
+                var id = new BotId(uuid);
+                var profile = ProfileStore.localProfile(row);
+                if (!row.equals(ProfileStore.row(id, profile)) || profiles.put(id, profile) != null) throw invalid();
+            }
+            checkProfiles(bindings, profiles);
+            return Map.copyOf(profiles);
         } catch (IllegalArgumentException malformed) {
             throw invalid();
         }
     }
 
+    /** Reserve defaults even while renamed. Count the exact escaped bytes including both cached skins. */
+    static void checkProfiles(List<Binding> bindings, Map<BotId, Profile> profiles) {
+        var names = new HashSet<String>();
+        var rows = new JsonArray();
+        if (profiles.size() != bindings.size()) throw new IllegalArgumentException("Unexpected profile");
+        for (var b : bindings) {
+            var p = profiles.get(b.id());
+            if (p == null) throw new IllegalArgumentException("Missing profile");
+            String standard = BotRegistry.key(b.defaultName());
+            if (!names.add(BotRegistry.key(b.name())) || !names.add(standard))
+                throw new IllegalArgumentException("Name conflict");
+            if (p.alias() != null) {
+                String alias = BotRegistry.key(p.alias());
+                if (!standard.equals(alias) && !names.add(alias)) throw new IllegalArgumentException("Alias conflict");
+            }
+            var t = p.texture();
+            if (p.skin() != null && !SkinCatalog.valid(p.skin())) throw new IllegalArgumentException("Invalid skin");
+            if (t != null && (t.source() == null || t.source().equals(new UUID(0, 0))
+                    || !validText(t.value(), 8192) || !validText(t.signature(), 2048)))
+                throw new IllegalArgumentException("Invalid local appearance");
+            rows.add(ProfileStore.row(b.id(), p));
+        }
+        if (ProfileStore.document(rows).toString().getBytes(StandardCharsets.UTF_8).length > MAX_DOCUMENT_BYTES)
+            throw new IllegalArgumentException("Local profiles too large");
+    }
+
+    private static boolean validText(String value, int limit) {
+        return value != null && !value.isBlank() && value.length() <= limit
+                && value.codePoints().noneMatch(c -> Character.getType(c) == Character.SURROGATE);
+    }
+
     // Losing the whole minebot directory must not allow a second body beside an orphaned v8 save.
-    private static void checkPlayerDirectories(Path world, Binding known) throws IOException {
+    private static void checkPlayerDirectories(Path world, List<Binding> known) throws IOException {
         for (String directory : List.of(LevelResource.PLAYER_OLD_DATA_DIR.id(), LevelResource.PLAYER_DATA_DIR.id(),
                 LevelResource.PLAYER_STATS_DIR.id(), LevelResource.PLAYER_ADVANCEMENTS_DIR.id(), "playerdata")) {
             Path dir = world.resolve(directory);
@@ -159,10 +242,10 @@ public final class LocalRegistration {
                     // A logout receipt covers the current .dat only. Vanilla may also open the
                     // backup, stats (including legacy name-based stats) and advancements.
                     if (id != null && id.version() == 8) {
-                        if (known == null || !id.equals(known.body()) || !Files.isRegularFile(path, NOFOLLOW_LINKS))
+                        if (known.stream().noneMatch(b -> id.equals(b.body())) || !Files.isRegularFile(path, NOFOLLOW_LINKS))
                             throw invalid();
-                    } else if (known != null && directory.equals(LevelResource.PLAYER_STATS_DIR.id())
-                            && name.equalsIgnoreCase(known.name() + ".json")
+                    } else if (directory.equals(LevelResource.PLAYER_STATS_DIR.id())
+                            && known.stream().anyMatch(b -> name.equalsIgnoreCase(b.name() + ".json"))
                             && !Files.isRegularFile(path, NOFOLLOW_LINKS)) throw invalid();
                 }
             }

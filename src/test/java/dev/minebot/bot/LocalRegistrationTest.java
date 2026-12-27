@@ -7,6 +7,8 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.nbt.CompoundTag;
@@ -35,6 +37,14 @@ class LocalRegistrationTest {
 
     private BotRegistry registry(Path file, ProfileStore profiles) throws IOException {
         return BotRegistry.load(file, world.getFileName().toString(), profiles, new BodyIdentity(world));
+    }
+
+    private CompletableFuture<Void> pauseWriter(ProfileStore profiles) throws ReflectiveOperationException {
+        var gate = new CompletableFuture<Void>();
+        var writer = ProfileStore.class.getDeclaredField("writer");
+        writer.setAccessible(true);
+        ((java.util.concurrent.Executor) writer.get(profiles)).execute(gate::join);
+        return gate;
     }
 
     @Test void wrongNameDoesNotCreate() {
@@ -104,6 +114,225 @@ class LocalRegistrationTest {
         }
         assertEquals(file, open("MineBot"));
         assertThrows(IOException.class, () -> open("小星"));
+    }
+
+    @Test void validSkinReopens() throws IOException {
+        Path file = open("MineBot");
+        var texture = new ProfileStore.Texture(UUID.randomUUID(), "value", "signature");
+        BotId id;
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(file, profiles);
+            id = registry.resolve(owner, "MineBot").getFirst();
+            profiles.saveTexture(id, "Copper", texture);
+            registry.rename(owner, id, "Atlas");
+        }
+        assertEquals(file, open("Atlas"));
+        try (var profiles = ProfileStore.open(world)) {
+            assertEquals(new ProfileStore.Profile("Atlas", "Copper", texture), profiles.get(id));
+        }
+        Path metadata = file.resolveSibling("profiles.json");
+        var doc = ProfileStore.readObject(metadata);
+        doc.getAsJsonArray("profiles").get(0).getAsJsonObject().getAsJsonObject("texture").remove("signature");
+        rejectUnchanged(metadata, doc.toString());
+    }
+
+    @Test void localAliasCannotBeItsInternalName() throws IOException {
+        Path file = open("MineBot");
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(file, profiles);
+            var id = registry.resolve(owner, "MineBot").getFirst();
+            String internal = registry.binding(owner, id).name();
+            assertThrows(IllegalArgumentException.class, () -> registry.rename(owner, id, internal));
+        }
+    }
+
+    @Test void addOnceAndResumeBoth() throws Exception {
+        Path file = open("MineBot");
+        var first = loggedOut(file);
+        Path state = file.resolveSibling(first.body() + ".state");
+        Path data = world.resolve(LevelResource.PLAYER_DATA_DIR.id()).resolve(first.body() + ".dat");
+        byte[] receipt = Files.readAllBytes(state), inventory = Files.readAllBytes(data);
+        var texture = new ProfileStore.Texture(UUID.randomUUID(), "value", "signature");
+        BotRegistry.Binding second;
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(file, profiles);
+            profiles.saveTexture(first.id(), "Copper", texture);
+            registry.rename(owner, first.id(), "Atlas");
+            var gate = pauseWriter(profiles);
+            CompletableFuture<BotId> adding;
+            try {
+                adding = registry.addLocal(owner).toCompletableFuture();
+                assertFalse(adding.isDone());
+                assertEquals(List.of(first.id()), registry.resolve(owner, "all"));
+                assertThrows(IllegalArgumentException.class, () -> registry.addLocal(owner));
+                assertThrows(IllegalArgumentException.class, () -> registry.rename(owner, first.id(), "Nova"));
+            } finally {
+                gate.complete(null);
+            }
+            second = registry.binding(owner, adding.join());
+            assertTrue(BodyIdentity.synthetic(second));
+            assertNotEquals(first.body(), second.body());
+            assertTrue(registry.reserves(second.body()));
+            assertTrue(registry.reserves(second.name()));
+            assertEquals(List.of(first.id(), second.id()), registry.resolve(owner, "Atlas,Nova"));
+            assertThrows(IllegalArgumentException.class, () -> registry.addLocal(owner));
+            registry.rename(owner, second.id(), "小星");
+            assertThrows(IllegalArgumentException.class, () -> registry.rename(owner, first.id(), "ＮＯＶＡ"));
+            assertThrows(IllegalArgumentException.class, () -> registry.rename(owner, second.id(), "minebot"));
+            assertThrows(IllegalArgumentException.class, () -> registry.rename(owner, first.id(), second.name()));
+            assertThrows(IllegalArgumentException.class, () -> registry.rename(owner, first.id(), "小星"));
+        }
+        assertArrayEquals(receipt, Files.readAllBytes(state));
+        assertArrayEquals(inventory, Files.readAllBytes(data));
+        assertEquals(file, open("Atlas"));
+        assertEquals(file, open("小星"));
+        assertThrows(IOException.class, () -> open("Nova"));
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(file, profiles);
+            assertEquals(first, registry.binding(owner, first.id()));
+            assertEquals(second, registry.binding(owner, second.id()));
+            assertEquals(new ProfileStore.Profile("Atlas", "Copper", texture), profiles.get(first.id()));
+            assertEquals(List.of("Atlas", "小星"), List.copyOf(registry.localRoster(owner).values()));
+            assertThrows(IllegalArgumentException.class, () -> registry.addLocal(owner));
+            registry.renameLocal(owner, second.id(), null).toCompletableFuture().join();
+            assertEquals(List.of(second.id()), registry.resolve(owner, "Nova"));
+        }
+        assertEquals(file, open("Nova"));
+    }
+
+    @Test void collisionOrForeignSaveFailsClosed() throws IOException {
+        Path file = open("MineBot");
+        byte[] before = Files.readAllBytes(file);
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(file, profiles);
+            var first = registry.resolve(owner, "MineBot").getFirst();
+            registry.rename(owner, first, "Ｎｏｖａ");
+            assertThrows(IllegalArgumentException.class, () -> registry.addLocal(owner));
+            assertEquals(List.of(first), registry.resolve(owner, "Nova"));
+            registry.rename(owner, first, null);
+            assertThrows(IllegalArgumentException.class, () -> registry.addLocal(UUID.randomUUID()));
+            var orphan = Files.writeString(file.resolveSibling(UUID.randomUUID() + ".state"), "foreign");
+            assertThrows(CompletionException.class, () -> registry.addLocal(owner).toCompletableFuture().join());
+            assertEquals("foreign", Files.readString(orphan));
+            assertArrayEquals(before, Files.readAllBytes(file));
+            Files.delete(orphan);
+            assertEquals(List.of(first), registry.resolve(owner, "all"));
+            registry.addLocal(owner).toCompletableFuture().join();
+        }
+        String pair = Files.readString(file);
+        var doc = ProfileStore.readObject(file);
+        var rows = doc.getAsJsonArray("bots");
+        rows.get(1).getAsJsonObject().addProperty("owner", UUID.randomUUID().toString());
+        rejectUnchanged(file, doc.toString());
+        rows.set(1, rows.get(0));
+        rejectUnchanged(file, doc.toString());
+        Files.writeString(file, pair);
+        Path metadata = file.resolveSibling("profiles.json");
+        doc = ProfileStore.readObject(metadata);
+        rows = doc.getAsJsonArray("profiles");
+        rows.get(1).getAsJsonObject().addProperty("alias", "ＭｉｎｅＢｏｔ");
+        rejectUnchanged(metadata, doc.toString());
+        rows.remove(1);
+        rejectUnchanged(metadata, doc.toString());
+    }
+
+    @Test void activeFirstIsNotReopenedByAppend() throws IOException {
+        Path file = open("MineBot");
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(file, profiles);
+            var first = registry.binding(owner, registry.resolve(owner, "MineBot").getFirst());
+            var save = new BodySave(world, first);
+            var claim = save.claim();
+            var state = file.resolveSibling(first.body() + ".state");
+            String active = Files.readString(state);
+            registry.addLocal(owner).toCompletableFuture().join();
+            assertEquals(active, Files.readString(state));
+            save.cancel(claim);
+        }
+        assertEquals(file, open("Nova"));
+    }
+
+    @Test void queuedAddCannotCreateCompanionAfterCloseStarts() throws Exception {
+        Path file = open("MineBot");
+        byte[] original = Files.readAllBytes(file);
+        var profiles = ProfileStore.open(world);
+        var registry = registry(file, profiles);
+        var first = registry.resolve(owner, "MineBot").getFirst();
+        var gate = pauseWriter(profiles);
+        var adding = registry.addLocal(owner).toCompletableFuture();
+        var closing = CompletableFuture.runAsync(profiles::close);
+        try {
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
+            while (!profiles.disabled(first) && System.nanoTime() < deadline) Thread.sleep(1);
+            assertTrue(registry.localRoster(owner).isEmpty());
+        } finally {
+            gate.complete(null);
+            closing.join();
+        }
+        assertThrows(CompletionException.class, adding::join);
+        assertArrayEquals(original, Files.readAllBytes(file));
+        assertEquals(file, open("MineBot"));
+    }
+
+    @Test void partialOrReplacedMetadataIsNotOverwrittenByALaterEdit() throws IOException {
+        Path file = open("MineBot");
+        var profiles = ProfileStore.open(world);
+        var registry = registry(file, profiles);
+        var first = registry.resolve(owner, "MineBot").getFirst();
+        Path metadata = file.resolveSibling("profiles.json");
+        var doc = ProfileStore.readObject(metadata);
+        var rows = doc.getAsJsonArray("profiles");
+        var orphan = rows.get(0).getAsJsonObject().deepCopy();
+        orphan.addProperty("id", UUID.randomUUID().toString());
+        rows.add(orphan);
+        Files.writeString(metadata, doc.toString());
+        var write = registry.renameLocal(owner, first, "Atlas").toCompletableFuture();
+        assertThrows(CompletionException.class, profiles::close);
+        assertThrows(CompletionException.class, write::join);
+        assertEquals(doc.toString(), Files.readString(metadata));
+        assertThrows(IOException.class, () -> open("MineBot"));
+    }
+
+    @Test void localRenameRepairsOnlyExternalAliasConflicts() throws IOException {
+        Path file = open("MineBot");
+        var blocked = new java.util.HashSet<String>();
+        blocked.add("MineBot");
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = BotRegistry.load(file, world.getFileName().toString(), profiles,
+                    (b, name) -> blocked.contains(name) || blocked.contains(b.name())
+                            ? BotRegistry.Verdict.CONFLICT : BotRegistry.Verdict.VERIFIED);
+            var roster = registry.localRoster(owner);
+            var first = roster.keySet().iterator().next();
+            assertEquals("MineBot", roster.get(first));
+            assertTrue(registry.localRoster(UUID.randomUUID()).isEmpty());
+            assertThrows(IllegalArgumentException.class, () -> registry.resolve(owner, "MineBot"));
+            assertThrows(IllegalArgumentException.class, () -> registry.renameLocal(UUID.randomUUID(), first, "Atlas"));
+            registry.renameLocal(owner, first, "Atlas").toCompletableFuture().join();
+            assertEquals("MineBot", roster.get(first));
+            assertEquals(List.of(first), registry.resolve(owner, "Atlas"));
+            blocked.add("Nova");
+            assertThrows(IllegalArgumentException.class, () -> registry.addLocal(owner));
+            assertThrows(IllegalArgumentException.class, () -> registry.renameLocal(owner, first, "Nova"));
+            blocked.add(registry.binding(owner, first).name());
+            assertThrows(IllegalArgumentException.class, () -> registry.renameLocal(owner, first, "Rescue"));
+        }
+        assertEquals(file, open("Atlas"));
+    }
+
+    @Test void combinedProfileLimitIncludesTextureAndBothAliases() throws IOException {
+        Path file = open("MineBot");
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(file, profiles);
+            var first = registry.resolve(owner, "MineBot").getFirst();
+            var second = registry.addLocal(owner).toCompletableFuture().join();
+            registry.rename(owner, first, "星".repeat(11_000));
+            assertThrows(IllegalArgumentException.class, () -> registry.rename(owner, second, "月".repeat(11_000)));
+            registry.rename(owner, second, "月".repeat(10_000));
+            var texture = new ProfileStore.Texture(UUID.randomUUID(), "A".repeat(4000), "sig");
+            assertThrows(IllegalArgumentException.class, () -> profiles.saveTexture(second, "Copper", texture));
+            assertNull(profiles.get(second).skin());
+        }
+        assertEquals(file, open("月".repeat(10_000)));
     }
 
     @Test void changedWorldVersionOrIdentityFailsClosed() throws IOException {
@@ -185,7 +414,13 @@ class LocalRegistrationTest {
             tag.store("Pos", Vec3.CODEC, new Vec3(3.5, 64, 4.5));
             tag.putFloat("Health", 7);
             tag.putInt("foodLevel", 9);
-            tag.put("Inventory", new ListTag());
+            var inventory = new ListTag();
+            var stack = new CompoundTag();
+            stack.putString("id", "minecraft:iron_ingot");
+            stack.putInt("count", 7);
+            stack.putByte("Slot", (byte) 0);
+            inventory.add(stack);
+            tag.put("Inventory", inventory);
             save.stamp(tag, false);
             Path data = Files.createDirectories(world.resolve(LevelResource.PLAYER_DATA_DIR.id()));
             NbtIo.writeCompressed(tag, data.resolve(binding.body() + ".dat"));

@@ -2,6 +2,7 @@ package dev.minebot.bot;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import dev.minebot.bot.BotRegistry.Binding;
 import dev.minebot.protocol.StrictJson;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -39,6 +40,8 @@ public final class ProfileStore implements AutoCloseable {
     private boolean tickBound;
     private boolean routingFailed;
     private boolean closed;
+    private List<Binding> local = List.of();
+    private boolean adding;
 
     /** Blocking startup IO. One active writer is allowed per save directory across processes. */
     public static ProfileStore open(Path worldRoot) throws IOException {
@@ -96,6 +99,52 @@ public final class ProfileStore implements AutoCloseable {
                 return new Profile(alias, skin, new Texture(source, value, signature));
         }
         return new Profile(alias, skin);
+    }
+
+    static Profile localProfile(JsonObject row) {
+        String alias = optionalString(row, "alias");
+        return appearance(row, alias == null ? null : BotRegistry.alias(alias));
+    }
+
+    synchronized void bindLocal(Path config, List<Binding> bindings, Map<BotId, Profile> expected) throws IOException {
+        if (!config.equals(file.toAbsolutePath().normalize().resolveSibling(LocalRegistration.FILE))
+                || closed || !local.isEmpty() || !quarantined.isEmpty() || !current.equals(expected))
+            throw new IOException("Local profiles do not match this world");
+        local = bindings;
+    }
+
+    synchronized CompletionStage<Void> appendLocal(Binding next) {
+        if (adding || local.size() != 1 || failed()) throw new IllegalArgumentException("Cannot add companion");
+        var first = local.getFirst();
+        var pair = List.of(first, next);
+        var proposed = Map.of(first.id(), get(first.id()), next.id(), DEFAULT);
+        LocalRegistration.checkProfiles(pair, proposed);
+        adding = true;
+        var commit = tail.thenRunAsync(() -> {
+            synchronized (this) {
+                if (closed) throw new IllegalStateException("World profiles closed");
+            }
+            try {
+                LocalRegistration.append(file.toAbsolutePath().normalize().getParent().getParent(), pair, proposed);
+            } catch (IOException ex) {
+                throw new UncheckedIOException(ex);
+            }
+            synchronized (this) {
+                positions.put(next.id(), rows.size());
+                rows.add(row(next.id(), DEFAULT));
+                current.put(next.id(), DEFAULT);
+                local = pair;
+            }
+        }, writer).whenComplete((ok, error) -> {
+            synchronized (this) { adding = false; }
+        });
+        // Rejecting an append must not disable the original companion. Preserve any pre-existing
+        // failed profile write, and make close() drain this attempt before releasing the lock.
+        tail = commit.handle((ok, error) -> {
+            if (writeFailed()) throw writeFailure;
+            return null;
+        });
+        return commit.minimalCompletionStage();
     }
 
     static JsonArray readRows(Path file, String field) throws IOException {
@@ -175,6 +224,7 @@ public final class ProfileStore implements AutoCloseable {
     }
 
     private CompletionStage<Void> save(BotId id, String alias, String skin, Texture texture) {
+        if (adding) throw new IllegalArgumentException("Registration in progress");
         if (failed()) throw new IllegalArgumentException("Companion profiles are disabled. Contact the server owner.");
         Objects.requireNonNull(id.value());
         if (id.value().equals(new UUID(0, 0))) throw new IllegalArgumentException("Invalid companion ID");
@@ -183,6 +233,11 @@ public final class ProfileStore implements AutoCloseable {
                 || skin.codePoints().anyMatch(c -> Character.getType(c) == Character.SURROGATE)))
             throw new IllegalArgumentException("Invalid skin");
         var next = new Profile(alias == null ? null : BotRegistry.alias(alias), skin, texture);
+        if (!local.isEmpty()) {
+            var proposed = new HashMap<>(current);
+            proposed.put(id, next);
+            LocalRegistration.checkProfiles(local, proposed);
+        }
         // The in-memory value can precede its atomic move. Never borrow a different bot's receipt.
         if (next.equals(old)) return receipts.getOrDefault(id, CompletableFuture.completedStage(null));
         if (next.alias() != null && !aliasAvailable(id, next.alias()))
@@ -213,7 +268,7 @@ public final class ProfileStore implements AutoCloseable {
         return receipt;
     }
 
-    private void persist(BotId id, Profile next) throws IOException {
+    static JsonObject row(BotId id, Profile next) {
         var row = new JsonObject();
         row.addProperty("id", id.value().toString());
         row.addProperty("alias", next.alias());
@@ -225,12 +280,26 @@ public final class ProfileStore implements AutoCloseable {
             cached.addProperty("signature", next.texture().signature());
             row.add("texture", cached);
         }
+        return row;
+    }
+
+    private void persist(BotId id, Profile next) throws IOException {
+        if (!local.isEmpty()) LocalRegistration.requireUnchanged(file, local, document(rows));
+        var row = row(id, next);
         Integer position = positions.putIfAbsent(id, rows.size());
         if (position == null) rows.add(row);
         else rows.set(position, row);
+        replace(file, document(rows));
+    }
+
+    static JsonObject document(JsonArray rows) {
         var document = new JsonObject();
         document.add("profiles", rows);
-        Path temp = file.resolveSibling("profiles.json.tmp");
+        return document;
+    }
+
+    static void replace(Path file, JsonObject document) throws IOException {
+        Path temp = file.resolveSibling(file.getFileName() + ".tmp");
         try (var channel = FileChannel.open(temp, CREATE, WRITE, TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS)) {
             var data = ByteBuffer.wrap(document.toString().getBytes(StandardCharsets.UTF_8));
             while (data.hasRemaining()) channel.write(data);
