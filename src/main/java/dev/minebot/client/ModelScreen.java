@@ -32,22 +32,35 @@ final class ModelScreen extends PanelPage {
         model = input(94, 96, 206, 257, "model.name");
         key = addRenderableWidget(new SecretField(font, left + 94, top + 120, 206, label("model.key")));
         limit = input(94, 144, 206, 5, "model.limit");
+        test = button(0, 180, 94, label("model.test"), () -> {
+            if (canTest(state())) host("test", 0, "");
+        });
+        disable = button(98, 180, 50, label("model.disable"), () -> host("disable", 0, ""));
+        button(152, 180, 148, label("model.review"), this::reviewTarget);
+        button(0, 206, 300, label("back"), this::onClose);
         endpoint.setResponder(value -> {
             if (!lastEndpoint.equals(value)) {
                 lastEndpoint = value;
                 key.setValue("");
             }
+            edited();
         });
-        test = button(0, 180, 94, label("model.test"), () -> host("test", 0, ""));
-        disable = button(98, 180, 50, label("model.disable"), () -> host("disable", 0, ""));
-        button(152, 180, 148, label("model.review"), this::reviewTarget);
-        button(0, 206, 300, label("back"), this::onClose);
+        for (var field : List.of(model, key, limit)) field.setResponder(value -> edited());
         updateButtons(state);
     }
 
+    private void edited() {
+        invalid = false;
+        updateButtons(state());
+    }
+
+    private boolean canTest(PanelState state) {
+        return PanelActions.canTest(state, endpoint.getValue(), model.getValue(), key.getValue(), limit.getValue());
+    }
+
     private void updateButtons(PanelState state) {
-        test.active = state.model().startsWith("Enabled");
-        disable.active = test.active || state.model().startsWith("Starting");
+        test.active = canTest(state);
+        disable.active = PanelActions.canDisable(state);
     }
 
     private boolean valid() {
@@ -111,7 +124,7 @@ final class ModelScreen extends PanelPage {
         lines(g, font.split(label("model.warning"), 296), 28, 2);
         if (review.isEmpty()) {
             updateButtons(state);
-            lines(g, font.split(invalid ? label("model.invalid") : Component.literal(state.model()), 296), 50, 2);
+            lines(g, font.split(invalid ? label("model.invalid") : PanelActions.modelText(state.model()), 296), 50, 2);
             String[] labels = {"model.endpoint", "model.name", "model.key", "model.limit"};
             for (int i = 0; i < labels.length; i++) {
                 g.text(font, label(labels[i]), left, top + 78 + 24 * i, 0xffffffff);

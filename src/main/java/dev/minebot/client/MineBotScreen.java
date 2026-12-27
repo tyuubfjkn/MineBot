@@ -7,7 +7,6 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientPacketListener;
-import net.minecraft.network.chat.Component;
 
 final class MineBotScreen extends PanelPage {
     private enum Page { HOME, APPEARANCE, WORK }
@@ -148,7 +147,7 @@ final class MineBotScreen extends PanelPage {
     @Override void draw(GuiGraphicsExtractor g, PanelState state) {
         if (page == Page.WORK) {
             g.centeredText(font, label("work.info"), width / 2, top + 36, 0xff93e4b8);
-            var description = font.split(pending > 0 ? label("pending") : Component.literal(state.work()), 296);
+            var description = font.split(pending > 0 ? label("pending") : PanelActions.workText(state.work()), 296);
             lines(g, description, 54, 9);
             displayedWork = state.work();
             preview.active = pending == 0;

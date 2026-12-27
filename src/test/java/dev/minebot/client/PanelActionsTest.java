@@ -45,12 +45,14 @@ class PanelActionsTest {
     }
 
     @Test void confirmsOnlyTheDisplayedLocalPreview() {
-        var preview = new PanelState(true, false, List.of(BOT), "Preview here", "", List.of());
+        var preview = new PanelState(true, false, List.of(BOT), "Preview · 10 min after confirmation · here", "", List.of());
         assertFalse(PanelActions.canConfirm(REMOTE, ""));
         assertFalse(PanelActions.canConfirm(LOCAL, "Off"));
         assertFalse(PanelActions.canConfirm(null, "Preview here"));
-        assertFalse(PanelActions.canConfirm(preview, "Preview elsewhere"));
-        assertTrue(PanelActions.canConfirm(preview, "Preview here"));
+        assertFalse(PanelActions.canConfirm(preview, "Preview · 10 min after confirmation · elsewhere"));
+        assertTrue(PanelActions.canConfirm(preview, "Preview · 10 min after confirmation · here"));
+        var malformed = new PanelState(true, false, List.of(BOT), "Previewing", "", List.of());
+        assertFalse(PanelActions.canConfirm(malformed, "Previewing"));
     }
 
     @Test void modelReviewValidatesTargetAndBudgetBeforeEnabling() {
@@ -61,6 +63,49 @@ class PanelActionsTest {
         assertFalse(PanelActions.review(url, "demo", "test", "0"));
         assertFalse(PanelActions.review(url, "demo", "test", "1001"));
         assertTrue(PanelActions.review(url, "demo", "test", "1000"));
+    }
+
+    @Test void aDraftOrFailedReviewCannotChargeThePreviouslyEnabledService() {
+        var active = new PanelState(true, false, List.of(BOT), "Off",
+                "Enabled · 4 left · Configured, unverified", List.of());
+        assertTrue(PanelActions.canTest(active, "", "", "", ""));
+        String b = "https://b.invalid/v1";
+        assertFalse(PanelActions.canTest(active, b, "", "", ""));
+        assertFalse(PanelActions.canTest(active, "", "model-b", "", ""));
+        assertFalse(PanelActions.canTest(active, "", "", "***", ""));
+        assertFalse(PanelActions.canTest(active, "", "", "", "2"));
+        assertFalse(PanelActions.review(b, "model-b", "abc", "0"));
+        assertFalse(PanelActions.canTest(active, b, "model-b", "***", "0"));
+        assertTrue(PanelActions.canDisable(active));
+        assertTrue(PanelActions.review(b, "model-b", "abc", "2"));
+        assertFalse(PanelActions.canTest(active, b, "model-b", "***", "2"));
+        assertTrue(PanelActions.canTest(active, "", "", "", ""));
+    }
+
+    @Test void testRequiresActiveLocalServiceWithQuotaAtClickTime() {
+        assertFalse(PanelActions.canTest(null, "", "", "", ""));
+        assertFalse(PanelActions.canDisable(null));
+        assertFalse(PanelActions.canDisable(REMOTE));
+        assertTrue(PanelActions.canDisable(new PanelState(true, false, List.of(BOT), "Off", "Starting", List.of())));
+        assertFalse(PanelActions.canTest(new PanelState(false, false, List.of(BOT), "",
+                "Enabled · 1 left · Last request succeeded", List.of()), "", "", "", ""));
+        for (String status : List.of("Off", "Starting", "Enabled", "Enabled · 0 left · Last request succeeded",
+                "Enabled · 1 left · Testing")) {
+            var current = new PanelState(true, false, List.of(BOT), "Off", status, List.of());
+            assertFalse(PanelActions.canTest(current, "", "", "", ""), status);
+        }
+    }
+
+    @Test void translatesStateWithoutChangingTheWorkScopeOrModelQuota() {
+        String scope = "minecraft:overworld (-1, 62, 32) X -17..15 · 小明, Nova";
+        assertEquals(Component.translatable("minebot.work.preview", scope),
+                PanelActions.workText("Preview · 10 min after confirmation · " + scope));
+        assertEquals(Component.translatable("minebot.work.active", "593", scope),
+                PanelActions.workText("Active · 593s left · " + scope));
+        assertEquals(Component.translatable("minebot.model.enabled", "4", Component.translatable("minebot.model.testing")),
+                PanelActions.modelText("Enabled · 4 left · Testing"));
+        assertEquals(Component.translatable("minebot.model.off"), PanelActions.modelText("Off"));
+        assertEquals(Component.translatable("minebot.work.off"), PanelActions.workText("Off"));
     }
 
     @Test void onlyMasksReachTheEditBoxSelectionResponderAndNarration() {
