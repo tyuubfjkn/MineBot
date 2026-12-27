@@ -2,6 +2,8 @@
 
 [入门讲解](MineBot-入门讲解.md) · [设计方案](minebot-v0.3.md)
 
+**单机 C1** 请看[可用口令和第一次上线](testing/singleplayer.md)。以下是独立服的完整清单，单机预览暂未开放施工、多人、皮肤与模型。
+
 **每次输入 `/ai [BotName] {message}`**。把 `[BotName]` 换成当前名字，不输入方括号。保留英文花括号，里面填写英文口令或一句话。即使只有一个伙伴也要点名。
 
 从[示例配置](testing/first-join.md)开始时，第一条可以输入 `/ai MB-Scout {rename MineBot}`。第一次可以先试[跟随和撤离](testing/navigation.md)、[急停](testing/stopping.md)及[补给续作](testing/supplies.md)。[采铁](testing/mining.md)和[短桥](testing/bridge.md)还需要服主先[划定施工区](testing/work-zone.md)。[三场试玩记录](testing/acceptance.md)列出了测试过的情况和限制。

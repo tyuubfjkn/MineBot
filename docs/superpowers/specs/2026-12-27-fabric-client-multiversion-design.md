@@ -1,6 +1,8 @@
 # MineBot · Fabric 单人生存、联机与多版本设计
 
-**第一版方案，待确认**　2026-12-27　·　依据 `MainBranch` 的 `f361b62`　·　适用于 Minecraft Java 版
+**已确认的第一版方案**　2026-12-27　·　设计基线为 `MainBranch` 的 `f361b62`　·　适用于 Minecraft Java 版
+
+> 本文保留设计时的基线和后续目标。26.4 当前已完成的范围、安装步骤和限制见 [C1 单人试玩](../../testing/singleplayer.md)。C2、C3 与跨版本适配仍为后续计划。
 
 ## 1. 玩家先拿到什么
 

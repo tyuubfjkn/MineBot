@@ -1,17 +1,24 @@
 # MineBot
 
-MineBot 是 Minecraft Java 版 26.4 的 Fabric 服务端模组。你可以用英文指令叫来一名或多名生存伙伴。它们用自己的背包、工具和材料，能跟随你、开采你指向的铁矿、交货和搭短桥。
+MineBot 是 Minecraft Java 版 **26.4 Fabric** 的生存伙伴模组。单人游戏和独立服使用同一个 JAR。伙伴由运行世界的一端管理，用自己的生命、饥饿值和背包。固定口令在本地处理。
 
-**开发版，仅用于独立空世界。** 第一次请先[在本机安装服务端模组](docs/ops/install.md)，再按[第一次让伙伴上线](docs/testing/first-join.md)准备营地和角色。下面从尚未改名且已离线的 `MB-Scout` 开始。每条指令单独发送。等到伙伴上线再发 `follow`，走一段路再发 `stop`。
+## 单人试玩 · C1
+
+按[单人安装与试玩](docs/testing/singleplayer.md)准备 MineBot、Fabric API 和 Carpet。在**新的单人生存世界**进入主世界，找一处空地。可以关闭作弊，无需 API Key、服主管理工具或角色配置。每条指令单独发，等伙伴出现再发第二条。
 
 ```text
-/ai MB-Scout {rename MineBot}
 /ai MineBot {join}
 /ai MineBot {follow}
 /ai MineBot {status}
 /ai MineBot {stop}
 /ai MineBot {leave}
 ```
+
+用 `/ai MineBot {rename Atlas}` 改名，之后用 `/ai Atlas {join}`。退出再进需要重新叫它。C1 只开放一个伙伴的移动、状态和改名。开放局域网前伙伴会保存下线，退回标题后以单人方式重开才能再叫它。
+
+## 独立服
+
+先[在本机空白测试服安装模组](docs/ops/install.md)，按[第一次让伙伴上线](docs/testing/first-join.md)准备营地和角色。示例角色可以用 `/ai MB-Scout {rename MineBot}` 改名，再试上面的口令。下列采矿、交货、搭桥、皮肤、多伙伴和模型能力适用于已配置的独立服。
 
 伙伴会在低血量、缺食物、工具快坏或背包已满时私聊主人。附近玩家可以看头顶状态。要挖的矿石底面挂着朝下的滴水石锥时，伙伴会停手，并提醒视线内、相距不超过 8 格且受威胁的旁人。[连续几块矿都有危险](docs/testing/acceptance.md#同一条指令里有两处危险)时，伙伴会逐处检查，避免漏掉后面的玩家。等待补给时，如果复查发现矿石或桥位已不安全，主人会收到一次停工原因和进度。工具与背包详情仅给主人。用 `/ai MineBot {return}` 叫它走回来，`/ai MineBot {retreat}` 让它放弃当前任务并跟着你撤离。
 
@@ -23,7 +30,7 @@ MineBot 是 Minecraft Java 版 26.4 的 Fabric 服务端模组。你可以用英
 
 正常情况下，两位伙伴共用一次模型请求。MineBot 负责挖一块铁矿，Nova 跟着你。刷怪、移动和遇阻由服务器在本地检查。查询和急停不用等模型。输入 `/ai MineBot {stop}` 只喊停采矿者，`/ai all {stop}` 叫停你能控制的所有伙伴。模型不能代你确认搭桥或直接改方块。
 
-## 验收进度
+## 独立服验收进度
 
 | 阶段 | 已验证的范围 | 记录 |
 | --- | --- | --- |
@@ -50,6 +57,7 @@ MineBot 是 Minecraft Java 版 26.4 的 Fabric 服务端模组。你可以用英
 
 | 想了解什么 | 从这里开始 |
 | --- | --- |
+| 自己玩单人生存 | [C1 试玩、回退与测试结果](docs/testing/singleplayer.md) · [单人与多版本计划](docs/superpowers/specs/2026-12-27-fabric-client-multiversion-design.md) |
 | 准备测试服或撤回安装 | [安装步骤](docs/ops/install.md) · [依赖和校验值](THIRD_PARTY_NOTICES.md) · [停用和回退](docs/ops/rollback.md) |
 | 第一次带伙伴下矿 | [入门讲解](docs/MineBot-入门讲解.md) · [英文指令](docs/commands.md) |
 | 伙伴何时停手、提醒或求助 | [生存状态和三大定律](docs/survival-status.md) |

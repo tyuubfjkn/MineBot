@@ -1,6 +1,6 @@
 # MineBot 发布检查表
 
-**开发版，仅用于独立空世界。** 每次候选构建单独记录源码提交、日期、Java 版本、两份文件的 SHA-256、测试结果和未测项。相同的 `0.1.0` 也可能来自不同提交。不能拿早期测试报告中的哈希核对新文件。
+**预览版仅在隔离新世界试用。** 每次候选构建单独记录源码提交、日期、Java 版本、两份文件的 SHA-256、测试结果和未测项。C1 客户端记录见[26.4 单人试玩](../testing/singleplayer.md)。不能拿早期测试报告中的哈希核对新文件。
 
 ## 构建两份发行包
 
@@ -29,13 +29,14 @@ java -version
 | --- | --- |
 | 主项目与管理工具测试 | 查看 `build/test-results/test/` 和 `admin/build/test-results/test/` 的 XML。确认测试确实执行，无失败、错误或跳过。专项复测用 `./gradlew :test --tests "*DistributionTest" --rerun-tasks` |
 | Fabric GameTest | 本次的 `build/test-results/gameTest/results.xml` 要有 `minebot-gametest:` 用例。原版 `minecraft:always_pass` 单独统计。若构建失败、没有新报告或只有原版用例，暂停发布 |
-| 服务端 `build/libs/minebot.jar` | 仅加载服务端入口 `dev.minebot.MineBot`。核对正式编译类、共享协议、资源、未启用的样例和 MIT 许可。禁止夹带管理工具、Gson 副本、测试入口与私有文件 |
+| 两端通用 `build/libs/minebot.jar` | 核对唯一公共入口 `dev.minebot.MineBot`、客户端专属挂钩、正式编译类、共享协议、资源、未启用的样例和 MIT 许可。禁止夹带管理工具、Gson 副本、测试入口与私有文件 |
+| 客户端与独立服 | 同一成品分别进入新单人世界和本机无界面空服。单独构建的 `clientProbeJar` 只进隔离测试目录。记录原始模组、启动、回退、单机动作和存档复测结果，双真人画面另列 |
 | 管理工具 `admin/build/distributions/minebot-admin.zip` | 顶层为 `minebot-admin/`，内有 `bin/minebot`、`lib` 下的管理程序和 Gson 2.15.0、两份许可。检查嵌套 JAR、启动脚本和 [Gson 校验值](../../THIRD_PARTY_NOTICES.md) |
 | 两个哈希 | 对照 `verifyDistribution` 输出的两行 SHA-256，按文件名保存完整的 64 位值。第二次干净构建或复制到测试机后再算一次。下载包应对照可信发布记录。任一值不一致先查明原因 |
 
 [发行包测试](../../src/test/java/dev/minebot/release/DistributionTest.java)会在临时副本中加入假密钥、测试入口、世界、日志或被替换的文件。把私人配置误写进源码里的 `examples` 也会导致校验失败。若有意修改默认样例，先核对没有私人数据、模型关闭、未登记角色且未授权施工，再更新[校验程序](../../src/test/java/dev/minebot/release/DistributionVerifier.java)中的样例摘要。发布前仍需人工审查源码及变更。
 
-## 哪些证据已经具备
+## 历史记录 · 0.1.0 独立服
 
 **本次候选构建**　用 Windows、JDK 25、Gradle 9.9.4 和提交 [10aa14e](https://github.com/tyuubfjkn/MineBot/commit/10aa14e5f2b80f3b74487478b9eed0fe1529dc9c) 在干净的构建目录编译。开发版号仍为 `0.1.0`。请按校验值识别文件。
 

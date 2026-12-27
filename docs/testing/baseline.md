@@ -1,6 +1,6 @@
 # T01 构建与加载基线
 
-MineBot 的构建目标是 Minecraft Java 26.4 独立服务端。正式模组文件为 `build/libs/minebot.jar`。空白独立服与叠加模组服的启动记录见[独立测试服实测](dedicated.md)。
+MineBot 的构建目标是 Minecraft Java 26.4 Fabric。客户端和独立服使用同一份 `build/libs/minebot.jar`。[单人试玩实测](singleplayer.md)记录内置服和客户端结果。空白独立服与叠加模组服的早期启动记录见[独立测试服实测](dedicated.md)。
 
 ## 固定版本
 
@@ -33,7 +33,7 @@ java -version
 jar tf build/libs/minebot.jar
 ```
 
-每次 GameTest 在 `build/run/gameTest/` 的单独子目录中生成空白世界，测试配置绑定回环地址并开启正版验证与白名单。结果写入 `build/test-results/gameTest/results.xml`。单元测试与服主管理工具使用 JUnit Jupiter。
+GameTest 仅使用带标记且加锁的 `build/run/gameTest/minebot-26.4`，生成空白世界，绑定回环地址并开启正版验证与白名单。结束时回收测试世界。异常中断后仅清理能确认归属的内容，遇到链接或陌生目录则停止。结果写入 `build/test-results/gameTest/results.xml`。单元测试与服主管理工具使用 JUnit Jupiter。
 
 ## 2026-12-25 实测
 
