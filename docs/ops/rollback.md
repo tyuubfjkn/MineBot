@@ -15,23 +15,26 @@
 
 示例世界目录为 `world`。请使用实际目录名。对本次上线过的每名伙伴，在 `bots.json` 找到其 `body`，它与主人的 `owner` 和内部编号 `id` 不同。用它找到下列两份文件。
 
+[兼容表](../testing/fabric-versions.md)中的 26.x 版本使用 `world/players/data/<body>.dat`，1.21.11 使用 `world/playerdata/<body>.dat`。只检查对应目录。文件缺失时保留现场，不要从其他版本的存档里补文件。
+
 | 文件 | 核对内容 |
 | --- | --- |
 | `world/minebot/<body>.state` | 文本记录的世界目录名、`id`、`body`、`owner`、登记名都与配置一致。存活并正常离线应为 `LEFT`，已死亡则为 `DEAD`。最后一段是 SHA-256 |
-| `world/players/data/<body>.dat` | 这是原版保存的角色数据，包含背包。计算整个文件的 SHA-256，将计算结果转成小写，与记录的最后一段逐字比对。保留记录原样 |
+| 上述对应版本的 `.dat` 文件 | 这是原版保存的角色数据，包含背包。计算整个文件的 SHA-256，将计算结果转成小写，与记录的最后一段逐字比对。保留记录原样 |
 
-在测试服目录用 **Windows PowerShell** 可以做只读比对。先填入真实的伙伴 `body`，世界目录不同也要相应替换。下面整段一起运行。`True` 只表示状态行末尾的 `LEFT` 或 `DEAD` 与文件摘要格式正确且摘要相符。还要单独核对身份和死亡情况。游戏在重登时会进一步检查存档内容和退出标记。
+在测试服目录用 **Windows PowerShell** 可以做只读比对。先填入伙伴 `body`。1.21.11 要把 `$playerDir` 改为 `playerdata`，世界目录不同也要相应替换。下面整段一起运行。`True` 只表示状态行末尾的 `LEFT` 或 `DEAD` 与文件摘要格式正确且摘要相符。还要单独核对身份和死亡情况。游戏在重登时会进一步检查存档内容和退出标记。
 
 ```powershell
 & {
     $body = '换成伙伴的 body UUID'
+    $playerDir = 'players/data'
     $record = Get-Content -Raw -LiteralPath "world/minebot/$body.state" -ErrorAction Stop
-    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath "world/players/data/$body.dat" -ErrorAction Stop).Hash
+    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath "world/$playerDir/$body.dat" -ErrorAction Stop).Hash
     $record -cmatch " (LEFT|DEAD) $($hash.ToLowerInvariant())\z"
 }
 ```
 
-Linux 可在同一目录运行 `sha256sum "world/players/data/$body.dat"`，先将 shell 变量 `body` 设成同一角色的 UUID。只在本地查看记录，不把完整档案、个人标识或日志公开。
+在 Linux 下先把 shell 变量 `body` 设成同一角色的 UUID。26.x 在测试服目录运行 `sha256sum "world/players/data/$body.dat"`，1.21.11 则运行 `sha256sum "world/playerdata/$body.dat"`。只在本地查看记录，不把完整档案、个人标识或日志公开。
 
 **出现 `ACTIVE`、身份不符、状态未知、缺文件、损坏或摘要不匹配时，暂停回退。** 保留这一份世界和配置，按[重登与死亡说明](../testing/rejoin.md)排查。不要改状态、删除角色、套用 `.dat_old` 或更换 UUID 绕过核验。`DEAD` 保留死亡结果，重新上线仍需经过重生检查。
 
@@ -43,7 +46,7 @@ Linux 可在同一目录运行 `sha256sum "world/players/data/$body.dat"`，先�
 - `config/minebot` 下的绑定、策略和外观文件，服务配置、白名单及原模组清单。另存 `minebot-data/usage.json`（若存在），避免重启或迁移时丢失模型用量。
 - 如用过 Linux 设置工具，由管理员在独立受限位置成对保管 `/etc/minebot/provider.json` 和 `/etc/minebot/api-key`，保留属主、所属组和权限。多个实例可能共用这对文件。此次停用无需更改它们或卸载工具。日后若恢复这对文件，重启前先[核对权限和硬链接数](setup.md#核对默认配置的权限)。
 
-先把 `mods/minebot.jar` 移出测试服，放进单独的保留目录。对照安装前的清单恢复本次改过的配置。其他模组仍需的 Fabric API、Carpet 等共用依赖要保留。只有本次新增且确认无人使用的组件才可一起移出。**若仍保留 Carpet，MineBot 的命令保护已随模组移除。不要对伙伴的保留名或 UUID 使用 `/player`。**
+按安装清单将实际安装的 MineBot JAR 从测试服的 `mods` 移到单独的保留目录，例如 `minebot-0.2.0+mc26.4-fabric.jar`。对照安装前的清单恢复本次改过的配置。其他模组仍需的 Fabric API、Carpet 等共用依赖要保留。只有本次新增且确认无人使用的组件才可一起移出。**若仍保留 Carpet，MineBot 的命令保护已随模组移除。不要对伙伴的保留名或 UUID 使用 `/player`。**
 
 ## 4. 重启，验证结果
 

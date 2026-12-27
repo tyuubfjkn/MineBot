@@ -1,23 +1,27 @@
 # 在本机空白测试服安装 MineBot
 
-自己玩或把单人世界开放到局域网，请看[26.4 房主指南](../testing/singleplayer.md)。下面的登记和配置步骤仅供独立服使用。两端共用 [MineBot 0.2.0 的 26.4 成品](../testing/client-26.4.md)，请按本次 SHA-256 核对。
+自己玩或把单人世界开放到局域网，请看[房主指南](../testing/singleplayer.md)。下面的登记和配置步骤仅供独立服使用。先在[兼容表](../testing/fabric-versions.md)查明已验收的游戏版本、依赖和限制。同一游戏版本的单人房主、局域网房主和独立服共用一份 MineBot JAR。
 
 **这是开发版。** 先用一个全新的 Fabric 专用服务端、一名正版玩家 A 和一名伙伴。第一次只试跟随和急停，不需要 API Key、管理工具或施工区。不要使用正式服、已有世界或单人游戏目录。
 
 ## 1. 准备文件
 
-在普通用户终端运行 `java -version`，确认这次启动使用 Java 25。从源码使用时，先按[构建说明](release-checklist.md)构建并核对 SHA-256。若已解压对应的开发验收包，直接核对包内的 `minebot.jar` 和 `minebot-admin.zip`，无需再构建。再按下表准备依赖。将启动器保存为 `fabric-server-launch.jar`，方便按下面的命令启动。完整版本与校验值见[依赖清单](../../THIRD_PARTY_NOTICES.md)。
+在普通用户终端运行 `java -version`，核对实际启动游戏的 Java 版本。26.x 用 Java 25，1.21.11 用 Java 21，无需预览参数。按目标选择启动器的 Minecraft 和 Loader 版本。对照[依赖锁文件](../../gradle/targets/)核对 Loader、Fabric API 和 Carpet，再按兼容表核对 MineBot 的完整文件名及 SHA-256。从源码构建时按[发布检查表](release-checklist.md)取该目标的 `libs/minebot.jar`。已有对应成品时直接校验。
 
-**复制 MineBot 之前先留底。** 记下原有启动器和模组的文件名、版本及配置。全新目录就记下尚未生成世界和配置。若要演练从安装前的世界恢复，先只装基础依赖，按第 2 步启动新空服、安全停服，另存完整副本，再放入 MineBot。
+**复制 MineBot 之前先留底。** 记录启动器和模组的文件名、版本、SHA-256 及配置。全新目录就记下尚未生成世界和配置。演练恢复时先只装基础依赖，按第 2 步启动新空服、安全停服，另存完整副本，再放入 MineBot。
+
+下表以 [26.4 测试服](../../THIRD_PARTY_NOTICES.md)为例。将启动器保存为 `fabric-server-launch.jar`，方便按下面的命令启动。
 
 | 文件 | 在哪里使用 |
 | --- | --- |
 | [Fabric 专用服务端启动器](https://fabricmc.net/use/server/) 2.0.1，选择 Minecraft Java 26.4、Loader 0.20.1 | 单独新建一个空目录，启动器放在这一层。下文称它为测试服目录 |
 | [Fabric API 0.169.4+26.4](https://github.com/FabricMC/fabric-api/releases/tag/0.169.4%2B26.4)、[Carpet 26.4.1+v261219](https://github.com/gnembon/fabric-carpet/releases/tag/v26.4.1) | 在测试服目录新建 `mods`，每种只放一个对应版本的 JAR |
 | `build/libs/minebot.jar` | 复制到 `mods/minebot.jar`。若已有同一成品 `minebot-0.2.0+mc26.4-fabric.jar`，直接放这一份即可。不要复制整个 `build`、测试模组或开发用的世界 |
-| `admin/build/distributions/minebot-admin.zip` | 可选的 Linux 服主工具，留在测试服目录外。不要将它或其中的 JAR 放进 `mods` |
+| `admin/build/distributions/minebot-admin.zip` | 可选的 Linux 服主工具，单独用 Java 25 运行，留在测试服目录外。不要将它或其中的 JAR 放进 `mods` |
 
-客户端用 Java 版 26.4 的“多人游戏”。玩家可用原版客户端发令，双端画面按[原版客户端检查表](../testing/vanilla-clients.md)另验。选装同版模组和依赖后，已绑定的主人可在支持面板的独立服按 `Esc` → MineBot 操作自己的伙伴。添加角色、施工区和模型额度仍由服主管理。
+**每个实例只放一份匹配的 MineBot。** 更新前先正常停服或退出客户端，把旧包移出 `mods`，连同清单备份到实例外。替换后核对其他模组的摘要未变。依赖不匹配时先核对版本和文件，改名无法转版。换游戏版本另建空世界。要撤销世界变化，请按[回退步骤](rollback.md)在另一目录恢复同一游戏版本、同一时间点的完整副本。
+
+玩家从同版 Java 客户端进入“多人游戏”。服务器允许时，已绑定的主人可用同版原版客户端发令，双端画面按[原版客户端检查表](../testing/vanilla-clients.md)另验。需使用面板时，客户端也要安装匹配的 Fabric、Fabric API、Carpet 和 MineBot。已绑定的主人可在支持面板的独立服按 `Esc` → MineBot 操作自己的伙伴。添加角色、施工区和模型额度仍由服主管理。
 
 ## 2. 只允许本机的白名单玩家进入
 

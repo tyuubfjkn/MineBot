@@ -6,7 +6,9 @@
 
 [英文指令速查](commands.md) · [详细设计](minebot-v0.3.md) · [GitHub 源码调研](2026-12-25-minebot-github-research.md)
 
-先看[当前可用范围](../README.md)和[第一次上线教程](testing/first-join.md)。第一次试用可以全程关掉模型，服务端准备好角色和安全营地就能试走。采矿和搭桥还需要服主[划定施工区](testing/work-zone.md)。
+先按[兼容表](testing/fabric-versions.md)选择与游戏版本完全匹配的 Fabric 包。自己玩时，按[单人生存指南](testing/singleplayer.md)装到自己的游戏里。新建生存世界，在主世界找块空地，按 `Esc` → MineBot →「召唤」，或按 `T` 输入 `/ai MineBot {join}`。采矿和搭桥前在面板的「工作区域」里预览并确认范围。固定口令全程无需模型。
+
+下面以[独立测试服](testing/first-join.md)为例。请服主先绑定角色、准备安全营地，施工前再[划定施工区](testing/work-zone.md)。
 
 ## 1. 进服后是什么体验
 
@@ -16,7 +18,7 @@
 
 到了矿洞，先给它一把适合挖铁的镐，指着铁矿输入 `/ai MineBot {mine iron 3}`。等它报告挖到的数量，再输入 `/ai MineBot {return}`，等它走近后输入 `/ai MineBot {deliver}`。记得自己走到掉落物上拾取。
 
-当服主[配置好模型并授权你使用](api-key.md)后，可以试试[一句话采矿、返回和交货](testing/english.md)。这条组合指令要求发令时能看到至少三块相邻的铁矿，彼此以方块的面连接，且都在[允许施工的区域](testing/work-zone.md)内。刚用固定口令采完，就换一处矿脉，走到够得着的地方，对准中间一块。
+模型默认关闭。**试连、发送任务请求和自动补试都可能收费。** 当服主[配置好模型并授权你使用](api-key.md)后，可以试试[一句话采矿、返回和交货](testing/english.md)。这条组合指令要求发令时能看到至少三块相邻的铁矿，彼此以方块的面连接，且都在[允许施工的区域](testing/work-zone.md)内。刚用固定口令采完，就换一处矿脉，走到够得着的地方，对准中间一块。
 
 ```text
 /ai MineBot {Mine three blocks from this iron vein, then come back and give me the drops.}
@@ -32,11 +34,11 @@
 
 | 位置 | 装什么 | 用上面那句话来理解 |
 | --- | --- | --- |
-| 你的电脑和朋友的电脑 | 目标是沿用现有 Minecraft 客户端 | 显示世界和角色，把你输入的指令交给服务器。客户端就是你打开来玩的游戏 |
-| Minecraft 服务端 | Fabric Loader、Fabric API、Carpet 和 MineBot | 服务器知道谁发令、准星指向哪块矿、哪里能走，也负责让角色转身、挥镐、捡物品 |
-| 模型服务 | 一个模型 API，由 MineBot 调用 | API 可以理解成程序请模型回答问题的入口。它把你说的话整理成有限的几步，随后由服务器执行 |
+| 运行世界的一端 | 单人和局域网装在房主的游戏里，独立服装在服务器上。安装 Fabric Loader、Fabric API、Carpet 和 MineBot | 服务器知道谁发令、准星指向哪块矿、哪里能走，也负责让角色转身、挥镐、捡物品 |
+| 来访玩家的电脑 | 服务器允许时，用同版原版客户端即可。选装 MineBot 也要配齐对应的 Fabric 依赖 | 客户端就是你打开来玩的游戏。它显示世界和角色，把你输入的指令交给服务器 |
+| 可选的模型服务 | 一个模型 API，由 MineBot 调用 | API 可以理解成程序请模型回答问题的入口。它把你说的话整理成有限的几步，随后由服务器执行 |
 
-这种布置的好处是角色在大家共同游玩的世界中，由同一台服务器核对动作。你的个人电脑不用额外开一个机器人程序。首版仍规定主人离线后伙伴退出，防止无人看管时继续挖放。额外的客户端模组可以等到想要快捷键、屏幕面板或选区预览时再考虑。
+主人离线后伙伴也会退出。自己玩无需另开机器人程序或安装服主管理工具。开放到局域网时，旧任务、施工授权和模型连接失效。只有本机原房主能重新下令。加入支持面板的独立服时，装了 MineBot 的玩家可以按 `Esc` 打开面板，指挥自己绑定的伙伴。只在来访者的电脑上安装，无法在没装 MineBot 的服务器里创建伙伴。
 
 ## 3. 一句话如何变成能执行的动作
 
@@ -52,7 +54,7 @@
 
 以下是同一条指令可能遇到的不同情况。8 秒仅用于举例，没给推理设两秒截止时间。
 
-[本次 16 趟实测](testing/acceptance.md#从发令到实收)里，服务器确认收到指令的中位用时是 16 毫秒。能开工的 12 趟里，从模拟模型回复到伙伴第一次动作的中位用时约 57 毫秒。故意把回复延迟 55 秒的那一趟，主人在下令约 64 秒后捡到粗铁。真实 API 要等多久，取决于服务商和网络。
+[26.4 隔离服的 16 趟实测](testing/acceptance.md#从发令到实收)里，服务器确认收到指令的中位用时是 16 毫秒。能开工的 12 趟里，从模拟模型回复到伙伴第一次动作的中位用时约 57 毫秒。故意把回复延迟 55 秒的那一趟，主人在下令约 64 秒后捡到粗铁。真实 API 要等多久，取决于服务商和网络。
 
 | 当时发生的事 | 服务器该怎么做 | 环境额外触发的模型请求 |
 | --- | --- | --- |
@@ -85,7 +87,7 @@
 | [Mindcraft 的任务中断](https://github.com/mindcraft-bots/mindcraft/blob/develop/src/agent/modes.js#L596-L625) | 判断某种行为能否打断眼下的动作 | 只借鉴打断顺序。玩家喊停永远优先，默认不打开自动打怪和自主采集 |
 | [Fabric GameTest](https://github.com/FabricMC/fabric-api/blob/0.169.4%2B26.4/fabric-gametest-api-v1/src/main/java/net/fabricmc/fabric/api/gametest/v1/GameTest.java#L27-L42) | 把游戏场景写成能重复运行的测试 | 把「路径中途堵住」「矿被挖走」做成可重复测试，再用两名真实玩家验证显示、误伤与操作手感 |
 
-**实际安装的依赖。** [Carpet 26.4.1](https://github.com/gnembon/fabric-carpet/releases/tag/v26.4.1) 和 [Fabric API 0.169.4+26.4](https://github.com/FabricMC/fabric-api/releases/tag/0.169.4%2B26.4) 已和 MineBot 一起完成[隔离服验证](testing/dedicated.md)。[Carpet 创建假人的代码](https://github.com/gnembon/fabric-carpet/blob/v26.4.1/src/main/java/carpet/patches/EntityPlayerMPFake.java#L103-L114)会设置位置和生命值，MineBot 会另行检查[重登时的角色状态](testing/rejoin.md)。其余研究项目只用于参考，不用另行安装。
+**以 Minecraft 26.4 为例。** [Carpet 26.4.1+v261219](https://github.com/gnembon/fabric-carpet/releases/tag/v26.4.1) 和 [Fabric API 0.169.4+26.4](https://github.com/FabricMC/fabric-api/releases/tag/0.169.4%2B26.4) 已和 MineBot 一起完成[隔离服验证](testing/dedicated.md)。其他游戏版本请查[兼容表](testing/fabric-versions.md)和[各版依赖锁](../gradle/targets/)。[Carpet 创建假人的代码](https://github.com/gnembon/fabric-carpet/blob/v26.4.1/src/main/java/carpet/patches/EntityPlayerMPFake.java#L103-L114)会设置位置和生命值，MineBot 会另行检查[重登时的角色状态](testing/rejoin.md)。其余研究项目只用于参考，不用另行安装。
 
 ## 6. 两个伙伴怎样共享一个模型
 
@@ -100,7 +102,7 @@
 1. **看得见。** 你和朋友能看见同一个伙伴。只有你能指挥它。残血下线再回来没有凭空回血，背包不复制，改名后还是原来那个伙伴。
 2. **跟得上，喊得停。** 不接模型，先跑一段有拐角、窄门、台阶和死路的路线。中途放一堵墙，看它绕路或报告。它不能拆墙、瞬移或自行搭桥。
 3. **能干完活。** 固定口令指定三块矿，核对消耗、拾取和交付。另测队友从面前经过、工具不足和目标被挖走。再试用三块自带圆石搭短桥，确认前不能消耗。
-4. **模型慢也能用。** 用模拟回复分别等 3、8、20 秒，没改口时正确执行一次，喊停后绝不执行。持续刷怪和移动不应增加推理请求。最后才用同一批自然语言接真实 API，统计完成率、误操作和实际等待时间。
+4. **模型慢也能用。** 用模拟回复分别等 3、8、20 秒，没改口时正确执行一次，喊停后绝不执行。持续刷怪和移动不应增加推理请求。如果你决定接入真实 API，先确认费用和用量上限，再用同一批英文请求统计完成率、误操作和实际等待时间。
 5. **第二名伙伴再加入。** 确认两人不会抢同一块矿，一人卡住不影响另一人，单独停止和全部停止都能生效。
 
-最有说服力的第一场演示是关掉模型服务，先让伙伴跟你进矿、避开新障碍、把指定矿物带回来。之后再打开模型，让你换成随口说的一句话也能完成同一件事。
+最有说服力的第一场演示是关掉模型服务，先让伙伴跟你进矿、避开新障碍、把指定矿物带回来。想试模型时，再用上面的英文例句完成同一件事。
