@@ -20,6 +20,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 
 /** Server-thread observations for this world. Only capture results can leave the thread. */
 public final class WorldWatch {
@@ -64,6 +65,28 @@ public final class WorldWatch {
     public static boolean supported(ServerLevel level, BlockPos feet) {
         var pos = feet.below();
         return loaded(level, new AABB(pos)) && level.getBlockState(pos).isFaceSturdy(level, pos, Direction.UP);
+    }
+
+    /** Only for a first local admission. Stay within four blocks of the owner's actual feet. */
+    public static Optional<BlockPos> localCamp(ServerPlayer owner) {
+        var level = owner.level();
+        if (level.dimension() != Level.OVERWORLD) return Optional.empty();
+        for (var column : BlockPos.spiralAround(owner.blockPosition(), 4, Direction.EAST, Direction.SOUTH)) {
+            for (int dy : List.of(0, 1, -1)) {
+                var feet = column.above(dy);
+                if (Vec3.atBottomCenterOf(feet).distanceToSqr(owner.position()) > 16) continue;
+                var space = new AABB(feet).expandTowards(0, 1, 0);
+                if (!loaded(level, space.expandTowards(0, -1, 0))
+                        || !level.isEmptyBlock(feet) || !level.isEmptyBlock(feet.above())) continue;
+                var floor = feet.below();
+                var state = level.getBlockState(floor);
+                if (hazardous(state) || !state.isFaceSturdy(level, floor, Direction.UP)
+                        || !state.isCollisionShapeFullBlock(level, floor)
+                        || !level.getEntities(null, space).isEmpty()) continue;
+                return Optional.of(feet.immutable());
+            }
+        }
+        return Optional.empty();
     }
 
     /** A straight, one-wide choke point just ahead. Include the exit so a waiter stays outside. */

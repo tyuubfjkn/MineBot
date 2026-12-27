@@ -8,7 +8,7 @@ import java.text.Normalizer;
 import java.util.*;
 import java.util.concurrent.CompletionStage;
 
-/** One operator-supplied registration table for one save. Command callers supply authenticated owner UUIDs. */
+/** One registration table for one save. Command callers supply authenticated owner UUIDs. */
 public final class BotRegistry {
     public record Camp(String dimension, int x, int y, int z) {}
     public record Binding(BotId id, UUID owner, UUID body, String name, Camp camp) {}
@@ -44,6 +44,7 @@ public final class BotRegistry {
         var claims = new HashMap<UUID, Integer>();
         var knownOwners = new HashSet<UUID>();
         var candidates = new ArrayList<Binding>();
+        boolean local = botsJson.endsWith("minebot/" + LocalRegistration.FILE);
         for (JsonElement element : ProfileStore.readRows(botsJson, "bots")) {
             if (!element.isJsonObject()) continue;
             var row = element.getAsJsonObject();
@@ -62,7 +63,8 @@ public final class BotRegistry {
             if (name != null) table.reservedNames.merge(key(name), 1, Integer::sum);
             if (id == null || body == null || owner == null || name == null
                     || !name.matches("[A-Za-z0-9_-]{1,16}") || key(name).equals("all")) continue;
-            Camp camp = readCamp(row.get("camp"));
+            Camp camp = local && LocalRegistration.CAMP.dimension().equals(string(row, "camp"))
+                    ? LocalRegistration.CAMP : readCamp(row.get("camp"));
             if (camp != null) candidates.add(new Binding(new BotId(id), owner, body, name, camp));
         }
         for (Binding b : candidates) {
@@ -131,7 +133,7 @@ public final class BotRegistry {
     private String verifiedName(Binding b) {
         if (profiles.disabled(b.id())) return null;
         String display = profiles.get(b.id()).alias();
-        String name = display == null ? b.name() : display;
+        String name = display == null ? defaultName(b) : display;
         return available(b, name) ? name : null;
     }
 
@@ -174,7 +176,7 @@ public final class BotRegistry {
     }
 
     private CompletionStage<Void> save(Binding b, String alias, String skin) {
-        String current = alias == null ? b.name() : alias(alias);
+        String current = alias == null ? defaultName(b) : alias(alias);
         if (!available(b, current)) throw unavailable();
         return profiles.saveAsync(b.id(), alias, skin);
     }
@@ -182,10 +184,18 @@ public final class BotRegistry {
     public synchronized String displayName(UUID owner, BotId id) {
         Binding b = binding(owner, id);
         String alias = profiles.get(id).alias();
-        return alias == null ? b.name() : alias;
+        return alias == null ? defaultName(b) : alias;
     }
 
-    /** A null nickname restores the registered game name. Each edit preserves the other appearance field. */
+    public static boolean local(Binding binding) {
+        return LocalRegistration.CAMP.equals(binding.camp());
+    }
+
+    public static String defaultName(Binding binding) {
+        return local(binding) ? LocalRegistration.DEFAULT_NAME : binding.name();
+    }
+
+    /** A null nickname restores the default command name. Each edit preserves the other appearance field. */
     public synchronized void rename(UUID owner, BotId id, String alias) {
         renameAsync(owner, id, alias);
     }

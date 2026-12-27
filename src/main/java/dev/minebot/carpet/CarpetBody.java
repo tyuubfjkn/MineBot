@@ -3,10 +3,13 @@ package dev.minebot.carpet;
 import carpet.patches.EntityPlayerMPFake;
 import carpet.patches.FakeClientConnection;
 import dev.minebot.bot.BotId;
+import dev.minebot.bot.BotRegistry;
 import dev.minebot.bot.BotRegistry.Binding;
 import dev.minebot.bot.SurvivalRestore;
+import dev.minebot.mixin.ListenerConnection;
 import dev.minebot.skin.ProfileTextures;
 import dev.minebot.skin.SkinService;
+import dev.minebot.world.WorldWatch;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BooleanSupplier;
@@ -66,6 +69,7 @@ public final class CarpetBody {
                 throw new IllegalStateException("Companion admission failed");
             var level = server.overworld();
             var players = server.getPlayerList();
+            var owner = BotRegistry.local(binding) ? localOwner(level) : null;
             // A reset may have invalidated the earlier verification while the body was loading.
             var profile = ProfileTextures.forJoin(binding, skins);
             if (players.getPlayer(binding.body()) != null || players.getPlayerByName(binding.name()) != null
@@ -79,10 +83,11 @@ public final class CarpetBody {
             boolean respawn = returning && restore.load(body);
             if (!returning) {
                 var camp = binding.camp();
-                BlockPos pos = new BlockPos(camp.x(), camp.y(), camp.z());
-                if (!camp.dimension().equals("minecraft:overworld") || !clearSpawn(level, pos))
+                BlockPos pos = owner == null ? new BlockPos(camp.x(), camp.y(), camp.z())
+                        : WorldWatch.localCamp(owner).orElseThrow(() -> new IllegalStateException("No safe ground"));
+                if (owner == null && (!camp.dimension().equals("minecraft:overworld") || !clearSpawn(level, pos)))
                     throw new IllegalStateException("Camp unavailable");
-                body.snapTo(camp.x() + 0.5, camp.y(), camp.z() + 0.5, 0, 0);
+                body.snapTo(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5, 0, 0);
             } else if (respawn) {
                 // Vanilla PlayerList.respawn before placement. Never place a corpse at its death coordinates.
                 var config = body.getRespawnConfig();
@@ -119,6 +124,21 @@ public final class CarpetBody {
             }
             return body;
         }, server);
+    }
+
+    private ServerPlayer localOwner(ServerLevel level) {
+        var profile = server.getSingleplayerProfile();
+        var owner = server.getPlayerList().getPlayer(binding.owner());
+        if (server.isDedicatedServer() || server.isPublished() || profile == null || owner == null
+                || !owner.nameAndId().equals(new NameAndId(profile)) || owner.level() != level
+                || fake(owner) || !owner.isAlive() || owner.isRemoved() || owner.hasDisconnected()
+                || owner.gameMode() != GameType.SURVIVAL || owner.connection == null
+                || owner.connection.player != owner || !owner.connection.isAcceptingMessages())
+            throw new IllegalStateException("Local owner unavailable");
+        var connection = ((ListenerConnection) owner.connection).minebot$connection();
+        if (!connection.isMemoryConnection() || fakeConnection(connection))
+            throw new IllegalStateException("Local connection unavailable");
+        return owner;
     }
 
     // A fake has no client to enable the skin layers after login. Set them before the initial player info.
