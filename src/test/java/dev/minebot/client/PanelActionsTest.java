@@ -45,12 +45,14 @@ class PanelActionsTest {
     }
 
     @Test void confirmsOnlyTheDisplayedLocalPreview() {
-        var preview = new PanelState(true, false, List.of(BOT), "Preview · 10 min after confirmation · here", "", List.of());
+        var preview = new PanelState(true, false, List.of(BOT),
+                "Preview · 10 min after confirmation · #7 · here", "", List.of());
         assertFalse(PanelActions.canConfirm(REMOTE, ""));
         assertFalse(PanelActions.canConfirm(LOCAL, "Off"));
         assertFalse(PanelActions.canConfirm(null, "Preview here"));
-        assertFalse(PanelActions.canConfirm(preview, "Preview · 10 min after confirmation · elsewhere"));
-        assertTrue(PanelActions.canConfirm(preview, "Preview · 10 min after confirmation · here"));
+        assertFalse(PanelActions.canConfirm(preview, "Preview · 10 min after confirmation · #7 · elsewhere"));
+        assertFalse(PanelActions.canConfirm(preview, "Preview · 10 min after confirmation · #6 · here"));
+        assertTrue(PanelActions.canConfirm(preview, "Preview · 10 min after confirmation · #7 · here"));
         var malformed = new PanelState(true, false, List.of(BOT), "Previewing", "", List.of());
         assertFalse(PanelActions.canConfirm(malformed, "Previewing"));
     }
@@ -98,8 +100,8 @@ class PanelActionsTest {
 
     @Test void translatesStateWithoutChangingTheWorkScopeOrModelQuota() {
         String scope = "minecraft:overworld (-1, 62, 32) X -17..15 · 小明, Nova";
-        assertEquals(Component.translatable("minebot.work.preview", scope),
-                PanelActions.workText("Preview · 10 min after confirmation · " + scope));
+        assertEquals(Component.translatable("minebot.work.preview", "#7 · " + scope),
+                PanelActions.workText("Preview · 10 min after confirmation · #7 · " + scope));
         assertEquals(Component.translatable("minebot.work.active", "593", scope),
                 PanelActions.workText("Active · 593s left · " + scope));
         assertEquals(Component.translatable("minebot.model.enabled", "4", Component.translatable("minebot.model.testing")),
