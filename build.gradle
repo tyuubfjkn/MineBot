@@ -119,20 +119,34 @@ def clearOwnedRun = {
     Files.delete(runPath)
 }
 FileChannel gameTestLock
+boolean gameTestPrepared = false
 def cleanGameTestRun = tasks.register('cleanGameTestRun') {
     doLast {
         if (gameTestLock != null) {
             try {
-                clearOwnedRun()
+                if (gameTestPrepared) clearOwnedRun()
             } finally {
                 gameTestLock.close()
+                gameTestLock = null
+                gameTestPrepared = false
             }
         }
     }
 }
 def reportFile = projectPath.resolve('build/test-results/gameTest/results.xml')
 def clearGameTestReport = tasks.register('clearGameTestReport') {
+    // Finalize even if a dependency fails before runGameTest can start.
+    finalizedBy cleanGameTestRun
     doLast {
+        checkTestDirectory(runPath.parent)
+        def channel = FileChannel.open(runPath.resolveSibling('.minebot-gametest.lock'),
+            StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)
+        try {
+            if (channel.tryLock() == null) throw new GradleException('Another GameTest run is active')
+            gameTestLock = channel
+        } finally {
+            if (gameTestLock == null) channel.close()
+        }
         checkTestDirectory(reportFile.parent)
         if (Files.exists(reportFile, LinkOption.NOFOLLOW_LINKS)) {
             noLinks(reportFile)
@@ -148,22 +162,17 @@ loom.runs.gameTest {
 }
 tasks.named('runGameTest') {
     dependsOn clearGameTestReport
+    // The shared finalizer runs only once, after both tasks.
     finalizedBy cleanGameTestRun
     doFirst {
+        if (gameTestLock == null) throw new GradleException('GameTest workspace was not locked')
         checkTestDirectory(runPath)
-        def channel = FileChannel.open(runPath.resolveSibling('.minebot-gametest.lock'),
-            StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)
-        try {
-            if (channel.tryLock() == null) throw new GradleException('Another GameTest run is active')
-            if (Files.list(runPath).withCloseable { stream -> stream.findAny().isPresent() }) {
-                clearOwnedRun()
-                Files.createDirectory(runPath)
-            }
-            Files.writeString(marker, runPath.toString(), StandardOpenOption.CREATE_NEW)
-            gameTestLock = channel
-        } finally {
-            if (gameTestLock == null) channel.close()
+        if (Files.list(runPath).withCloseable { stream -> stream.findAny().isPresent() }) {
+            clearOwnedRun()
+            Files.createDirectory(runPath)
         }
+        Files.writeString(marker, runPath.toString(), StandardOpenOption.CREATE_NEW)
+        gameTestPrepared = true
         Files.writeString(runPath.resolve('server.properties'),
             'server-ip=127.0.0.1\nserver-port=0\nonline-mode=true\nwhite-list=true\nenforce-whitelist=true\n',
             StandardOpenOption.CREATE_NEW)
