@@ -8,6 +8,10 @@ import java.nio.file.FileSystem;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Properties;
+import java.util.Set;
 import java.util.zip.ZipFile;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -17,9 +21,122 @@ import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DistributionTest {
-    private static final Path MOD = Path.of("build/libs/minebot.jar");
+    private static final Path MOD = Path.of(System.getProperty("minebot.mod"));
+    private static final String TARGET = System.getProperty("minebot.target");
     private static final Path ADMIN = Path.of("admin/build/distributions/minebot-admin.zip");
     @TempDir Path temp;
+
+    @Test void rejectsUnknownTargetsAndMismatchedOutputPaths() {
+        for (String key : List.of("minebot.target", "minebot.output", "minebot.mod", "minebot.devMod", "minebot.reference")) {
+            var options = new Properties();
+            for (String name : List.of("minebot.target", "minebot.output", "minebot.mod", "minebot.devMod")) {
+                options.setProperty(name, System.getProperty(name));
+            }
+            options.setProperty(key, key.equals("minebot.target") ? "../26.4" : temp.resolve("other").toString());
+            assertThrows(IllegalStateException.class, () -> ReleaseTarget.read(options), key);
+        }
+    }
+
+    @Test void rejectsDuplicateAndMisplacedSources() throws IOException {
+        var sources = new HashSet<String>();
+        Path main = temp.resolve("main");
+        Path variant = temp.resolve("variant");
+        String file = "dev/minebot/world/WorldSource.java";
+        for (Path root : List.of(main, variant)) {
+            Files.createDirectories(root.resolve(file).getParent());
+            Files.createFile(root.resolve(file));
+        }
+        ProductionClasses.addSources(sources, main, false, false);
+        assertThrows(IllegalStateException.class, () -> ProductionClasses.addSources(sources, variant, false, false));
+        assertThrows(IllegalStateException.class, () -> ProductionClasses.addSources(new HashSet<>(), main, true, false));
+        assertThrows(IllegalStateException.class, () -> ProductionClasses.addSources(new HashSet<>(), main, false, true));
+    }
+
+    @Test void keepsVariantWorldSourcesWithoutTrackingWorldData() throws IOException {
+        List<String> rules = Files.readAllLines(Path.of(".gitignore"));
+        String world = "/src/targets/*/java/dev/minebot/world/";
+        int allowDirectory = rules.indexOf("!" + world);
+        int ignoreData = rules.indexOf(world + "*");
+        int allowJava = rules.indexOf("!" + world + "*.java");
+        assertTrue(rules.contains("world/") && rules.indexOf("world/") < allowDirectory
+                && allowDirectory < ignoreData && ignoreData < allowJava);
+    }
+
+    @Test void rejectsUnexpectedEmptyDirectory() throws IOException {
+        Path jar = Files.copy(MOD, temp.resolve("extra-folder.jar"));
+        try (var fs = FileSystems.newFileSystem(jar)) {
+            Files.createDirectory(fs.getPath("/config"));
+        }
+        assertThrows(IllegalStateException.class, () -> DistributionVerifier.verify(jar, ADMIN));
+    }
+
+    @Test void rejectsAdjacentMinecraftVersionAndMissingOrWrongNamespace() throws IOException {
+        Path resources = copyResources();
+        DistributionVerifier.verifyMod(MOD, resources);
+        Path jar = temp.resolve("wrong-runtime.jar");
+        String name = "META-INF/MANIFEST.MF";
+        String manifest;
+        try (var zip = new ZipFile(MOD.toFile())) {
+            manifest = new String(zip.getInputStream(zip.getEntry(name)).readAllBytes(), UTF_8);
+        }
+        String adjacent = TARGET.equals("26.4") ? "26.4.1" : "26.4";
+        for (String invalid : new String[]{
+                manifest.replace("Fabric-Minecraft-Version: " + TARGET, "Fabric-Minecraft-Version: " + adjacent),
+                manifest.replace("Fabric-Mapping-Namespace: official\r\n", ""),
+                manifest.replace("Namespace: official", "Namespace: intermediary"),
+                manifest.replace("Namespace: official", "Namespace: official\r\nFabric-Mapping-Namespace: official"),
+                manifest.replace("Fabric-Loader-Version: 0.20.1", "Fabric-Loader-Version: 0.20.0")}) {
+            assertNotEquals(manifest, invalid);
+            Files.copy(MOD, jar, REPLACE_EXISTING);
+            put(jar, name, invalid);
+            assertThrows(IllegalStateException.class, () -> DistributionVerifier.verifyMod(jar, resources), invalid);
+        }
+    }
+
+    @Test void rejectsAlteredMixinsEvenWhenPackagedVerbatim() throws IOException {
+        Path resources = copyResources();
+        DistributionVerifier.verifyMod(MOD, resources);
+        String name = "minebot.mixins.json";
+        String mixins = Files.readString(resources.resolve(name));
+        Path jar = Files.copy(MOD, temp.resolve("altered-mixins.jar"));
+        for (String invalid : new String[]{
+                mixins.replace("PlacementHook", "LootHook"),
+                mixins.replace("HostPacketHook", "PlacementHook"),
+                mixins.replace("true", "false"),
+                mixins.replace("defaultRequire\": 1", "defaultRequire\": 0")}) {
+            assertNotEquals(mixins, invalid);
+            Files.writeString(resources.resolve(name), invalid);
+            put(jar, name, invalid);
+            assertThrows(IllegalStateException.class, () -> DistributionVerifier.verifyMod(jar, resources), invalid);
+        }
+    }
+
+    @Test void rejectsWrongClassVersionAndPreviewBytecode() throws IOException {
+        Path jar = Files.copy(MOD, temp.resolve("wrong-java.jar"));
+        try (var fs = FileSystems.newFileSystem(jar)) {
+            Path file = fs.getPath("/dev/minebot/MineBot.class");
+            byte[] bytes = Files.readAllBytes(file);
+            int javaVersion = ReleaseTarget.current().javaVersion();
+            String name = "dev/minebot/MineBot.class";
+            Set<String> sources = Set.of("dev/minebot/MineBot");
+            ProductionClasses.checkClass(name, bytes, javaVersion, sources);
+            assertThrows(IllegalStateException.class, () -> ProductionClasses.checkClass(name, bytes, javaVersion, Set.of()));
+            bytes[7]--;
+            assertThrows(IllegalStateException.class, () -> ProductionClasses.checkClass(name, bytes, javaVersion, sources));
+            Files.write(file, bytes);
+        }
+        assertThrows(IllegalStateException.class, () -> DistributionVerifier.verify(jar, ADMIN));
+        try (var fs = FileSystems.newFileSystem(jar)) {
+            Path file = fs.getPath("/dev/minebot/MineBot.class");
+            byte[] bytes = Files.readAllBytes(file);
+            bytes[7]++;
+            bytes[4] = bytes[5] = -1;
+            assertThrows(IllegalStateException.class, () -> ProductionClasses.checkClass("dev/minebot/MineBot.class",
+                    bytes, ReleaseTarget.current().javaVersion(), Set.of("dev/minebot/MineBot")));
+            Files.write(file, bytes);
+        }
+        assertThrows(IllegalStateException.class, () -> DistributionVerifier.verify(jar, ADMIN));
+    }
 
     @Test void universalJar() throws IOException {
         try (var jar = new ZipFile(MOD.toFile())) {
@@ -27,12 +144,12 @@ class DistributionTest {
             var descriptor = StrictJson.readObject(new InputStreamReader(
                     jar.getInputStream(jar.getEntry("fabric.mod.json")), UTF_8));
             assertEquals("*", descriptor.get("environment").getAsString());
-            assertEquals("=26.4", descriptor.getAsJsonObject("depends").get("minecraft").getAsString());
+            assertEquals("=" + TARGET, descriptor.getAsJsonObject("depends").get("minecraft").getAsString());
             assertEquals(JsonParser.parseString("""
                     {"main":["dev.minebot.MineBot"],"client":["dev.minebot.client.MineBotClient"]}
                     """), descriptor.get("entrypoints"));
             assertEquals(1, jar.stream().filter(e -> e.getName().equals("dev/minebot/MineBot.class")).count());
-            assertEquals("0.2.0", descriptor.get("version").getAsString());
+            assertEquals(System.getProperty("minebot.version"), descriptor.get("version").getAsString());
             for (String type : new String[]{"MineBotClient", "PanelConnection", "MineBotScreen", "ModelScreen", "SecretField"}) {
                 assertNotNull(jar.getEntry("dev/minebot/client/" + type + ".class"), type);
             }
@@ -70,7 +187,12 @@ class DistributionTest {
         String original = Files.readString(descriptor);
         for (String invalid : new String[] {
                 original.replace("\"*\"", "\"server\""),
-                original.replace("\"=26.4\"", "\">=26.4\""),
+                original.replace("=${minecraft}", ">=${minecraft}"),
+                original.replace("=${minecraft}", TARGET.equals("26.4") ? "=26.4.1" : "=26.4"),
+                original.replace(">=${java}", ">=24"),
+                original.replace("=${api}", "=0.1"),
+                original.replace("=${loader}", "=0.20.0"),
+                original.replace("=${carpet}", "=0.1"),
                 original.replace("\"dev.minebot.MineBot\"", "\"dev.minebot.BootTest\""),
                 original.replace("dev.minebot.client.MineBotClient", "dev.minebot.client.ClientProbe"),
                 original.replace("\"dev.minebot.MineBot\"", "\"dev.minebot.MineBot\",\"dev.minebot.MineBot\""),
@@ -78,21 +200,26 @@ class DistributionTest {
             assertNotEquals(original, invalid);
             Files.writeString(descriptor, invalid);
             Path jar = Files.copy(MOD, temp.resolve("bad-descriptor.jar"), REPLACE_EXISTING);
-            put(jar, "fabric.mod.json", invalid.replace("${version}", System.getProperty("minebot.version")));
+            put(jar, "fabric.mod.json", ReleaseTarget.current().expand(invalid));
             assertThrows(IllegalStateException.class, () -> DistributionVerifier.verifyMod(jar, resources), invalid);
         }
     }
 
-    @Test void rejectsDuplicateDescriptorEvenWithIdenticalBytes() throws IOException {
-        Path jar = Files.copy(MOD, temp.resolve("duplicate.jar"));
+    @Test void rejectsDuplicateDescriptorsAndClassesEvenWithIdenticalBytes() throws IOException {
+        rejectDuplicate("fabric.mod.json", "fabric.mod.copy");
+        rejectDuplicate("dev/minebot/MineBot.class", "dev/minebot/MineBot.clone");
+    }
+
+    private void rejectDuplicate(String name, String alias) throws IOException {
+        Path jar = Files.copy(MOD, temp.resolve("duplicate.jar"), REPLACE_EXISTING);
         try (var fs = FileSystems.newFileSystem(jar)) {
-            Files.copy(fs.getPath("fabric.mod.json"), fs.getPath("fabric.mod.copy"));
+            Files.copy(fs.getPath(name), fs.getPath(alias));
         }
         // ZIP writers disallow duplicate names. Patch both equal-length headers without touching payloads.
         String archive = new String(Files.readAllBytes(jar), ISO_8859_1);
-        Files.write(jar, archive.replace("fabric.mod.copy", "fabric.mod.json").getBytes(ISO_8859_1));
+        Files.write(jar, archive.replace(alias, name).getBytes(ISO_8859_1));
         try (var zip = new ZipFile(jar.toFile())) {
-            assertEquals(2, zip.stream().filter(e -> e.getName().equals("fabric.mod.json")).count());
+            assertEquals(2, zip.stream().filter(e -> e.getName().equals(name)).count());
         }
         assertThrows(IllegalStateException.class, () -> DistributionVerifier.verify(jar, ADMIN));
     }
@@ -116,7 +243,8 @@ class DistributionTest {
     @Test void rejectsEachUnexpectedFileIndependently() throws IOException {
         Path jar = temp.resolve("mod.jar");
         for (String name : new String[] {"config/minebot/provider.json", "world/level.dat", "logs/latest.log",
-                "dev/minebot/SessionFixture.class", "dev/minebot/admin/Setup.class", "com/google/gson/Gson.class"}) {
+                "dev/minebot/SessionFixture.class", "dev/minebot/admin/Setup.class", "com/google/gson/Gson.class",
+                "dev/minebot/BootTest.class", "dev/minebot/ClientProbe.class", "etc/minebot/api-key"}) {
             Files.copy(MOD, jar, REPLACE_EXISTING);
             put(jar, name, "not production");
             assertThrows(IllegalStateException.class, () -> DistributionVerifier.verify(jar, ADMIN), name);
@@ -127,7 +255,7 @@ class DistributionTest {
         Path jar = temp.resolve("mod.jar");
         for (String name : new String[] {"examples/bots.json", "prompts/intent-en.txt", "dev/minebot/MineBot.class",
                 "fabric.mod.json", "META-INF/MANIFEST.MF", "assets/minebot/lang/zh_cn.json",
-                "dev/minebot/client/MineBotClient.class"}) {
+                "dev/minebot/client/MineBotClient.class", "LICENSE-minebot", "minebot.mixins.json"}) {
             Files.copy(MOD, jar, REPLACE_EXISTING);
             put(jar, name, "{\"apiKey\":\"fake-test-value\"}");
             assertThrows(IllegalStateException.class, () -> DistributionVerifier.verify(jar, ADMIN), name);
