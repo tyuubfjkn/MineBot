@@ -4,7 +4,6 @@ import dev.minebot.panel.HostControls;
 import dev.minebot.panel.PanelState;
 import java.util.ArrayList;
 import java.util.List;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.multiplayer.ClientPacketListener;
@@ -94,7 +93,7 @@ final class ModelScreen extends PanelPage {
         String target = endpoint.getValue(), id = model.getValue(), secret = key.secret();
         int max = Integer.parseInt(limit.getValue());
         if (PanelConnection.onHost(session, player -> HostControls.enable(player, target, id, secret, max))) {
-            minecraft.gui.setScreen(null);
+            ClientApi.setScreen(minecraft, null);
         }
     }
 
@@ -119,7 +118,7 @@ final class ModelScreen extends PanelPage {
         super.removed();
     }
 
-    @Override void draw(GuiGraphicsExtractor g, PanelState state) {
+    @Override void draw(Canvas g, PanelState state) {
         if (!state.host()) return;
         lines(g, font.split(label("model.warning"), 296), 28, 2);
         if (review.isEmpty()) {
@@ -127,10 +126,10 @@ final class ModelScreen extends PanelPage {
             lines(g, font.split(invalid ? label("model.invalid") : PanelActions.modelText(state.model()), 296), 50, 2);
             String[] labels = {"model.endpoint", "model.name", "model.key", "model.limit"};
             for (int i = 0; i < labels.length; i++) {
-                g.text(font, label(labels[i]), left, top + 78 + 24 * i, 0xffffffff);
+                g.text(label(labels[i]), left, top + 78 + 24 * i, 0xffffffff);
             }
         } else {
-            g.centeredText(font, label("model.check", page + 1, (review.size() + PAGE_SIZE - 1) / PAGE_SIZE),
+            g.centeredText(label("model.check", page + 1, (review.size() + PAGE_SIZE - 1) / PAGE_SIZE),
                     width / 2, top + 54, 0xff93e4b8);
             lines(g, review.subList(page * PAGE_SIZE, review.size()), 68, PAGE_SIZE);
         }

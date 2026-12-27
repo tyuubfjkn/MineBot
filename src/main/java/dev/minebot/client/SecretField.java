@@ -1,14 +1,12 @@
 package dev.minebot.client;
 
 import net.minecraft.client.gui.Font;
-import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.input.KeyEvent;
-import net.minecraft.client.input.PreeditEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 
 /** Vanilla layout, rendering, selection and responders only ever receive asterisks. */
-final class SecretField extends EditBox {
+final class SecretField extends SecretInput {
     private static final int MAX = 4096;
     private String secret = "";
     private int anchor;
@@ -50,6 +48,5 @@ final class SecretField extends EditBox {
         return event.isCopy() || event.isCut() || super.keyPressed(event);
     }
 
-    @Override public boolean preeditUpdated(PreeditEvent event) { return true; }
     @Override protected MutableComponent createNarrationMessage() { return getMessage().copy(); }
 }

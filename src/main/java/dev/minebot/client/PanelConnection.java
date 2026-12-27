@@ -5,12 +5,13 @@ import dev.minebot.panel.PanelProtocol.Subscribe;
 import dev.minebot.panel.PanelProtocol.Update;
 import dev.minebot.panel.PanelServer;
 import dev.minebot.panel.PanelState;
+import java.util.List;
 import java.util.function.Consumer;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
-import net.fabricmc.fabric.api.client.networking.v1.ServerboundPlayChannelEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientPacketListener;
+import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerPlayer;
 
 public final class PanelConnection {
@@ -25,13 +26,7 @@ public final class PanelConnection {
             current = handler;
             subscribe(client, handler);
         });
-        ServerboundPlayChannelEvents.REGISTER.register((handler, sender, client, channels) ->
-                subscribe(client, handler));
-        ServerboundPlayChannelEvents.UNREGISTER.register((handler, sender, client, channels) -> {
-            if (handler != current || !channels.contains(Subscribe.TYPE.id()) || remote == null) return;
-            clear();
-            if (handler == client.getConnection()) ClientPlayNetworking.unregisterReceiver(Update.TYPE.id());
-        });
+        ClientApi.watchChannels();
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
             if (current == handler) {
                 current = null;
@@ -40,7 +35,13 @@ public final class PanelConnection {
         });
     }
 
-    private static void subscribe(Minecraft client, ClientPacketListener handler) {
+    static void unsubscribe(Minecraft client, ClientPacketListener handler, List<Identifier> channels) {
+        if (handler != current || !channels.contains(Subscribe.TYPE.id()) || remote == null) return;
+        clear();
+        if (handler == client.getConnection()) ClientPlayNetworking.unregisterReceiver(Update.TYPE.id());
+    }
+
+    static void subscribe(Minecraft client, ClientPacketListener handler) {
         if (current != handler || client.getConnection() != handler || handler.getConnection().isMemoryConnection()
                 || remote != null) return;
         PanelProtocol.subscribe(ClientPlayNetworking.getSendable(), () -> {

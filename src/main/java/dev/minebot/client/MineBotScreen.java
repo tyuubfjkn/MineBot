@@ -2,7 +2,6 @@ package dev.minebot.client;
 
 import dev.minebot.panel.PanelProtocol;
 import dev.minebot.panel.PanelState;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
@@ -76,7 +75,7 @@ final class MineBotScreen extends PanelPage {
         button(0, 156, 148, label("appearance"), () -> show(Page.APPEARANCE)).active = !first && (!online || canOrder);
         button(152, 156, 148, label("add"), () -> host("add", 0, "")).active = ready && state.entries().size() == 1;
         button(0, 180, 148, label("work"), () -> show(Page.WORK)).active = ready;
-        button(152, 180, 148, label("model"), () -> minecraft.gui.setScreen(new ModelScreen(session, this)))
+        button(152, 180, 148, label("model"), () -> ClientApi.setScreen(minecraft, new ModelScreen(session, this)))
                 .active = ready;
     }
 
@@ -135,7 +134,7 @@ final class MineBotScreen extends PanelPage {
 
     private void send(String command) {
         if (state() == null) return;
-        minecraft.gui.setScreen(null);
+        ClientApi.setScreen(minecraft, null);
         if (state() != null) session.sendCommand(command);
     }
 
@@ -152,9 +151,9 @@ final class MineBotScreen extends PanelPage {
         }
     }
 
-    @Override void draw(GuiGraphicsExtractor g, PanelState state) {
+    @Override void draw(Canvas g, PanelState state) {
         if (page == Page.WORK) {
-            g.centeredText(font, label("work.info"), width / 2, top + 36, 0xff93e4b8);
+            g.centeredText(label("work.info"), width / 2, top + 36, 0xff93e4b8);
             var description = font.split(pending > 0 ? label("pending") : PanelActions.workText(state.work()), 296);
             lines(g, description, 54, 9);
             displayedWork = state.work();
@@ -169,7 +168,7 @@ final class MineBotScreen extends PanelPage {
                 lines(g, font.split(status, 296), 58, 2);
             } else {
                 lines(g, font.split(label("current", entry.name()), 296), 31, 2);
-                if (canOrder) g.centeredText(font, label("skin.info"), width / 2, top + 90, 0xff93e4b8);
+                if (canOrder) g.centeredText(label("skin.info"), width / 2, top + 90, 0xff93e4b8);
                 lines(g, font.split(label("name.info"), 296), 165, 3);
             }
         } else if (name != null) {

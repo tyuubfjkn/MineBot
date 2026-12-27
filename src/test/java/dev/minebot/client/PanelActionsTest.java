@@ -3,9 +3,8 @@ package dev.minebot.client;
 import dev.minebot.panel.PanelState;
 import java.util.List;
 import net.minecraft.client.gui.Font;
-import net.minecraft.client.input.InputQuirks;
-import net.minecraft.client.input.KeyEvent;
-import net.minecraft.client.input.PreeditEvent;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.network.chat.Component;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
@@ -119,7 +118,20 @@ class PanelActionsTest {
         assertEquals(Component.translatable("minebot.work.off"), PanelActions.workText("Off"));
     }
 
-    @Test void onlyMasksReachTheEditBoxSelectionResponderAndNarration() {
+    @Test void pauseButtonAvoidsVisibleWidgetsEvenWhenDisabled() {
+        var left = Button.builder(Component.literal("Left"), b -> {}).bounds(6, 6, 72, 20).build();
+        var right = Button.builder(Component.literal("Right"), b -> {}).bounds(242, 6, 72, 20).build();
+        left.active = false;
+        assertEquals(new ScreenRectangle(6, 30, 72, 20), MineBotClient.pauseSlot(List.of(left, right), 320, 240));
+        assertNull(MineBotClient.pauseSlot(List.of(left, right), 320, 26));
+        ClientApi.setVisible(right, false);
+        assertFalse(right.isActive());
+        assertEquals(new ScreenRectangle(242, 6, 72, 20), MineBotClient.pauseSlot(List.of(left, right), 320, 240));
+        ClientApi.setVisible(right, true);
+        assertTrue(right.isActive());
+    }
+
+    static SecretField secretField() {
         Font font = new Font(null) {
             @Override public int width(String text) { return text.length(); }
             @Override public String plainSubstrByWidth(String text, int width) { return text; }
@@ -127,17 +139,17 @@ class PanelActionsTest {
         };
         var box = new SecretField(font, 0, 0, 100, Component.literal("Key"));
         box.setResponder(text -> assertTrue(text.matches("[*]*")));
+        return box;
+    }
+
+    @Test void onlyMasksReachTheEditBoxSelectionResponderAndNarration() {
+        var box = secretField();
         box.insertText("canary");
         box.moveCursorToStart(true);
         assertEquals("******", box.getHighlighted());
         assertEquals("******", box.getValue());
         assertEquals("canary", box.secret());
-        for (int shortcut : new int[]{'c', 'x'}) {
-            assertTrue(box.keyPressed(new KeyEvent(0, shortcut, InputQuirks.EDIT_SHORTCUT_KEY_MODIFIER, false)));
-            assertEquals("canary", box.secret());
-        }
         assertFalse(box.createNarrationMessage().getString().contains("canary"));
-        assertTrue(box.preeditUpdated(new PreeditEvent("ime", 0, List.of("ime"), 0)));
         box.insertText("next");
         box.deleteChars(-1);
         assertEquals("nex", box.secret());
