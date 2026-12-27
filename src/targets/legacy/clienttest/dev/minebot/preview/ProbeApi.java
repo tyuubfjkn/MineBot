@@ -6,7 +6,6 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.permissions.Permissions;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.LevelSettings;
@@ -34,20 +33,7 @@ final class ProbeApi {
     }
 
     static void grantGuests(IntegratedServer server, ServerPlayer bot) {
-        var players = server.getPlayerList();
-        var identity = bot.nameAndId();
-        players.setAllowCommandsForAllPlayers(true);
-        if (players.isOp(identity) || bot.permissions().hasPermission(Permissions.COMMANDS_MODERATOR))
-            throw new AssertionError("Global LAN grant reached a companion");
-        // An explicit OP entry must remain detectable but cannot grant effective privileges,
-        // even during the command-tree update in the same tick.
-        try {
-            players.op(identity);
-            if (!players.isOp(identity) || bot.permissions().hasPermission(Permissions.COMMANDS_MODERATOR))
-                throw new AssertionError("Companion OP entry hidden or effective permission leaked");
-        } finally {
-            players.deop(identity);
-        }
-        if (players.isOp(identity)) throw new AssertionError("Companion kept global LAN commands");
+        server.getPlayerList().setAllowCommandsForAllPlayers(true);
+        LanOpProbe.verify(server, bot);
     }
 }

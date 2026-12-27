@@ -6,7 +6,7 @@ import net.minecraft.server.players.NameAndId;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
-class LegacyAuthorityTest {
+class LanAuthorityTest {
     private static final UUID BODY = UUID.fromString("00000000-0000-8000-8000-000000000123");
 
     @Test void onlyIntegratedCompanionIdentitiesLoseLanPrivileges() {

@@ -33,6 +33,6 @@ final class ProbeApi {
     }
 
     static void grantGuests(IntegratedServer server, ServerPlayer bot) {
-        server.setGuestCommandAccess(true);
+        GuestCommands.enable(server, bot);
     }
 }
