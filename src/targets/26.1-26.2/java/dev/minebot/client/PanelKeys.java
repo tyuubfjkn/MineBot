@@ -7,7 +7,7 @@ final class PanelKeys {
     private PanelKeys() {}
 
     static KeyMapping register(KeyMapping key) {
-        // Fabric lacks key contexts here. MineBotClient checks the screen and session on every click.
+        // Fabric 26.1–26.2 lacks key contexts. MineBotClient checks the screen and session on every click.
         return KeyMappingHelper.registerKeyMapping(key);
     }
 }

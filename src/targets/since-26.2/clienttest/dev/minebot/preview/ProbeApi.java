@@ -6,10 +6,7 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.Difficulty;
-import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.LevelSettings;
-import net.minecraft.world.level.WorldDataConfiguration;
 import net.minecraft.world.level.gamerules.GameRules;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
@@ -17,23 +14,17 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 final class ProbeApi {
     private ProbeApi() {}
 
-    static LevelSettings settings(String name, boolean cheats) {
-        var data = WorldDataConfiguration.DEFAULT;
-        return new LevelSettings(name, GameType.SURVIVAL, false, Difficulty.NORMAL, cheats,
-                new GameRules(data.enabledFeatures()), data);
-    }
-
-    static Screen screen(Minecraft mc) { return mc.screen; }
-    static boolean hasOverlay(Minecraft mc) { return mc.getOverlay() != null; }
-    static GameRules rules(MinecraftServer server) { return server.overworld().getGameRules(); }
+    static LevelSettings settings(String name, boolean cheats) { return ProbeWorld.settings(name, cheats); }
+    static GameRules rules(MinecraftServer server) { return ProbeWorld.rules(server); }
+    static Screen screen(Minecraft mc) { return mc.gui.screen(); }
+    static boolean hasOverlay(Minecraft mc) { return mc.gui.overlay() != null; }
 
     static void beforePublish(Method handler, IntegratedServer server) throws ReflectiveOperationException {
-        handler.invoke(server, GameType.SURVIVAL, true, 0,
+        handler.invoke(server, MinecraftServer.MultiplayerScope.LAN, 0,
                 new CallbackInfoReturnable<Boolean>("publishServer", false));
     }
 
     static void grantGuests(IntegratedServer server, ServerPlayer bot) {
-        server.getPlayerList().setAllowCommandsForAllPlayers(true);
-        LanOpProbe.verify(server, bot);
+        GuestCommands.enable(server, bot);
     }
 }
