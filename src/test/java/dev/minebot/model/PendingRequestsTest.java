@@ -109,7 +109,7 @@ class PendingRequestsTest implements PendingRequests.Access {
     }
 
     @Test void acceptSlowOnce() {
-        for (int seconds : List.of(3, 8, 20)) {
+        for (int seconds : List.of(3, 8, 20, 55)) {
             var ticket = order();
             advance(seconds * 1000L);
             assertTrue(requests.status(slot).contains(seconds + "s"));
@@ -121,8 +121,8 @@ class PendingRequestsTest implements PendingRequests.Access {
             assertTrue(slot.isCurrent(ticket));
         }
         int completedSlow = installed.size();
-        assertEquals(3, completedSlow);
-        assertEquals(3, sent.size());
+        assertEquals(4, completedSlow);
+        assertEquals(4, sent.size());
         var old = order();
         advance(8_000);
         slot.stop();
@@ -135,7 +135,7 @@ class PendingRequestsTest implements PendingRequests.Access {
         sent.getLast().reply.completeExceptionally(new ModelClient.Failure(Kind.TEMPORARY));
         requests.tick();
         assertEquals(retry.requestId(), sent.getLast().request);
-        assertEquals(6, sent.size());
+        assertEquals(7, sent.size());
         sent.getLast().reply.complete(FOLLOW);
         requests.tick();
         requests.finish(retry.requestId(), FOLLOW);

@@ -28,6 +28,23 @@ public final class ProviderPair {
         this.verified = verified;
     }
 
+    /** Host-entered credentials. URI parsing errors can contain the entire input. */
+    public static ProviderPair temporary(String endpoint, String model, String key) {
+        if (endpoint == null || !validKey(key)) throw new IllegalArgumentException();
+        URI uri;
+        try {
+            uri = URI.create(endpoint);
+        } catch (IllegalArgumentException invalid) {
+            throw new IllegalArgumentException();
+        }
+        validateTarget(uri, model);
+        return new ProviderPair(uri, key, model, false);
+    }
+
+    private static boolean validKey(String key) {
+        return key != null && key.matches("[!-~]{1,4096}");
+    }
+
     public static ProviderPair load(Path directory) throws IOException {
         var file = directory.resolve("provider.json");
         var secret = directory.resolve("api-key");
@@ -53,7 +70,7 @@ public final class ProviderPair {
         var model = text(json, "model");
         validateTarget(uri, model);
         var fields = Files.readString(secret).split("\n", -1);
-        if (fields.length != 3 || !fields[0].equals(id.toString()) || !fields[1].matches("[!-~]{1,4096}")
+        if (fields.length != 3 || !fields[0].equals(id.toString()) || !validKey(fields[1])
                 || !fields[2].isEmpty()) throw new IOException();
         return new ProviderPair(uri, fields[1], model, verified.getAsBoolean());
     }

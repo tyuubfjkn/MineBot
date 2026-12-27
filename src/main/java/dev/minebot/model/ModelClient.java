@@ -61,10 +61,32 @@ public final class ModelClient implements AutoCloseable {
         }
     }
 
-    /** Local play has no provider, administrator policy, network client or quota store. */
+    /** Disabled by default, with no network client or quota store. */
     public static ModelClient disabled() {
         var policy = new ProviderConfig.Policy(Set.of(), Set.of(), 0, 0, 0, 5000, 60000);
         return new ModelClient(policy, null, null, null, () -> System.nanoTime() / 1_000_000);
+    }
+
+    /** Worker-only. This session never reads the server policy, provider directory or usage file. */
+    public static ModelClient local(UUID owner, String endpoint, String model, String secret, int limit) {
+        return local(owner, endpoint, model, secret, limit, HttpClient::newBuilder,
+                () -> System.nanoTime() / 1_000_000);
+    }
+
+    static ModelClient local(UUID owner, String endpoint, String model, String secret, int limit,
+                             Supplier<HttpClient.Builder> builder, LongSupplier millis) {
+        if (owner == null || owner.equals(new UUID(0, 0)) || INSTRUCTIONS == null)
+            throw new IllegalArgumentException();
+        var provider = ProviderPair.temporary(endpoint, model, secret);
+        var budget = new Budget(limit);
+        var policy = new ProviderConfig.Policy(Set.of(owner), Set.of(owner), 1, 0, 512, 5000, 60000);
+        return new ModelClient(policy, provider, http(builder, policy), budget, millis);
+    }
+
+    private static HttpClient http(Supplier<HttpClient.Builder> builder, ProviderConfig.Policy policy) {
+        return builder.get().version(HttpClient.Version.HTTP_1_1)
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .connectTimeout(Duration.ofMillis(policy.connectMs())).build();
     }
 
     /** Worker-only startup. Restart to adopt a new policy, endpoint or credential pair. */
@@ -80,10 +102,7 @@ public final class ModelClient implements AutoCloseable {
         if (INSTRUCTIONS != null && !policy.players().isEmpty()) {
             try {
                 var provider = ProviderConfig.load(directory.get());
-                var http = builder.get().version(HttpClient.Version.HTTP_1_1)
-                        .followRedirects(HttpClient.Redirect.NEVER)
-                        .connectTimeout(Duration.ofMillis(policy.connectMs())).build();
-                return new ModelClient(policy, provider, http, budget, millis);
+                return new ModelClient(policy, provider, http(builder, policy), budget, millis);
             } catch (IOException | RuntimeException ignored) {
                 // No fallback endpoint and no diagnostics containing administrator input.
             }
@@ -112,13 +131,33 @@ public final class ModelClient implements AutoCloseable {
     public int noResponseTimeoutMs() { return policy.responseMs(); }
     public RunStats stats() { return stats; }
 
+    public int remaining() { return closed || budget == null ? 0 : budget.remaining(); }
+
+    /** Explicit local probe, once only. A valid completion is enough. Never return its contents. */
+    public synchronized CompletionStage<Boolean> testConnection(UUID owner) {
+        if (!allowed(owner) || !budget.local()) return CompletableFuture.completedFuture(false);
+        var attempt = enqueue(new Attempt(owner, UUID.randomUUID(), null));
+        var probe = new CompletableFuture<Boolean>();
+        attempt.whenComplete((ignored, failure) -> {
+            if (attempt.isCancelled()) probe.cancel(false);
+            else probe.complete(failure == null);
+        });
+        probe.whenComplete((ignored, failure) -> {
+            if (probe.isCancelled()) attempt.cancel(true);
+        });
+        return probe;
+    }
+
     /** One attempt only. Only the server knows whether a retry still has a live ticket. */
     public synchronized CompletionStage<String> submit(UUID owner, UUID requestId, IntentInput input) {
         if (closed) return CompletableFuture.failedFuture(new Failure(Kind.CLOSED));
         if (provider == null) return CompletableFuture.failedFuture(new Failure(Kind.DISABLED));
         if (!allowed(owner) || requestId == null || input == null || input.requiresClarification())
             return CompletableFuture.failedFuture(new Failure(Kind.DENIED));
-        var attempt = new Attempt(owner, requestId, input);
+        return enqueue(new Attempt(owner, requestId, input));
+    }
+
+    private CompletableFuture<String> enqueue(Attempt attempt) {
         if (active.size() < policy.concurrent()) {
             stats.enqueue();
             start(attempt);
@@ -189,7 +228,7 @@ public final class ModelClient implements AutoCloseable {
             try {
                 if (result.cancelled() || closed) return;
                 var request = request(input);
-                if (!budget.tryAcquire(owner, requestId, () -> dispatch(request))) throw new Failure(Kind.BUDGET);
+                if (!budget.dispatch(owner, requestId, this::claim, () -> send(request))) throw new Failure(Kind.BUDGET);
                 reply = await();
             } catch (Failure rejected) {
                 failure = rejected;
@@ -204,12 +243,15 @@ public final class ModelClient implements AutoCloseable {
             else result.completeExceptionally(failure);
         }
 
-        private boolean dispatch(HttpRequest request) {
+        private boolean claim() {
             started = millis.getAsLong();
             // Linearize dispatch against both cancel and close. Never hold this lock over HTTP or disk.
             synchronized (ModelClient.this) {
-                if (closed || !result.claim()) return false;
+                return !closed && result.claim();
             }
+        }
+
+        private void send(HttpRequest request) {
             transport = http.<byte[]>sendAsync(request, info -> {
                 statusCode.set(info.statusCode());
                 if (info.statusCode() == 200) return body;
@@ -218,7 +260,6 @@ public final class ModelClient implements AutoCloseable {
                     return new byte[0];
                 });
             });
-            return true;
         }
 
         /** Wake on cancellation without interrupting a file write. Only this virtual worker ever waits. */
@@ -263,11 +304,15 @@ public final class ModelClient implements AutoCloseable {
 
     private HttpRequest request(IntentInput input) {
         var messages = new JsonArray();
-        messages.add(message("system", INSTRUCTIONS + String.join(", ", input.roles().keySet())));
-        messages.add(message("user", input.modelMessage()));
+        if (input == null) {
+            messages.add(message("user", "Reply OK."));
+        } else {
+            messages.add(message("system", INSTRUCTIONS + String.join(", ", input.roles().keySet())));
+            messages.add(message("user", input.modelMessage()));
+        }
         var body = new JsonObject();
         body.addProperty("model", provider.model);
-        body.addProperty("max_tokens", policy.tokens());
+        body.addProperty("max_tokens", input == null ? 8 : policy.tokens());
         body.add("messages", messages);
         return provider.request().timeout(Duration.ofMillis(policy.responseMs()))
                 .POST(HttpRequest.BodyPublishers.ofString(body.toString())).build();

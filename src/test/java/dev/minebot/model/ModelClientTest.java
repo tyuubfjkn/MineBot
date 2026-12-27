@@ -68,11 +68,128 @@ class ModelClientTest {
         assertTrue(client.status(UUID.randomUUID()).isEmpty());
     }
 
+    private ModelClient local(FakeEndpoint server, int limit, java.util.function.LongSupplier clock) {
+        return ModelClient.local(PLAYER, server.url(), "test-v1", CANARY, limit,
+                () -> HttpClient.newBuilder().sslContext(server.context), clock);
+    }
+
+    @Test void localRejectsInvalidSettingsWithoutEchoingThem() {
+        String url = "https://127.0.0.1/v1/chat/completions";
+        for (var bad : List.of(url.replace("https:", "http:"), url + "?" + CANARY, url + "#" + CANARY,
+                url + " " + CANARY, "https://" + CANARY + "@127.0.0.1/path")) {
+            var error = assertThrows(IllegalArgumentException.class,
+                    () -> ModelClient.local(PLAYER, bad, "test", CANARY, 1));
+            assertFalse(error.toString().contains(CANARY));
+            assertNull(error.getCause());
+        }
+        for (var key : List.of("", " ", CANARY + "\n", "x".repeat(4097)))
+            assertThrows(IllegalArgumentException.class, () -> ModelClient.local(PLAYER, url, "test", key, 1));
+        assertThrows(IllegalArgumentException.class, () -> ModelClient.local(PLAYER, url, "a b", CANARY, 1));
+        assertThrows(IllegalArgumentException.class, () -> ModelClient.local(null, url, "test", CANARY, 1));
+        assertThrows(IllegalArgumentException.class, () -> ModelClient.local(new UUID(0, 0), url, "test", CANARY, 1));
+        for (int limit : List.of(0, -1, 1001))
+            assertThrows(IllegalArgumentException.class, () -> ModelClient.local(PLAYER, url, "test", CANARY, limit));
+        try (var client = ModelClient.local(PLAYER, url, "test", CANARY, 1000)) {
+            assertEquals(1000, client.remaining());
+            assertEquals(60_000, client.noResponseTimeoutMs());
+        }
+    }
+
+    @Test void localOnlyChargesDispatch() throws Exception {
+        var gate = new GateClock(1);
+        var previous = System.setProperty("minebot.providerDir", dir.toString());
+        try (var server = new FakeEndpoint(tls); var client = local(server, 2, gate)) {
+            assertTrue(client.allowed(PLAYER));
+            assertFalse(client.allowed(ADMIN));
+            assertTrue(client.status(ADMIN).isEmpty());
+            assertEquals("Configured, unverified", client.status(PLAYER).orElseThrow());
+            var id = UUID.randomUUID();
+            fails(client.submit(ADMIN, id, INPUT).toCompletableFuture(), Kind.DENIED, false);
+            assertFalse(client.testConnection(ADMIN).toCompletableFuture().get(5, TimeUnit.SECONDS));
+            var probe = client.testConnection(PLAYER).toCompletableFuture();
+            assertTrue(gate.reached.await(5, TimeUnit.SECONDS));
+            fails(send(client), Kind.BUSY, false);
+            assertTrue(probe.cancel(true));
+            assertEquals(2, client.remaining());
+            assertTrue(server.requests.isEmpty());
+
+            server.replies.add(new FakeEndpoint.Reply(503, CANARY, null, null));
+            server.replies.add(new FakeEndpoint.Reply(200, REPLY, null, null));
+            var first = client.submit(PLAYER, id, INPUT).toCompletableFuture();
+            gate.release.countDown();
+            fails(first, Kind.TEMPORARY, true);
+            assertEquals(1, client.remaining());
+            assertEquals(PLAN, client.submit(PLAYER, id, INPUT).toCompletableFuture().get(5, TimeUnit.SECONDS));
+            assertEquals(0, client.remaining());
+            fails(send(client), Kind.BUDGET, false);
+            assertFalse(client.testConnection(PLAYER).toCompletableFuture().get(5, TimeUnit.SECONDS));
+            assertEquals(2, server.requests.size());
+            assertTrue(server.requests.remove().body().contains("b1, follow me. b2, wait here."));
+        } finally {
+            gate.release.countDown();
+            if (previous == null) System.clearProperty("minebot.providerDir");
+            else System.setProperty("minebot.providerDir", previous);
+        }
+        try (var files = Files.list(dir)) { assertTrue(files.findAny().isEmpty()); }
+    }
+
+    @Test void testConnectionCountsAndRedacts() throws Exception {
+        try (var server = new FakeEndpoint(tls); var other = new FakeEndpoint(tls);
+             var client = local(server, 5, () -> 0)) {
+            server.replies.add(new FakeEndpoint.Reply(401, CANARY, null, null));
+            server.replies.add(new FakeEndpoint.Reply(307, CANARY, other.url(), null));
+            server.replies.add(new FakeEndpoint.Reply(503, CANARY, null, null));
+            server.replies.add(new FakeEndpoint.Reply(200, CANARY, null, null));
+            server.replies.add(new FakeEndpoint.Reply(200,
+                    "{\"choices\":[{\"message\":{\"content\":\"" + CANARY + "\"}}]}", null, null));
+            int left = 5;
+            for (var expected : List.of("Authentication failed", "Connection failed", "Connection failed",
+                    "Connection failed")) {
+                assertFalse(client.testConnection(PLAYER).toCompletableFuture().get(5, TimeUnit.SECONDS));
+                assertEquals(expected, client.status(PLAYER).orElseThrow());
+                assertEquals(--left, client.remaining());
+            }
+            assertTrue(client.testConnection(PLAYER).toCompletableFuture().get(5, TimeUnit.SECONDS));
+            assertEquals("Last request succeeded", client.status(PLAYER).orElseThrow());
+            assertEquals(0, client.remaining());
+            assertEquals(5, server.requests.size());
+            assertTrue(other.requests.isEmpty());
+            for (var request : server.requests) {
+                assertTrue(("Bearer " + CANARY).equals(request.bearer()));
+                assertEquals(JsonParser.parseString("""
+                        {"model":"test-v1","max_tokens":8,"messages":[{"role":"user","content":"Reply OK."}]}
+                        """), JsonParser.parseString(request.body()));
+            }
+        }
+    }
+
+    @Test void localCloseCancelsOutstandingProbeAndRefusesNewWork() throws Exception {
+        var hold = new CountDownLatch(1);
+        try (var server = new FakeEndpoint(tls); var client = local(server, 2, () -> 0)) {
+            server.replies.add(new FakeEndpoint.Reply(200, REPLY, null, hold));
+            var pending = client.testConnection(PLAYER).toCompletableFuture();
+            assertNotNull(server.requests.poll(5, TimeUnit.SECONDS));
+            assertEquals(1, client.remaining());
+            client.close();
+            assertTrue(pending.isCancelled());
+            assertFalse(client.allowed(PLAYER));
+            assertEquals(0, client.remaining());
+            fails(send(client), Kind.CLOSED, false);
+            assertFalse(client.testConnection(PLAYER).toCompletableFuture().get(5, TimeUnit.SECONDS));
+            assertTrue(server.requests.isEmpty());
+        } finally {
+            hold.countDown();
+        }
+    }
+
     @Test void statusDoesNotSpend() throws Exception {
         try (var server = new FakeEndpoint(tls)) {
             pair(server.url(), false);
             try (var client = open(server, POLICY)) {
                 for (int i = 0; i < 10; i++) checkStatus(client, "Configured, unverified");
+                assertFalse(client.testConnection(PLAYER).toCompletableFuture().get(5, TimeUnit.SECONDS));
+                assertFalse(client.testConnection(ADMIN).toCompletableFuture().get(5, TimeUnit.SECONDS));
+                assertEquals(0, client.remaining());
                 assertEquals(0, server.requests.size());
                 assertFalse(Files.exists(dir.resolve("data/usage.json")));
                 assertFalse(client.allowed(ADMIN));

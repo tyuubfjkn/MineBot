@@ -18,26 +18,50 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 import static java.nio.file.StandardOpenOption.*;
 
-/** All disk operations are worker-only. One shared UTC allowance covers all players and retries. */
+/** Worker-only charges. Dedicated servers share a UTC allowance. Local sessions never touch disk. */
 public final class Budget {
     private final Path directory;
     private final int limit;
     private final Clock clock;
+    private final boolean local;
+    private volatile int remaining;
 
     public Budget(Path directory, int limit, Clock clock) {
         this.directory = directory;
         this.limit = limit;
         this.clock = clock.withZone(ZoneOffset.UTC);
+        this.local = false;
     }
+
+    Budget(int sessionLimit) {
+        if (sessionLimit < 1 || sessionLimit > 1000) throw new IllegalArgumentException();
+        directory = null;
+        clock = null;
+        local = true;
+        limit = remaining = sessionLimit;
+    }
+
+    boolean local() { return local; }
+    int remaining() { return remaining; }
 
     /** A dispatch attempt is charged even if the transport fails. Never persist player or request IDs. */
     public boolean tryAcquire(UUID owner, UUID requestId) {
         return tryAcquire(owner, requestId, () -> true);
     }
 
+    boolean tryAcquire(UUID owner, UUID requestId, BooleanSupplier claim) {
+        return dispatch(owner, requestId, claim, () -> {});
+    }
+
     /** Keep the worker-only file lock through dispatch so an undone reservation cannot erase another charge. */
-    synchronized boolean tryAcquire(UUID owner, UUID requestId, BooleanSupplier dispatch) {
+    synchronized boolean dispatch(UUID owner, UUID requestId, BooleanSupplier claim, Runnable send) {
         if (owner == null || requestId == null || limit <= 0) return false;
+        if (local) {
+            if (remaining == 0 || !claim.getAsBoolean()) return false;
+            remaining--;
+            send.run();
+            return true;
+        }
         try {
             if (directory.getFileSystem().supportedFileAttributeViews().contains("posix")) {
                 Files.createDirectories(directory, PosixFilePermissions.asFileAttribute(
@@ -59,7 +83,10 @@ public final class Budget {
                 next.addProperty("date", today.toString());
                 next.addProperty("requests", count + 1);
                 persist(file, next);
-                if (dispatch.getAsBoolean()) return true;
+                if (claim.getAsBoolean()) {
+                    send.run();
+                    return true;
+                }
                 next.addProperty("requests", count);
                 persist(file, next);
                 return false;
