@@ -11,7 +11,6 @@ import dev.minebot.bot.BotId;
 import dev.minebot.bot.ProfileStore;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.carpet.ActionDriver;
-import dev.minebot.compat.WorldApi;
 import dev.minebot.task.Step;
 import java.io.IOException;
 import java.nio.channels.OverlappingFileLockException;
@@ -154,7 +153,8 @@ public final class SessionTest {
             if (server.getPlayerList().getPlayer(GUEST) == guest) disconnect(guest);
         });
         var world = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
-        var loaded = CompletableFuture.supplyAsync(() -> prepare(world, camp));
+        var playerData = server.getWorldPath(LevelResource.PLAYER_DATA_DIR).toAbsolutePath().normalize();
+        var loaded = CompletableFuture.supplyAsync(() -> prepare(world, playerData, camp));
         var checks = new ArrayDeque<Runnable>();
         fixture.whenReady(test, loaded, checks::add, manager -> {
             // A failed assertion can strand an admission that stop() needs to drain before unlocking.
@@ -305,10 +305,10 @@ public final class SessionTest {
         }
     }
 
-    private static SessionManager.Prepared prepare(Path world, BlockPos camp) {
+    private static SessionManager.Prepared prepare(Path world, Path playerData, BlockPos camp) {
         try {
             var existing = UUID.fromString("00000000-0000-8000-8000-000000000013");
-            Files.createFile(world.resolve(WorldApi.directory(LevelResource.PLAYER_DATA_DIR)).resolve(existing + ".dat"));
+            Files.createFile(playerData.resolve(existing + ".dat"));
             var config = Files.writeString(world.resolve("session-test.json"), """
                     {"bots":[%s,%s,%s,%s,%s,%s]}
                     """.formatted(row(world, FIRST, FIRST_BODY, "MB-First", camp),

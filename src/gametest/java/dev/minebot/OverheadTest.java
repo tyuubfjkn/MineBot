@@ -5,7 +5,6 @@ import com.mojang.authlib.GameProfile;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.command.AiCommand;
-import dev.minebot.compat.WorldApi;
 import dev.minebot.task.Step;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -20,6 +19,7 @@ import java.util.concurrent.CompletableFuture;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.fabricmc.fabric.api.networking.v1.PlayerLookup;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.Connection;
 import net.minecraft.network.PacketListener;
@@ -79,7 +79,8 @@ public final class OverheadTest {
         @Override public void send(Packet<?> packet, ChannelFutureListener listener, boolean flush) {
             if (packet instanceof ClientboundPlayerInfoUpdatePacket update) {
                 additions.addAll(update.newEntries());
-            } else if (packet instanceof ClientboundAddEntityPacket add && add.getType() == WorldApi.textDisplay()) {
+            } else if (packet instanceof ClientboundAddEntityPacket add
+                    && "minecraft:text_display".equals(BuiltInRegistries.ENTITY_TYPE.getKey(add.getType()).toString())) {
                 labels.add(add.getId());
                 spawns++;
                 position = new Vec3(add.getX(), add.getY(), add.getZ());
