@@ -506,10 +506,11 @@ public final class MineIronTest {
 
     private static void approachAndSilk(GameTestHelper test, GameTestSequence sequence, ServerPlayer owner,
                                         ServerPlayer other, ServerPlayer bot, TaskSlot slot, BlockPos feet) {
-        var far = feet.south(4);
+        // Leave floor on every side for the vanilla drop's random launch.
+        var far = feet.offset(1, 0, 3);
         sequence.thenExecute(() -> {
             other.snapTo(Vec3.atBottomCenterOf(feet.offset(4, 0, 2)), 0, 0);
-            bot.snapTo(Vec3.atBottomCenterOf(feet.east(4)), 0, 0);
+            bot.snapTo(Vec3.atBottomCenterOf(feet.east(4)).add(0.15, 0, -0.15), 0, 0);
             bot.setOnGround(true);
             bot.getInventory().clearContent();
             var ench = bot.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
@@ -518,14 +519,28 @@ public final class MineIronTest {
             pick.enchant(ench.getOrThrow(Enchantments.EFFICIENCY), 15);
             bot.getInventory().setSelectedItem(pick);
             test.getLevel().setBlockAndUpdate(far, Blocks.DEEPSLATE_IRON_ORE.defaultBlockState());
+            double reach = Math.min(5, bot.blockInteractionRange());
+            test.assertTrue(bot.getEyePosition().distanceToSqr(Vec3.atCenterOf(far)) > reach * reach,
+                    "Silk ore must start out of mining reach");
             owner.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(far));
             test.assertValueEqual(AiCommand.dispatch(owner, "MB-Dig {mine iron 1}"), 1, "Distant mining");
         }).thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
                 .thenExecute(() -> {
                     test.assertValueEqual(slot.outcome().state(), Outcome.State.DONE, slot.status());
                     test.assertValueEqual(breaks, 4, "Instant survival break");
-                    test.assertValueEqual(bot.getInventory().countItem(Items.DEEPSLATE_IRON_ORE), 1, "Silk pickup");
+                    int count = bot.getInventory().countItem(Items.DEEPSLATE_IRON_ORE);
+                    test.assertValueEqual(count, 1, count == 1 ? "Silk pickup" : silkPickupDetails(bot, slot, far));
                 });
+    }
+
+    private static String silkPickupDetails(ServerPlayer bot, TaskSlot slot, BlockPos ore) {
+        var origin = Vec3.atBottomCenterOf(ore);
+        var drops = bot.level().getEntitiesOfClass(ItemEntity.class, new AABB(ore).inflate(3, 12, 3));
+        return "Silk pickup " + slot.status() + " bot offset=" + bot.position().subtract(origin)
+                + " nearby=" + drops.size() + " " + drops.stream().map(drop ->
+                drop.getItem().getCount() + "x " + drop.getItem().getItem()
+                        + " offset=" + drop.position().subtract(origin) + " velocity=" + drop.getDeltaMovement()
+                        + " age=" + drop.getAge() + " delayed=" + drop.hasPickUpDelay()).toList();
     }
 
     private static void veto(GameTestHelper test, GameTestSequence sequence, Runnable start, TaskSlot slot,
