@@ -59,10 +59,39 @@ class DistributionTest {
         assertEquals(List.of(Path.of("src/main/java"), Path.of("src/targets/modern/java"),
                 Path.of("src/targets/through-26.2/java"), Path.of("src/targets/classic/java"),
                 Path.of("src/targets/mouse-panel/java"), Path.of("src/targets/26.2/java")), target.sourceRoots());
-        String guarded = Files.readString(target.mixinConfig());
-        assertEquals(4, DistributionVerifier.checkMixins(target, guarded).getAsJsonArray("client").size());
-        String unguarded = Files.readString(Path.of("src/main/resources/minebot.mixins.json"));
-        assertThrows(IllegalStateException.class, () -> DistributionVerifier.checkMixins(target, unguarded));
+        checkTargetMixins(target);
+    }
+
+    private static String expectedClientHooks(String target) {
+        return switch (target) {
+            case "1.21.11" -> """
+                    ["HostPacketHook","IntegratedServerHook","IntegratedPermissionsHook","LanCommandGrantHook"]
+                    """;
+            case "26.2" -> """
+                    ["HostPacketHook","IntegratedServerHook","IntegratedPermissionsHook","LanCommandGrantHook","CompositionAccess"]
+                    """;
+            case "26.3", "26.4", "26.4.1" -> """
+                    ["HostPacketHook","IntegratedServerHook","CompositionAccess"]
+                    """;
+            default -> throw new AssertionError("Missing client hooks for " + target);
+        };
+    }
+
+    private static void checkTargetMixins(ReleaseTarget target) throws IOException {
+        var hooks = DistributionVerifier.checkMixins(target, Files.readString(target.mixinConfig()));
+        var client = hooks.getAsJsonArray("client");
+        assertEquals(JsonParser.parseString(expectedClientHooks(target.minecraft())), client);
+        if (!target.minecraft().equals("1.21.11")) {
+            assertEquals("CompositionAccess", client.remove(client.size() - 1).getAsString());
+            assertThrows(IllegalStateException.class, () -> DistributionVerifier.checkMixins(target, hooks.toString()));
+        }
+        for (String root : List.of("src/main", "src/targets/legacy", "src/targets/26.2")) {
+            Path other = Path.of(root, "resources/minebot.mixins.json");
+            if (!other.equals(target.mixinConfig())) {
+                String wrongHooks = Files.readString(other);
+                assertThrows(IllegalStateException.class, () -> DistributionVerifier.checkMixins(target, wrongHooks), root);
+            }
+        }
     }
 
     @Test void legacyRequiresDistinctDevelopmentAndReferenceOutputs() throws IOException {
@@ -78,10 +107,7 @@ class DistributionTest {
         assertEquals(21, target.javaVersion());
         assertEquals(List.of(Path.of("src/main/java"), Path.of("src/targets/classic/java"),
                 Path.of("src/targets/through-26.2/java"), Path.of("src/targets/legacy/java")), target.sourceRoots());
-        String legacy = Files.readString(target.mixinConfig());
-        String current = Files.readString(Path.of("src/main/resources/minebot.mixins.json"));
-        assertEquals(4, DistributionVerifier.checkMixins(target, legacy).getAsJsonArray("client").size());
-        assertThrows(IllegalStateException.class, () -> DistributionVerifier.checkMixins(target, current));
+        checkTargetMixins(target);
         if (!TARGET.equals("1.21.11")) {
             var roots = switch (TARGET) {
                 case "26.4", "26.4.1" -> List.of("modern", "since-26.3", "current");
@@ -93,8 +119,7 @@ class DistributionTest {
             roots.forEach(group -> expected.add(Path.of("src/targets", group, "java")));
             var active = ReleaseTarget.current();
             assertEquals(expected, active.sourceRoots());
-            String wrongHooks = TARGET.equals("26.2") ? current : legacy;
-            assertThrows(IllegalStateException.class, () -> DistributionVerifier.checkMixins(active, wrongHooks));
+            checkTargetMixins(active);
         }
         for (String key : List.of("minebot.devMod", "minebot.reference", "minebot.referenceSha256")) {
             String valid = (String) options.remove(key);
@@ -340,10 +365,7 @@ class DistributionTest {
             assertTrue(jar.stream().noneMatch(e -> e.getName().contains("ClientProbe")));
             var hooks = StrictJson.readObject(new InputStreamReader(
                     jar.getInputStream(jar.getEntry("minebot.mixins.json")), UTF_8));
-            String client = Set.of("1.21.11", "26.2").contains(TARGET)
-                    ? "[\"HostPacketHook\",\"IntegratedServerHook\",\"IntegratedPermissionsHook\",\"LanCommandGrantHook\"]"
-                    : "[\"HostPacketHook\",\"IntegratedServerHook\"]";
-            assertEquals(JsonParser.parseString(client), hooks.get("client"));
+            assertEquals(JsonParser.parseString(expectedClientHooks(TARGET)), hooks.get("client"));
             for (var hook : hooks.getAsJsonArray("client")) {
                 assertFalse(hooks.getAsJsonArray("mixins").contains(hook));
                 assertNotNull(jar.getEntry("dev/minebot/mixin/" + hook.getAsString() + ".class"));

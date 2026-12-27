@@ -75,7 +75,11 @@ record ReleaseTarget(String minecraft, int javaVersion, String loader, String ap
     }
 
     Path mixinConfig() {
-        String root = hasGlobalLanGrant() ? "src/targets/through-26.2/resources" : "src/main/resources";
+        String root = switch (minecraft) {
+            case "1.21.11" -> "src/targets/legacy/resources";
+            case "26.2" -> "src/targets/26.2/resources";
+            default -> "src/main/resources";
+        };
         return Path.of(root, "minebot.mixins.json");
     }
 

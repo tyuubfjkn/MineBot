@@ -104,6 +104,9 @@ final class DistributionVerifier {
             expected.getAsJsonArray("client").add("IntegratedPermissionsHook");
             expected.getAsJsonArray("client").add("LanCommandGrantHook");
         }
+        if (!target.minecraft().equals("1.21.11")) {
+            expected.getAsJsonArray("client").add("CompositionAccess");
+        }
         require(expected.equals(hooks), "Unexpected Mixin configuration");
         return hooks;
     }

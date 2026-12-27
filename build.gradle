@@ -216,9 +216,9 @@ sourceSets.main.java.srcDirs(targetSources('java'))
 sourceSets.test.java.srcDirs(targetSources('test'))
 // 26.3 shares all production code but has its own KeyEvent constructor semantics.
 if (targetVersion == '26.3') sourceSets.test.java.srcDir('src/targets/26.3/test')
-if ('through-26.2' in groups) {
+if (legacy || targetVersion == '26.2') {
     def currentMixins = file('src/main/resources/minebot.mixins.json')
-    sourceSets.main.resources.srcDir('src/targets/through-26.2/resources')
+    sourceSets.main.resources.srcDir(legacy ? 'src/targets/legacy/resources' : 'src/targets/26.2/resources')
     sourceSets.main.resources.exclude { it.file == currentMixins }
 }
 tasks.withType(JavaCompile).configureEach {
