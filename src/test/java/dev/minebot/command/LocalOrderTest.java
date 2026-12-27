@@ -1,8 +1,14 @@
 package dev.minebot.command;
 
+import dev.minebot.bot.BotRegistry;
+import dev.minebot.bot.LocalRegistration;
+import dev.minebot.bot.ProfileStore;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
+import net.minecraft.SharedConstants;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
 class LocalOrderTest {
@@ -30,12 +36,30 @@ class LocalOrderTest {
         assertFalse(LocalOrder.consume(owner, TAIL));
     }
 
-    @Test void previewHasNoSkinWritesWorkOrPaidModelRoute() {
-        for (String word : List.of("join", "follow", "wait", "stop", "status", "leave", "retreat",
-                "return", "resetname", "rename Atlas", "rename 星辰"))
-            assertTrue(LocalOrder.enabled(word), word);
-        for (String word : List.of("skin reset", "skin set Alex", "bridge 2", "mine iron 1", "deliver",
-                "confirm", "resume", "Please follow me.", "rename Test please", "join now"))
-            assertFalse(LocalOrder.enabled(word), word);
+    @Test void nestedNonAiPacketCannotConsumeAnOuterDirectOrder() {
+        LocalOrder.fromPacket(owner, "ai " + TAIL, () -> {
+            LocalOrder.fromPacket(owner, "function demo:test", () -> assertFalse(LocalOrder.consume(owner, TAIL)));
+            assertTrue(LocalOrder.consume(owner, TAIL));
+        });
+    }
+
+    @Test void survivalOrdersReachTheSameParserAsDedicatedOrders(@TempDir Path world) throws Exception {
+        SharedConstants.tryDetectVersion();
+        var file = LocalRegistration.open(world, owner, "MineBot");
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = BotRegistry.load(file, world.getFileName().toString(), profiles,
+                    (binding, name) -> BotRegistry.Verdict.VERIFIED);
+            for (String word : List.of("join", "follow", "wait", "stop", "status", "leave", "retreat",
+                    "return", "skin reset", "skin set Alex", "bridge 2", "mine iron 1", "deliver",
+                    "confirm", "resume", "Please follow me.")) {
+                var tail = "MineBot {" + word + "}";
+                LocalOrder.fromPacket(owner, "ai " + tail, () -> {
+                    assertTrue(LocalOrder.consume(owner, tail));
+                    String receipt = AiCommand.route(registry, owner, tail, (id, action) -> "accepted",
+                            (ids, step) -> "accepted", (ids, input) -> "accepted", (id, skin) -> "accepted");
+                    assertTrue(receipt.contains("accepted"));
+                });
+            }
+        }
     }
 }

@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import net.fabricmc.api.EnvType;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.entity.event.v1.ServerEntityLevelChangeEvents;
@@ -40,8 +41,10 @@ public final class MineBot implements ModInitializer {
     public void onInitialize() {
         CommandRegistrationCallback.EVENT.register((dispatcher, context, selection) -> AiCommand.register(dispatcher));
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
-            if (!server.isDedicatedServer() && server.getSingleplayerProfile() != null) {
-                LOCAL.put(server, new LocalSessions(server));
+            if (integrated(server)) {
+                if (server.getSingleplayerProfile() != null)
+                    LOCAL.put(server, new LocalSessions(server, FabricLoader.getInstance().getConfigDir()
+                            .resolve("minebot/skins.json")));
                 return;
             }
             Path config = FabricLoader.getInstance().getConfigDir().resolve("minebot/bots.json");
@@ -108,6 +111,16 @@ public final class MineBot implements ModInitializer {
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> ready = false);
     }
 
+    /** A physical client with no reliable host profile must never open the server's provider or registry. */
+    public static boolean integrated(MinecraftServer server) {
+        return integrated(server.isDedicatedServer(), server.getSingleplayerProfile() != null,
+                FabricLoader.getInstance().getEnvironmentType());
+    }
+
+    static boolean integrated(boolean dedicated, boolean profile, EnvType environment) {
+        return !dedicated && (profile || environment == EnvType.CLIENT);
+    }
+
     private static void transition(ServerPlayer player, String reason) {
         var server = player.level().getServer();
         var local = LOCAL.get(server);
@@ -124,6 +137,11 @@ public final class MineBot implements ModInitializer {
     public static boolean handleLocal(ServerPlayer source, String tail) {
         var local = LOCAL.get(source.level().getServer());
         return local == null || local.handle(source, tail);
+    }
+
+    public static boolean cancelLocalJoin(ServerPlayer source) {
+        var local = LOCAL.get(source.level().getServer());
+        return local != null && local.cancelJoin(source);
     }
 
     public static void beforeLan(MinecraftServer server) {

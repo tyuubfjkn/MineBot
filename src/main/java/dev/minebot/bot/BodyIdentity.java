@@ -19,13 +19,17 @@ import net.minecraft.world.level.storage.LevelResource;
 final class BodyIdentity implements BotRegistry.IdentityGuard {
     private final Path world;
     private final Set<String> departed = new HashSet<>();
+    private final Set<UUID> claimed = new HashSet<>();
     private MinecraftServer server;
 
     BodyIdentity(Path world) { this.world = world; }
 
     void attach(MinecraftServer server) { this.server = server; }
 
-    void remember(NameAndId profile) { departed.add(BotRegistry.key(profile.name())); }
+    void remember(NameAndId profile) {
+        departed.add(BotRegistry.key(profile.name()));
+        claimed.add(profile.id());
+    }
 
     static boolean synthetic(Binding binding) {
         UUID id = binding.id().value();
@@ -51,14 +55,14 @@ final class BodyIdentity implements BotRegistry.IdentityGuard {
     }
 
     @Override public Verdict check(Binding b, String alias) {
-        if (!synthetic(b)) return Verdict.CONFLICT;
+        if (server != null && !server.isSameThread()) return Verdict.UNKNOWN;
+        if (!synthetic(b) || claimed.contains(b.body()) || departed.contains(BotRegistry.key(b.name()))
+                || departed.contains(BotRegistry.key(alias))) return Verdict.CONFLICT;
         if (server == null) return new BodySave(world, b).available() ? Verdict.VERIFIED : Verdict.UNKNOWN;
-        if (!server.isSameThread()) return Verdict.UNKNOWN;
-        if (server.getSingleplayerProfile() != null && !server.isDedicatedServer()) {
+        if (MineBot.integrated(server)) {
             var owner = server.getPlayerList().getPlayer(b.owner());
             if (owner == null || !MineBot.localOwner(owner)) return Verdict.UNKNOWN;
         } else if (!server.usesAuthentication() || !server.isUsingWhitelist()) return Verdict.UNKNOWN;
-        if (departed.contains(BotRegistry.key(b.name())) || departed.contains(BotRegistry.key(alias))) return Verdict.CONFLICT;
         var players = server.getPlayerList();
         for (var p : players.getPlayers()) {
             if (conflict(p.nameAndId(), b, alias) && !CarpetBody.matches(p, b)) return Verdict.CONFLICT;
@@ -82,8 +86,12 @@ final class BodyIdentity implements BotRegistry.IdentityGuard {
                 ? Verdict.CONFLICT : Verdict.VERIFIED;
     }
 
-    private static boolean conflict(NameAndId player, Binding b, String alias) {
-        return player == null || player.id().equals(b.body()) || player.name().equalsIgnoreCase(b.name())
-                || player.name().equalsIgnoreCase(alias);
+    static boolean conflict(NameAndId player, Binding b, String alias) {
+        return player == null || player.id().equals(b.body()) || sameName(player.name(), b.name())
+                || sameName(player.name(), alias);
+    }
+
+    private static boolean sameName(String first, String second) {
+        return first.equalsIgnoreCase(second) || BotRegistry.key(first).equals(BotRegistry.key(second));
     }
 }

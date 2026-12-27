@@ -32,6 +32,7 @@ import java.util.function.IntSupplier;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.players.NameAndId;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.storage.LevelResource;
 import org.slf4j.LoggerFactory;
@@ -60,7 +61,8 @@ public final class SessionManager {
                 var key = world.getFileName().toString();
                 registry = BotRegistry.load(config, key, profiles, identity);
                 policy = local ? WorkPolicy.closed() : WorkPolicy.load(config.resolveSibling("policy.json"), key);
-                catalog = local ? SkinCatalog.empty() : SkinCatalog.load(config.resolveSibling("skins.json"));
+                Path skins = local ? data : config.resolveSibling("skins.json");
+                catalog = skins == null ? SkinCatalog.empty() : SkinCatalog.load(skins);
                 model = local ? ModelClient.disabled() : ModelClient.open(config.resolveSibling("policy.json"), data);
             } catch (IOException | RuntimeException ex) {
                 profiles.close();
@@ -94,10 +96,14 @@ public final class SessionManager {
     }
 
     public static Prepared prepareLocal(Path config, Path world) throws IOException {
+        return prepareLocal(config, world, null);
+    }
+
+    public static Prepared prepareLocal(Path config, Path world, Path skins) throws IOException {
         Path root = world.toAbsolutePath().normalize();
         if (!config.toAbsolutePath().normalize().equals(root.resolve("minebot").resolve(LocalRegistration.FILE)))
             throw new IllegalArgumentException("Wrong local registration");
-        return new Prepared(config, root, null, true);
+        return new Prepared(config, root, skins, true);
     }
 
     private final class Session {
@@ -132,6 +138,8 @@ public final class SessionManager {
     private final Map<BotId, CompletableFuture<Void>> pending = new HashMap<>();
     private final Runner runner = new Runner(this, id -> sessions.get(id).work);
     private final PendingRequests requests;
+    private final LocalModel<ServerPlayer> localModel;
+    private long generation;
     private long tickStart;
     private boolean ticking;
     private final Reservations reservations = new Reservations(ticket -> {
@@ -149,10 +157,15 @@ public final class SessionManager {
     private SessionManager(MinecraftServer server, Prepared data, Executor io) {
         this.server = server;
         this.data = data;
+        this.localModel = data.local ? new LocalModel<>(data.model, this::currentHost,
+                (player, text) -> player.sendSystemMessage(Component.literal(text)), this::cancelRequests) : null;
         this.requests = new PendingRequests(this);
-        this.workZone = new WorkZone(this, data.policy);
+        this.workZone = new WorkZone(this, data.policy, id -> {
+            var session = sessions.get(id);
+            if (session != null) session.task.revokeWork();
+        });
         this.skins = new SkinService(data.profiles, data.catalog,
-                id -> body(id).isPresent() ? sessions.get(id) : null, this::receiptSession, server,
+                id -> body(id).isPresent() ? sessions.get(id).task : null, this::receiptSession, server,
                 server.services().profileRepository(), server.services().sessionService(),
                 () -> System.nanoTime() / 1_000_000);
         this.io = io;
@@ -163,8 +176,9 @@ public final class SessionManager {
     }
 
     public BotRegistry registry() { requireThread(); return data.registry; }
-    public ModelClient model() { requireThread(); return data.model; }
-    public RunStats stats() { return model().stats(); }
+    public ModelClient model() { requireThread(); return data.local ? localModel.client() : data.model; }
+    public RunStats stats() { requireThread(); return data.model.stats(); }
+    public long generation() { requireThread(); return generation; }
     public SkinService skins() { requireThread(); return skins; }
     public PendingRequests requests() { requireThread(); return requests; }
     public Runner runner() { requireThread(); return runner; }
@@ -172,6 +186,77 @@ public final class SessionManager {
     public WorldWatch watch() { requireThread(); return watch; }
     public WorkZone workZone() { requireThread(); return workZone; }
     public ActionGuard guard() { requireThread(); return guard; }
+
+    private boolean currentHost(ServerPlayer player) {
+        return data.local && !stopped && MineBot.localOwner(player) && player.level().getServer() == server
+                && MineBot.sessions(server).orElse(null) == this;
+    }
+
+    private LocalModel<ServerPlayer> localModel(ServerPlayer owner) {
+        requireThread();
+        if (!currentHost(owner)) throw new IllegalArgumentException("Local host required.");
+        return localModel;
+    }
+
+    public void enableModel(ServerPlayer owner, String endpoint, String model, String secret, int limit) {
+        var local = localModel(owner);
+        var id = owner.getUUID();
+        local.enable(owner, CompletableFuture.supplyAsync(() -> ModelClient.local(id, endpoint, model, secret, limit), io));
+    }
+
+    public void disableModel(ServerPlayer owner) { localModel(owner).disable(); }
+    public String modelStatus(ServerPlayer owner) { return localModel(owner).status(owner.getUUID()); }
+    public void testModel(ServerPlayer owner) { localModel(owner).test(owner, owner.getUUID()); }
+
+    // Administrative cleanup must reach tickets even after the old player has lost permission.
+    private void cancelRequests() {
+        for (var session : List.copyOf(sessions.values())) {
+            var slot = session.task;
+            slot.pending().ifPresent(slot::reject);
+        }
+    }
+
+    public void retireHost() {
+        requireThread();
+        if (!data.local) return;
+        generation++;
+        workZone.revoke();
+        localModel.disable();
+    }
+
+    /** Retire all old inputs, tickets, stock credits and admissions before accepting guests. */
+    public void beforeLan() {
+        requireThread();
+        if (!data.local || stopped) return;
+        retireHost();
+        for (var session : List.copyOf(sessions.values())) {
+            var id = session.binding.id();
+            if (session.state != State.ONLINE || !session.attempt.owns(session.player) || !authorized(session)) {
+                leave(id);
+                continue;
+            }
+            watch.forget(id);
+            session.work.forgetDrops();
+            session.task = session.task.transition("opened to LAN");
+            session.task.waitHere();
+        }
+    }
+
+    /** The guest keeps the real account. Use the trusted removal path, never the now-conflicting selector. */
+    public void visitor(NameAndId visitor) {
+        requireThread();
+        if (!data.local || stopped) return;
+        data.identity.remember(visitor);
+        for (var session : List.copyOf(sessions.values())) {
+            var binding = session.binding;
+            var name = data.registry.localRoster(binding.owner()).get(binding.id());
+            if (name == null || !BodyIdentity.conflict(visitor, binding, name)) continue;
+            leave(binding.id());
+            if (currentHost(session.owner)) session.owner.sendSystemMessage(Component.literal(
+                    name + " left because of a player identity conflict. For a nickname collision, "
+                            + "rename the offline companion in MineBot and join again."));
+        }
+    }
 
     public State state(BotId id) {
         requireThread();
@@ -187,11 +272,11 @@ public final class SessionManager {
     }
 
     /** A later profile failure must not change the outcome of an already authorized commit. */
-    private Session receiptSession(BotId id) {
+    private TaskSlot receiptSession(BotId id) {
         requireThread();
         var session = sessions.get(id);
         return session != null && session.state == State.ONLINE && ownerPresent(session)
-                && session.attempt.owns(session.player) ? session : null;
+                && session.attempt.owns(session.player) ? session.task : null;
     }
 
     /** Resolve afresh on the server thread before applying a worker result. */
@@ -430,6 +515,8 @@ public final class SessionManager {
         tickStart = System.nanoTime();
         ticking = true;
         data.profiles.beginTick();
+        workZone.tick();
+        if (data.local) localModel.tick();
         var stats = stats();
         int searches = 0;
         reservations.beginTick();
@@ -464,6 +551,7 @@ public final class SessionManager {
     public CompletableFuture<Void> stopAsync() {
         requireThread();
         if (stopped) return closed;
+        retireHost();
         stopped = true;
         skins.close();
         data.model.close();

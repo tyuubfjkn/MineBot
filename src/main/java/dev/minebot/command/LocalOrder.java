@@ -15,9 +15,8 @@ public final class LocalOrder {
     }
 
     public static void fromPacket(UUID sender, String command, Runnable run) {
-        if (command.equals("ai") || command.startsWith("ai "))
-            ScopedValue.where(CURRENT, new LocalOrder(sender, command)).run(run);
-        else run.run();
+        // A nested packet, even one for another command, cannot inherit a pending ai order.
+        ScopedValue.where(CURRENT, new LocalOrder(sender, command)).run(run);
     }
 
     static boolean consume(UUID player, String tail) {
@@ -27,13 +26,5 @@ public final class LocalOrder {
                 || !packet.command.equals(tail.isEmpty() ? "ai" : "ai " + tail)) return false;
         packet.used = true;
         return true;
-    }
-
-    // This preview has no local provider, work area or skin catalogue.
-    static boolean enabled(String message) {
-        return switch (message) {
-            case "join", "leave", "follow", "wait", "status", "stop", "return", "retreat", "resetname" -> true;
-            default -> message.startsWith("rename ") && message.split(" +").length == 2;
-        };
     }
 }

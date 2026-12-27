@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import net.fabricmc.api.EnvType;
 import net.minecraft.SharedConstants;
 import net.minecraft.server.players.NameAndId;
 import org.junit.jupiter.api.Test;
@@ -18,6 +19,28 @@ import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
 class LocalSessionsTest {
+    @Test void missingProfileDoesNotTurnAnIntegratedWorldIntoADedicatedServer() {
+        assertTrue(MineBot.integrated(false, false, EnvType.CLIENT));
+        assertTrue(MineBot.integrated(false, true, EnvType.CLIENT));
+        assertFalse(MineBot.integrated(true, false, EnvType.SERVER));
+        assertFalse(MineBot.integrated(false, false, EnvType.SERVER));
+    }
+
+    @Test void originalTransportIsNeverReplacedByASecondMemoryLinkOrAGuest() {
+        var first = new Object();
+        var second = new Object();
+        var link = new LocalSessions.HostLink<>();
+        link.capture(second, false, false);
+        link.capture(second, true, true);
+        assertFalse(link.current(second));
+        assertFalse(link.current(null));
+        link.capture(first, true, false);
+        assertTrue(link.current(first));
+        link.capture(second, true, false);
+        assertFalse(link.current(second));
+        assertTrue(link.current(first));
+    }
+
     @Test void onlyOneNamedJoinStartsPreparation() {
         for (String tail : List.of("MineBot {status}", "MineBot {leave}", "MineBot {join now}",
                 "ALL {join}", "Ａｌｌ {join}", "MineBot,MineBot {join}", "One，Two {join}"))
@@ -45,6 +68,8 @@ class LocalSessionsTest {
         assertFalse(LocalSessions.matches(owner, other.id(), owner));
         assertFalse(LocalSessions.matches(owner, null, other));
         assertFalse(LocalSessions.matches(owner, owner.id(), new NameAndId(owner.id(), "Guest")));
+        assertFalse(LocalSessions.matches(null, owner.id(), owner));
+        assertFalse(LocalSessions.matches(owner, owner.id(), null));
     }
 
     @Test void immediatelyReopenedWorldWaitsForUnlockButAnotherWorldDoesNot(@TempDir Path root) {

@@ -9,7 +9,9 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.text.Normalizer;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import net.minecraft.network.Connection;
@@ -25,42 +27,65 @@ import org.slf4j.LoggerFactory;
 final class LocalSessions {
     private final MinecraftServer server;
     private final Path world;
+    private final Path skins;
     private final NameAndId host;
     private final UUID originalOwner;
-    private Connection connection;
+    private final HostLink<Connection> transport = new HostLink<>();
+    private final Set<NameAndId> earlyVisitors = new HashSet<>();
+    private boolean published;
     private boolean disabled;
     private WorldLease lease;
     private ServerPlayer requester;
     private String selector;
     private CompletableFuture<SessionManager.Prepared> loading;
 
-    LocalSessions(MinecraftServer server) {
+    LocalSessions(MinecraftServer server, Path skins) {
         this.server = server;
+        this.skins = skins;
         world = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
         host = new NameAndId(server.getSingleplayerProfile());
         originalOwner = server.getWorldData().getSinglePlayerUUID();
     }
 
+    static final class HostLink<C> {
+        private C original;
+
+        void capture(C link, boolean memory, boolean fake) {
+            if (original == null && memory && !fake) original = link;
+        }
+
+        boolean current(C link) {
+            return original != null && original == link;
+        }
+    }
+
     static boolean matches(NameAndId host, UUID originalOwner, NameAndId player) {
-        return host.equals(player) && (originalOwner == null || host.id().equals(originalOwner));
+        return host != null && host.equals(player) && (originalOwner == null || host.id().equals(originalOwner));
     }
 
     // Respawn replaces the player entity, never the original local transport.
     void connected(ServerPlayer player) {
-        if (connection != null || CarpetBody.fake(player) || !matches(host, originalOwner, player.nameAndId())) return;
+        if (disabled || CarpetBody.fake(player) || player.connection == null) return;
         var link = ((ListenerConnection) player.connection).minebot$connection();
-        if (link.isMemoryConnection() && !CarpetBody.fakeConnection(link)) connection = link;
+        if (matches(host, originalOwner, player.nameAndId())) {
+            transport.capture(link, link.isMemoryConnection(), CarpetBody.fakeConnection(link));
+            if (transport.current(link)) return;
+        }
+        if (CarpetBody.fakeConnection(link)) return;
+        MineBot.sessions(server).ifPresentOrElse(manager -> manager.visitor(player.nameAndId()),
+                () -> earlyVisitors.add(player.nameAndId()));
     }
 
     boolean owner(ServerPlayer player) {
-        if (!server.isSameThread() || disabled || server.isPublished() || !server.isRunning() || server.isStopped()
-                || connection == null || CarpetBody.fake(player) || player.level() != server.overworld()
+        if (!server.isSameThread() || disabled || !server.isRunning() || server.isStopped()
+                || CarpetBody.fake(player) || player.level() != server.overworld()
                 || !player.isAlive() || player.isRemoved() || player.gameMode() != GameType.SURVIVAL
                 || player.connection == null || player.connection.player != player || player.hasDisconnected()
-                || !player.connection.isAcceptingMessages() || connection.getPacketListener() != player.connection
-                || ((ListenerConnection) player.connection).minebot$connection() != connection
+                || !player.connection.isAcceptingMessages() || server.getSingleplayerProfile() == null) return false;
+        var connection = ((ListenerConnection) player.connection).minebot$connection();
+        if (!transport.current(connection) || connection.getPacketListener() != player.connection
                 || !connection.isConnected() || !server.getConnection().getConnections().contains(connection)
-                || server.getSingleplayerProfile() == null) return false;
+                || !connection.isMemoryConnection() || CarpetBody.fakeConnection(connection)) return false;
         return host.equals(new NameAndId(server.getSingleplayerProfile()))
                 && matches(host, originalOwner, player.nameAndId()) && host.id().equals(player.getUUID())
                 && server.getPlayerList().getPlayer(host.id()) == player;
@@ -106,10 +131,10 @@ final class LocalSessions {
 
     /** Poll on the server thread. A cancelled request never leaves a callback queued on a stopped server. */
     void tick() {
-        if (server.isPublished() || disabled) {
-            close();
-            return;
-        }
+        if (disabled) return;
+        // Also handle publication performed by another mod without the vanilla menu hook.
+        if (server.isPublished() && !published) resetForLan();
+        published = server.isPublished();
         if (requester == null) return;
         if (!owner(requester)) {
             cancel();
@@ -117,7 +142,7 @@ final class LocalSessions {
         }
         if (!lease.ready()) return;
         if (loading == null) {
-            loading = prepare(world, host.id(), selector);
+            loading = prepare(world, host.id(), selector, skins);
             return;
         }
         if (!loading.isDone()) return;
@@ -126,9 +151,18 @@ final class LocalSessions {
             var manager = MineBot.activate(server, loading.join());
             loading = null; // The manager now owns the lock.
             requester = null;
-            var id = manager.registry().resolve(host.id(), selector).getFirst();
-            manager.join(host.id(), id);
-            source.sendSystemMessage(Component.literal(selector + " is joining."));
+            earlyVisitors.forEach(manager::visitor);
+            earlyVisitors.clear();
+            try {
+                var id = manager.registry().resolve(host.id(), selector).getFirst();
+                manager.join(host.id(), id);
+                source.sendSystemMessage(Component.literal(selector + " is joining."));
+            } catch (IllegalArgumentException conflict) {
+                // Keep the authenticated roster visible. Only an offline rename may repair a nickname.
+                source.sendSystemMessage(Component.literal(
+                        "Companion unavailable. For a player name conflict, rename it in MineBot and join again. "
+                        + "For an identity conflict, check the matching world backup."));
+            }
         } catch (RuntimeException unavailable) {
             cancel();
             deactivate();
@@ -137,10 +171,10 @@ final class LocalSessions {
         }
     }
 
-    private static CompletableFuture<SessionManager.Prepared> prepare(Path world, UUID owner, String name) {
+    private static CompletableFuture<SessionManager.Prepared> prepare(Path world, UUID owner, String name, Path skins) {
         return CompletableFuture.supplyAsync(() -> {
             try {
-                return SessionManager.prepareLocal(LocalRegistration.open(world, owner, name), world);
+                return SessionManager.prepareLocal(LocalRegistration.open(world, owner, name), world, skins);
             } catch (IOException failure) {
                 throw new UncheckedIOException(failure);
             }
@@ -149,6 +183,14 @@ final class LocalSessions {
 
     void transition(ServerPlayer player) {
         if (requester == player) cancel();
+        if (player.connection != null && transport.current(((ListenerConnection) player.connection).minebot$connection()))
+            MineBot.sessions(server).ifPresent(SessionManager::retireHost);
+    }
+
+    boolean cancelJoin(ServerPlayer source) {
+        if (requester != source || !owner(source)) return false;
+        cancel();
+        return true;
     }
 
     private void cancel() {
@@ -177,9 +219,16 @@ final class LocalSessions {
     }
 
     void beforeLan() {
-        // Revoke and remove together, never between two owner checks in a running tick.
-        // Publication waits for removal on the server thread, never for disk I/O.
-        if (server.isRunning() && !server.isStopped()) server.executeBlocking(this::close);
+        // The menu calls from the client thread. /publish can already be on the server thread.
+        if (server.isRunning() && !server.isStopped()) server.executeBlocking(() -> {
+            resetForLan();
+            published = true;
+        });
+    }
+
+    private void resetForLan() {
+        cancel();
+        MineBot.sessions(server).ifPresent(SessionManager::beforeLan);
     }
 
     void close() {

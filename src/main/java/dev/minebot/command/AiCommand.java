@@ -67,23 +67,23 @@ public final class AiCommand {
                 || !source.connection.isAcceptingMessages()) return 0;
         var connection = ((ListenerConnection) source.connection).minebot$connection();
         if (CarpetBody.fakeConnection(connection)) return 0;
-        boolean local = server.getSingleplayerProfile() != null && !server.isDedicatedServer();
+        boolean local = MineBot.integrated(server);
         if (!local && (!server.usesAuthentication() || connection.isMemoryConnection())) return 0;
         try {
             if (local) {
                 if (!connection.isMemoryConnection() || !LocalOrder.consume(source.getUUID(), tail)) return 0;
                 if (!MineBot.localOwner(source))
-                    throw new IllegalArgumentException("Use MineBot in a private singleplayer Survival Overworld.");
-                if (!LocalOrder.enabled(Envelope.parse(tail).message()))
-                    throw new IllegalArgumentException("C1 supports movement, status and naming. Try /ai MineBot {follow}.");
+                    throw new IllegalArgumentException("Use MineBot as the original host in the Survival Overworld.");
                 if (MineBot.handleLocal(source, tail)) return 1;
             }
             var manager = MineBot.sessions(server).orElseThrow(() -> new IllegalArgumentException(
                     "Companions are unavailable. Check the server registration."));
             UUID owner = source.getUUID();
+            long generation = manager.generation();
             // Callbacks may run on the profile writer. Only the server can resolve the original caller.
             Consumer<String> notifyCaller = message -> server.execute(() -> {
                 if (server.isSameThread() && MineBot.sessions(server).orElse(null) == manager
+                        && generation == manager.generation() && (!local || MineBot.localOwner(source))
                         && server.getPlayerList().getPlayer(owner) == source && !source.isRemoved()
                         && !source.hasDisconnected() && source.connection.isAcceptingMessages())
                     source.sendSystemMessage(Component.literal(message));
@@ -106,6 +106,11 @@ public final class AiCommand {
             source.sendSystemMessage(Component.literal(rejected.getMessage()));
             return 0;
         }
+    }
+
+    /** In-process emergency stop uses the same authorization, per-body errors and delivery receipts. */
+    public static String stop(SessionManager manager, UUID owner, List<BotId> targets) {
+        return each(manager.registry(), owner, targets, id -> " is " + session(manager, owner, id, SessionAction.STOP));
     }
 
     private static String session(SessionManager manager, UUID owner, BotId id, SessionAction action) {

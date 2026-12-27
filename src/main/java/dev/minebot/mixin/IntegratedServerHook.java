@@ -17,8 +17,9 @@ abstract class IntegratedServerHook {
     @Inject(method = "publishServer(Lnet/minecraft/server/MinecraftServer$MultiplayerScope;I)Z", at = @At("HEAD"))
     private void minebot$beforePublish(MinecraftServer.MultiplayerScope scope, int port,
                                        CallbackInfoReturnable<Boolean> result) {
-        if (scope != MinecraftServer.MultiplayerScope.OFF)
-            MineBot.beforeLan((MinecraftServer) (Object) this);
+        var server = (MinecraftServer) (Object) this;
+        if (scope != MinecraftServer.MultiplayerScope.OFF && !server.isPublished())
+            MineBot.beforeLan(server);
     }
 
     // The LAN menu can give guests command access before publishServer runs.
