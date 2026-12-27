@@ -34,9 +34,16 @@ class PendingRequestsTest implements PendingRequests.Access {
     private CompletableFuture<String> immediate;
     private boolean original = true;
     private long now;
+    private long ownershipCheckMs;
+    private int lifetimeMs;
 
     private long millis() { return now; }
-    @Override public UUID owner(BotId bot) { assertEquals(ID, bot); return authority; }
+    @Override public int lifetimeMs() { return lifetimeMs; }
+    @Override public UUID owner(BotId bot) {
+        assertEquals(ID, bot);
+        now += ownershipCheckMs;
+        return authority;
+    }
     @Override public List<BotId> resolve(UUID owner, String selector) {
         assertEquals("Scout", selector);
         return List.of(ID);
@@ -173,6 +180,103 @@ class PendingRequestsTest implements PendingRequests.Access {
         assertEquals(1, s.requests().successes());
         assertEquals(1, s.orders().pending());
         assertEquals(1, s.modelNanos().total());
+    }
+
+    @Test void localResponseMayArriveAt55SecondsButExpiresInAPausedMailbox() {
+        lifetimeMs = 60_000;
+        var follow = order();
+        advance(55_000);
+        sent.getLast().reply.complete(FOLLOW);
+        requests.tick();
+        assertTrue(slot.isCurrent(follow));
+        var late = order();
+        now += 2_000;
+        sent.getLast().reply.complete(FOLLOW);
+        now += 120_000;
+        requests.tick();
+        requests.finish(late.requestId(), FOLLOW);
+        assertEquals(List.of(follow), installed);
+        assertTrue(slot.isCurrent(follow));
+        assertTrue(slot.pending().isEmpty());
+        assertEquals(1, stats.snapshot().requests().timeouts());
+        assertEquals(1, stats.snapshot().orders().timeouts());
+        assertEquals(1, notices.size());
+        assertTrue(notices.getFirst().contains("timed out"));
+    }
+
+    @Test void localRetryCannotSpendAgainAfterPause() {
+        lifetimeMs = 60_000;
+        order();
+        now += 2_000;
+        sent.getLast().reply.completeExceptionally(new ModelClient.Failure(Kind.TEMPORARY));
+        now += 120_000;
+        requests.tick();
+        assertEquals(1, sent.size());
+        assertTrue(slot.pending().isEmpty());
+        assertEquals(1, stats.snapshot().requests().timeouts());
+    }
+
+    @Test void eachValidLocalAttemptGetsItsOwnMinuteAndStatusShowsTotalElapsed() {
+        lifetimeMs = 60_000;
+        var retry = order();
+        now += 50_000;
+        sent.getLast().reply.completeExceptionally(new ModelClient.Failure(Kind.TEMPORARY));
+        requests.tick();
+        assertEquals(2, sent.size());
+        now += 55_000;
+        assertTrue(requests.status(slot).contains("105s"));
+        sent.getLast().reply.complete(FOLLOW);
+        requests.tick();
+        assertTrue(slot.isCurrent(retry));
+        assertEquals(List.of(retry), installed);
+
+        var next = order();
+        now += 55_000;
+        sent.getLast().reply.completeExceptionally(new ModelClient.Failure(Kind.CONNECTION));
+        requests.tick();
+        assertEquals(4, sent.size());
+        assertEquals(next.requestId(), sent.getLast().request);
+        now += 5_000;
+        sent.getLast().reply.complete(FOLLOW);
+        now += 55_000;
+        requests.tick();
+        assertEquals(List.of(retry), installed);
+        assertTrue(slot.pending().isEmpty());
+        assertEquals(1, stats.snapshot().requests().timeouts());
+    }
+
+    @Test void localExpiryCancelsUnfinishedTransportAndRejectsDirectDelivery() {
+        lifetimeMs = 60_000;
+        order();
+        now += 60_000;
+        requests.tick();
+        assertTrue(sent.getLast().reply.isCancelled());
+        assertTrue(slot.pending().isEmpty());
+        var stale = order();
+        now += 60_000;
+        requests.finish(stale.requestId(), FOLLOW);
+        assertTrue(installed.isEmpty());
+        assertTrue(slot.pending().isEmpty());
+        assertEquals(2, stats.snapshot().requests().timeouts());
+    }
+
+    @Test void expiryDuringRevalidationPreventsBothRetryAndDetachedInstallation() {
+        lifetimeMs = 60_000;
+        for (boolean temporary : List.of(true, false)) {
+            ownershipCheckMs = 0;
+            order();
+            now += 59_999;
+            ownershipCheckMs = 1;
+            if (temporary) sent.getLast().reply.completeExceptionally(new ModelClient.Failure(Kind.TEMPORARY));
+            else sent.getLast().reply.complete(FOLLOW);
+            requests.tick();
+            assertTrue(slot.pending().isEmpty());
+            assertTrue(slot.active().isEmpty());
+            assertTrue(slot.requestFailure().contains("timed out"));
+        }
+        assertEquals(2, sent.size());
+        assertEquals(2, stats.snapshot().requests().timeouts());
+        assertTrue(installed.isEmpty());
     }
 
     @Test void decodedRepliesCanStillFailOrAskForClarification() {

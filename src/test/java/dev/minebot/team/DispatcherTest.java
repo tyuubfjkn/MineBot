@@ -117,6 +117,24 @@ class DispatcherTest {
         assertTrue(nova.held());
     }
 
+    @Test void expiryBetweenTeammatesDrainsTheDetachedRequestAndAllRemainingTickets() {
+        team.lifetimeMs = 60_000;
+        order();
+        team.now = 59_999;
+        team.afterInstall = () -> team.now = 60_000;
+        team.attempts.getFirst().reply().complete(PLAN);
+        team.requests.tick();
+        team.requests.finish(request, PLAN);
+        assertEquals(List.of(miner.active().orElseThrow()), team.installs);
+        assertTrue(miner.pending().isEmpty());
+        assertTrue(nova.pending().isEmpty());
+        assertTrue(nova.active().isEmpty());
+        assertTrue(nova.requestFailure().contains("timed out"));
+        assertEquals(0, team.stats.snapshot().requests().pending());
+        assertEquals(1, team.stats.snapshot().requests().attempts());
+        assertEquals(1, team.stats.snapshot().orders().timeouts());
+    }
+
     @Test void validateEvenRetiredPlanBeforeInstallingAnyRole() {
         order();
         miner.stop();

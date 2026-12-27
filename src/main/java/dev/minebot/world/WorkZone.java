@@ -5,6 +5,7 @@ import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.task.TaskSlot;
 import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.function.Consumer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerPlayer;
@@ -24,7 +25,7 @@ public final class WorkZone {
     public WorkZone(SessionManager sessions, WorkPolicy policy, Consumer<BotId> cancel) {
         this.sessions = sessions;
         this.policy = policy;
-        area = new LocalWorkArea<>(System::nanoTime, cancel);
+        area = new LocalWorkArea<>(System::nanoTime, cancel, this::members);
     }
 
     private boolean localOwner(ServerPlayer owner) {
@@ -35,18 +36,23 @@ public final class WorkZone {
         if (!localOwner(owner)) throw new IllegalArgumentException("Local owner required.");
     }
 
+    private Map<BotId, String> members(ServerPlayer owner) {
+        if (!localOwner(owner)) return Map.of();
+        var registry = sessions.registry();
+        var members = new LinkedHashMap<BotId, String>();
+        try {
+            for (var id : registry.resolve(owner.getUUID(), "all"))
+                members.put(id, registry.displayName(owner.getUUID(), id));
+        } catch (IllegalArgumentException unavailable) {
+            return Map.of();
+        }
+        return members;
+    }
+
     public String preview(ServerPlayer owner) {
         requireOwner(owner);
         var dimension = owner.level().dimension().identifier().toString();
-        var members = new LinkedHashMap<BotId, String>();
-        var registry = sessions.registry();
-        for (var id : registry.resolve(owner.getUUID(), "all")) {
-            String name = registry.displayName(owner.getUUID(), id);
-            if (name.codePointCount(0, name.length()) > 24)
-                name = name.substring(0, name.offsetByCodePoints(0, 24)) + "…";
-            members.put(id, name);
-        }
-        return area.preview(owner, owner.getUUID(), dimension, owner.blockPosition().below(), members);
+        return area.preview(owner, owner.getUUID(), dimension, owner.blockPosition().below());
     }
 
     public void confirm(ServerPlayer owner) {

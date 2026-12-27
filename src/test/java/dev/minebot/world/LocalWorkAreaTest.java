@@ -21,18 +21,19 @@ class LocalWorkAreaTest {
     private final Object session = new Object();
     private final BotId id = new BotId(UUID.randomUUID());
     private final TaskSlot slot = new TaskSlot(id, () -> {});
+    private final LinkedHashMap<BotId, String> names = new LinkedHashMap<>(Map.of(id, "MineBot"));
     private final LocalWorkArea<Object> area = new LocalWorkArea<>(clock::get, bot -> {
         if (id.equals(bot)) slot.revokeWork();
-    });
+    }, s -> names);
 
     private void preview() {
-        area.preview(session, owner, WORLD, BlockPos.ZERO, Map.of(id, "MineBot"));
+        area.preview(session, owner, WORLD, BlockPos.ZERO);
     }
 
     @Test void fixedBoundsAndExpiry() {
         var center = new BlockPos.MutableBlockPos(-3, 62, 25);
         assertEquals("Off", area.status());
-        String text = area.preview(session, owner, WORLD, center, Map.of(id, "MineBot"));
+        String text = area.preview(session, owner, WORLD, center);
         for (var field : List.of("Preview", WORLD, "-3, 62, 25", "X -19..13", "Y 46..78", "Z 9..41",
                 "10 min", "MineBot")) assertTrue(text.contains(field), text);
         assertFalse(area.permits(session, owner, WORLD, id, center));
@@ -73,16 +74,14 @@ class LocalWorkAreaTest {
     }
 
     @Test void onlyPreviewedIdsInOriginalWorldAndOwnerSession() {
-        var names = new LinkedHashMap<BotId, String>();
         var added = new BotId(UUID.randomUUID());
-        names.put(id, "MineBot");
-        area.preview(session, owner, WORLD, BlockPos.ZERO, names);
-        names.clear();
-        names.put(added, "MineBot");
+        preview();
         assertThrows(IllegalArgumentException.class, () -> area.confirm(new Object(), owner, WORLD));
         assertThrows(IllegalArgumentException.class, () -> area.confirm(session, UUID.randomUUID(), WORLD));
         assertThrows(IllegalArgumentException.class, () -> area.confirm(session, owner, "other:world"));
         area.confirm(session, owner, WORLD);
+        names.clear();
+        names.put(added, "MineBot");
         assertTrue(area.permits(session, owner, WORLD, id, BlockPos.ZERO));
         assertFalse(area.permits(session, owner, WORLD, added, BlockPos.ZERO));
         assertFalse(area.permits(new Object(), owner, WORLD, id, BlockPos.ZERO));
@@ -116,6 +115,58 @@ class LocalWorkAreaTest {
         assertFalse(area.permits(session, owner, WORLD, id, BlockPos.ZERO));
         area.confirm(session, owner, WORLD);
         assertFalse(slot.isCurrent(fresh));
+    }
+
+    @Test void renamedCompanionAndReuseOfDisplayedNameRequireAnotherPreview() {
+        preview();
+        names.put(id, "Atlas");
+        var added = new BotId(UUID.randomUUID());
+        names.put(added, "MineBot");
+        assertThrows(IllegalArgumentException.class, () -> area.confirm(session, owner, WORLD));
+        assertEquals("Off", area.status());
+        assertFalse(area.permits(session, owner, WORLD, id, BlockPos.ZERO));
+        names.clear();
+        names.put(id, "MineBot");
+        assertThrows(IllegalArgumentException.class, () -> area.confirm(session, owner, WORLD));
+    }
+
+    @Test void fullNamesAndStableSlotOrderMatterEvenWhenLabelsLookTheSame() {
+        var other = new BotId(UUID.randomUUID());
+        String prefix = "x".repeat(24);
+        names.put(id, prefix + "1");
+        names.put(other, prefix + "2");
+        var shown = area.preview(session, owner, WORLD, BlockPos.ZERO);
+        names.put(id, prefix + "3");
+        assertThrows(IllegalArgumentException.class, () -> area.confirm(session, owner, WORLD));
+        var next = area.preview(session, owner, WORLD, BlockPos.ZERO);
+        assertTrue(next.contains(prefix + "…"));
+        assertNotEquals(shown, next);
+        names.putFirst(other, prefix + "2");
+        assertThrows(IllegalArgumentException.class, () -> area.confirm(session, owner, WORLD));
+        preview();
+        names.remove(id);
+        names.put(new BotId(UUID.randomUUID()), prefix + "3");
+        assertThrows(IllegalArgumentException.class, () -> area.confirm(session, owner, WORLD));
+    }
+
+    @Test void reentrantRenameDuringGrantCleanupCannotAuthorizeTheWrongName() {
+        preview();
+        var pending = slot.begin(UUID.randomUUID());
+        assertTrue(slot.onDiscard(pending, () -> names.put(id, "Atlas")));
+        assertThrows(IllegalArgumentException.class, () -> area.confirm(session, owner, WORLD));
+        assertEquals("Off", area.status());
+    }
+
+    @Test void rosterLossDuringPreviewCannotBeUndoneByRestoringTheName() {
+        preview();
+        names.clear();
+        area.tick(s -> true);
+        assertEquals("Off", area.status());
+        names.put(id, "MineBot");
+        assertThrows(IllegalArgumentException.class, () -> area.confirm(session, owner, WORLD));
+        preview();
+        area.confirm(session, owner, WORLD);
+        assertTrue(area.permits(session, owner, WORLD, id, BlockPos.ZERO));
     }
 
     @Test void workerCannotChangeGrantBeforeServerThreadCleanup() throws InterruptedException {

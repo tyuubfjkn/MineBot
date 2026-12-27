@@ -159,7 +159,7 @@ public final class SessionManager {
         this.data = data;
         this.localModel = data.local ? new LocalModel<>(data.model, this::currentHost,
                 (player, text) -> player.sendSystemMessage(Component.literal(text)), this::cancelRequests) : null;
-        this.requests = new PendingRequests(this);
+        this.requests = new PendingRequests(this, data.local);
         this.workZone = new WorkZone(this, data.policy, id -> {
             var session = sessions.get(id);
             if (session != null) session.task.revokeWork();

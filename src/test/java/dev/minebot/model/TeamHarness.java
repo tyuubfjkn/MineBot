@@ -18,7 +18,9 @@ public final class TeamHarness implements PendingRequests.Access {
         public void unavailable() { reply.completeExceptionally(new ModelClient.Failure(ModelClient.Kind.TEMPORARY)); }
     }
     public final RunStats stats = new RunStats();
-    public final PendingRequests requests = new PendingRequests(this, () -> 0, stats);
+    public long now;
+    public int lifetimeMs;
+    public final PendingRequests requests = new PendingRequests(this, () -> now, stats);
     public final List<Attempt> attempts = new ArrayList<>();
     public final List<Ticket> installs = new ArrayList<>();
     public final Map<BotId, TaskSlot> slots = new HashMap<>();
@@ -27,6 +29,7 @@ public final class TeamHarness implements PendingRequests.Access {
     public boolean original = true;
     public Runnable afterInstall = () -> {};
 
+    @Override public int lifetimeMs() { return lifetimeMs; }
     @Override public UUID owner(BotId id) { return owners.get(id); }
     @Override public List<BotId> resolve(UUID owner, String selector) {
         return java.util.Arrays.stream(selector.split(",")).map(names::get).toList();

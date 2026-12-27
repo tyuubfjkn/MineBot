@@ -29,6 +29,8 @@ public final class PendingRequests {
     private final PlanCodec codec = new PlanCodec();
 
     interface Access {
+        /** A zero lifetime leaves deadlines to the dedicated transport, one per attempt. */
+        default int lifetimeMs() { return 0; }
         UUID owner(BotId id);
         List<BotId> resolve(UUID owner, String selector);
         TaskSlot task(BotId id);
@@ -38,8 +40,9 @@ public final class PendingRequests {
         boolean install(Ticket ticket, List<Step> plan);
     }
 
-    public PendingRequests(SessionManager sessions) {
+    public PendingRequests(SessionManager sessions, boolean local) {
         this(new Access() {
+            public int lifetimeMs() { return local ? sessions.model().noResponseTimeoutMs() : 0; }
             public UUID owner(BotId id) {
                 var player = sessions.owner(id).orElse(null);
                 return player != null && sessions.model().allowed(player.getUUID()) ? player.getUUID() : null;
@@ -77,6 +80,8 @@ public final class PendingRequests {
         final Map<String, BotId> roles = new LinkedHashMap<>();
         final Map<BotId, Ticket> live = new LinkedHashMap<>();
         final long received = millis.getAsLong();
+        final int lifetime = access.lifetimeMs();
+        long sent;
         CompletableFuture<String> attempt;
         boolean retried;
         boolean invalidated;
@@ -88,7 +93,21 @@ public final class PendingRequests {
         }
 
         void send() {
+            sent = millis.getAsLong();
             attempt = access.submit(owner, id, input).toCompletableFuture();
+        }
+
+        // A retry has its own response window. Pausing the world does not stop that clock.
+        boolean expired() {
+            if (lifetime == 0) return false;
+            long elapsed = millis.getAsLong() - sent;
+            return elapsed < 0 || elapsed >= lifetime;
+        }
+
+        boolean rejectExpired() {
+            if (!expired()) return false;
+            fail("Request timed out.", Result.TIMEOUT);
+            return true;
         }
 
         boolean detach() {
@@ -190,16 +209,16 @@ public final class PendingRequests {
         return slot.requestFailure().isEmpty() ? "" : " · " + slot.requestFailure();
     }
 
-    /** Inspect completed stages only. A retry replaces the stage, never the input or original ticket. */
+    /** Drain completions and expired local tickets. A retry replaces only the transport stage. */
     public void tick() {
         if (pending.isEmpty()) return;
         var ready = new ArrayList<Request>(PER_TICK);
         for (var request : pending.values()) {
-            if (request.attempt.isDone()) ready.add(request);
+            if (request.attempt.isDone() || request.expired()) ready.add(request);
             if (ready.size() == PER_TICK) break;
         }
         for (var request : ready) {
-            if (pending.get(request.id) != request) continue;
+            if (pending.get(request.id) != request || request.rejectExpired()) continue;
             var attempt = request.attempt;
             switch (attempt.state()) {
                 case SUCCESS -> finish(request.id, attempt.resultNow());
@@ -207,7 +226,7 @@ public final class PendingRequests {
                     var problem = attempt.exceptionNow();
                     if (problem instanceof ModelClient.Failure failure && failure.retryable() && !request.retried) {
                         request.roles.keySet().forEach(request::validate);
-                        if (request.live.isEmpty()) continue;
+                        if (request.live.isEmpty() || request.rejectExpired()) continue;
                         request.retried = true;
                         request.send();
                     } else request.fail(ownerReason(problem), problem instanceof ModelClient.Failure error
@@ -235,7 +254,7 @@ public final class PendingRequests {
 
     public void finish(UUID requestId, String result) {
         var request = pending.get(requestId);
-        if (request == null) return;
+        if (request == null || request.rejectExpired()) return;
         // Claim the response before any callback can reenter finish or stop a teammate.
         request.detach();
         request.live.forEach((bot, ticket) -> {
@@ -254,6 +273,7 @@ public final class PendingRequests {
         for (String role : request.roles.keySet()) {
             var ticket = request.validate(role);
             if (ticket == null) continue;
+            if (request.rejectExpired()) return;
             var plan = plans.get(ticket.bot());
             if (plan.getFirst().action().equals("clarify")) {
                 clarify = true;
