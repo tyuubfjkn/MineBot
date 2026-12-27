@@ -14,6 +14,7 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.DeathScreen;
@@ -49,26 +50,30 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-/** Runs only in a disposable, explicitly marked instance. No MineBot internals. */
+/** Runs only in a disposable, explicitly marked instance. No production compile dependency. */
 public final class PreviewProbe implements ClientModInitializer {
     private enum Phase {
         TITLE, LOAD, TYPO, QUERY, JOIN, MOVE_HOST, FOLLOW, STATUS, STOP, SETTLE, REST,
         RENAME, SEED, LEAVE, OLD_ALIAS, REJOIN, REOPEN, RESTORE, VERIFY, FINISH,
-        INDIRECT, CANCEL, DUPLICATE, DAMAGE, DEATH, RESPAWN, RETURN_B, STATUS_B,
-        STAND_NEAR, ACTIVE_TASK, BEFORE_LAN, BLOCKED,
+        INDIRECT, CANCEL, DUPLICATE, DAMAGE, DEATH, RESPAWN, KEEP_DEATH, KEEP_RESPAWN, RETURN_B, STATUS_B,
+        STAND_NEAR, AIM, ACTIVE_TASK, BEFORE_LAN, LAN_STATUS, REAUTHORIZE, OLD_CONFIRM, FRESH_FOLLOW, FRESH_STATUS,
+        VISIT, VISIT_STATUS, COLLISION, CONFLICT_JOIN, GUEST_GONE, RECOVER, RECOVER_JOIN,
         AIR, NO_FLOOR, CLEARING, PORTAL_FOLLOW, PORTAL_DENIED, HOST_DEATH, HOST_RESPAWN, HOST_REJOIN,
         NETHER, BACK, BACK_REJOIN
     }
 
-    private enum Fixture { MOVE_HOST, SEED, DAMAGE, KILL, STAND_NEAR, BEFORE_LAN, AIR, CLEARING, PORTAL, KILL_HOST, NETHER, BACK }
-    private record Bot(UUID id, Vec3 pos, float hp, int food, int diamonds, boolean moving) {}
+    private enum Fixture {
+        MOVE_HOST, SEED, DAMAGE, KILL, KEEP_KILL, STAND_NEAR, ALLOW_WORK, BRIDGE, BEFORE_LAN, REAUTHORIZE,
+        VISITOR, COLLIDE, DEPART, RECOVER, AIR, CLEARING, PORTAL, KILL_HOST, NETHER, BACK
+    }
+    private record Bot(UUID id, Vec3 pos, float hp, int food, int diamonds, int cobble, boolean moving) {}
     private record Frame(MinecraftServer server, int tick, Vec3 host, Bot bot, int dropped, boolean cheats,
                          boolean alive, ResourceKey<Level> dimension) {}
 
     private static final String A = "MineBotProbeA";
     private static final String B = "MineBotProbeB";
     private static final int ROUNDS = 10;
-    private static final String PRIVATE_ONLY = "Use MineBot in a private singleplayer Survival Overworld.";
+    private static final int BRIDGE_ROUND = ROUNDS - 2;
     // Invoke only the installed pre-publication handler. Never call the networking method itself.
     private void beforeLan(MinecraftServer server, UUID companion, boolean client) throws ReflectiveOperationException {
         check(server.isSameThread() != client && Minecraft.getInstance().isSameThread() == client,
@@ -82,15 +87,23 @@ public final class PreviewProbe implements ClientModInitializer {
         departed = null;
         handler.invoke(target, MinecraftServer.MultiplayerScope.LAN, 0,
                 new CallbackInfoReturnable<Boolean>("publishServer", false));
-        check(companion.equals(departed), "publication handler returned before companion left");
+        check(!companion.equals(departed), "publication handler removed the original companion");
         check(!server.isPublished(), "unexpected LAN publication");
-        log((client ? "client" : "server") + " pre-publication handler waited for departure without opening a port");
+        server.executeBlocking(() -> {
+            check(originalBody != null && server.getPlayerList().getPlayer(companion) == originalBody
+                    && server.overworld().getEntity(companion) == originalBody
+                    && !originalBody.isRemoved() && !originalBody.hasDisconnected()
+                    && originalBody.zza == 0 && originalBody.xxa == 0, "body replaced or input still active");
+            LanFixture.verifyWaiting(server.getPlayerList().getPlayer(server.getSingleplayerProfile().id()));
+        });
+        log((client ? "client" : "server") + " pre-publication handler kept original body without opening a port");
     }
 
     private final String mode = System.getProperty("minebot.probe", "");
     private final boolean natural = mode.equals("natural");
     private final Set<String> created = new HashSet<>();
     private final AtomicReference<Fixture> request = new AtomicReference<>();
+    private final LanFixture lan = new LanFixture();
     private volatile Frame frame;
     private volatile String fault;
     private volatile Path world;
@@ -102,7 +115,11 @@ public final class PreviewProbe implements ClientModInitializer {
     private int rounds;
     private UUID identity;
     private UUID second;
+    private String secondAlias = "MineBot";
     private volatile UUID departed;
+    private ServerPlayer originalBody; // Server thread only, cleared on LEAVE.
+    private Bot beforeSwitch;
+    private String activeReceipt;
     private volatile Vec3 respawn;
     private volatile Vec3 deathSite;
     private Vec3 origin;
@@ -121,7 +138,12 @@ public final class PreviewProbe implements ClientModInitializer {
         started = System.nanoTime();
         ClientTickEvents.END_CLIENT_TICK.register(this::client);
         ServerTickEvents.END_SERVER_TICK.register(this::server);
-        ServerPlayerEvents.LEAVE.register(player -> departed = player.getUUID());
+        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> lan.joined(handler.player));
+        ServerPlayerEvents.LEAVE.register(player -> {
+            departed = player.getUUID();
+            if (player == originalBody) originalBody = null;
+            lan.left(player);
+        });
         ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
             if (world == null || overlay) return;
             String line = message.getString().replace('\n', ' ');
@@ -251,6 +273,7 @@ public final class PreviewProbe implements ClientModInitializer {
         Bot b = f.bot;
         int age = f.tick - sinceTick;
         UUID expected = f.cheats ? second : identity;
+        boolean bridge = f.cheats && rounds == BRIDGE_ROUND;
         if (b != null && expected != null) check(expected.equals(b.id), "changed bot identity");
         switch (phase) {
             case LOAD -> {
@@ -259,7 +282,7 @@ public final class PreviewProbe implements ClientModInitializer {
                 log("server survival cheats=" + f.cheats);
                 if (f.cheats && second == null) {
                     send(mc, Phase.INDIRECT, "execute as @s run ai MineBot {join}");
-                } else if (f.cheats) command(mc, "MineBot {join}", Phase.RETURN_B);
+                } else if (f.cheats) command(mc, alias(f) + " {join}", Phase.RETURN_B);
                 else if (identity == null) command(mc, "MineBto {join}", Phase.TYPO);
                 else command(mc, "Atlas {join}", Phase.RESTORE);
             }
@@ -335,7 +358,10 @@ public final class PreviewProbe implements ClientModInitializer {
                 if (!replies.contains("Atlas") || !replies.contains("HP ") || age < 10) return;
                 check(!replies.contains("Following"), "task replayed");
                 if (mode.equals("smoke")) command(mc, "Atlas {leave}", Phase.FINISH);
-                else switchTo(mc, B);
+                else if (rounds == 0 || rounds == ROUNDS - 2) {
+                    request.set(rounds == 0 ? Fixture.STAND_NEAR : Fixture.ALLOW_WORK);
+                    advance(Phase.STAND_NEAR);
+                } else switchTo(mc, B);
             }
             case INDIRECT -> {
                 check(b == null && Files.notExists(world.resolve("minebot")), "indirect command admitted");
@@ -367,18 +393,27 @@ public final class PreviewProbe implements ClientModInitializer {
                 log("server death offline diamonds=" + f.dropped);
                 command(mc, "MineBot {join}", Phase.RESPAWN);
             }
-            case RESPAWN, RETURN_B -> {
+            case RESPAWN, KEEP_RESPAWN, RETURN_B -> {
                 if (b == null || !visible(mc, b, "")) return;
                 // Vanilla 26.4 creates a forced respawn at y+0.1 before the body settles.
                 double height = b.pos.y() - respawn.y();
                 check(b.hp == 20 && b.food == 20 && b.pos.subtract(respawn).horizontalDistanceSqr() < 1e-8
                         && height >= -1e-6 && height <= 0.100001
-                        && b.diamonds == 0 && f.dropped == 3, "bad respawn " + f);
+                        && b.diamonds == (phase == Phase.RESPAWN ? 0 : 5) && f.dropped == 3
+                        && b.cobble == (rounds >= BRIDGE_ROUND ? 1 : 0), "bad respawn " + f);
                 log("server " + phase + " " + b + " dropped=" + f.dropped);
-                command(mc, "MineBot {status}", Phase.STATUS_B);
+                if (phase == Phase.RESPAWN) {
+                    request.set(Fixture.KEEP_KILL);
+                    advance(Phase.KEEP_DEATH);
+                } else command(mc, alias(f) + " {status}", Phase.STATUS_B);
+            }
+            case KEEP_DEATH -> {
+                if (b != null || age < 25) return;
+                check(f.dropped == 3, "keepInventory added drops or removed earlier drops");
+                command(mc, "MineBot {join}", Phase.KEEP_RESPAWN);
             }
             case STATUS_B -> {
-                if (!replies.contains("MineBot") || !replies.contains("HP ")) return;
+                if (!replies.contains(alias(f)) || !replies.contains("HP ")) return;
                 check(!replies.contains("Following"), "second world replayed old task");
                 if (rounds == ROUNDS) {
                     log("private reopen after client publication guard restored companion");
@@ -386,40 +421,139 @@ public final class PreviewProbe implements ClientModInitializer {
                     return;
                 }
                 log("verified A->B " + ++rounds + "/" + ROUNDS);
-                if (rounds == 1 || rounds >= ROUNDS - 1) {
-                    request.set(Fixture.STAND_NEAR);
+                if (rounds == BRIDGE_ROUND) {
+                    request.set(Fixture.BRIDGE);
+                    advance(Phase.STAND_NEAR);
+                } else if (rounds == 1 || rounds >= ROUNDS - 1) {
+                    request.set(rounds == 1 ? Fixture.STAND_NEAR : Fixture.ALLOW_WORK);
                     advance(Phase.STAND_NEAR);
                 } else switchTo(mc, A);
             }
             case STAND_NEAR -> {
-                if (b != null && b.pos.distanceTo(f.host) < 3)
-                    command(mc, "MineBot {follow}", Phase.ACTIVE_TASK);
+                if (age < 2 || request.get() != null || b == null || b.pos.distanceTo(f.host) >= 3) return;
+                if (!bridge) command(mc, alias(f) + " {follow}", Phase.ACTIVE_TASK);
+                else if (mc.player.position().distanceTo(f.host) < 0.01) {
+                    // The top of the grass lip is 2.5 blocks east and 1.62 below the host's eyes.
+                    mc.player.setYRot(-90);
+                    mc.player.setXRot(33);
+                    advance(Phase.AIM);
+                }
+            }
+            case AIM -> {
+                if (age >= 5) command(mc, "MineBot {bridge 1}", Phase.ACTIVE_TASK);
             }
             case ACTIVE_TASK -> {
-                if (b == null || !visible(mc, b, "Following")) return;
+                if (b == null || !visible(mc, b, bridge ? "Awaiting confirmation" : "Following")) return;
+                if (bridge && !replies.contains("{confirm}")) return;
                 if (rounds == 1) switchTo(mc, A);
                 else {
-                    if (rounds == ROUNDS) beforeLan(f.server, b.id, true);
+                    beforeSwitch = b;
+                    activeReceipt = receipt(b);
+                    check(activeReceipt.contains(" ACTIVE "), "missing active companion receipt");
+                    if (rounds == ROUNDS || !f.cheats && rounds > 0) beforeLan(f.server, b.id, true);
                     else request.set(Fixture.BEFORE_LAN);
                     advance(Phase.BEFORE_LAN);
                 }
             }
             case BEFORE_LAN -> {
-                if (b == null && age >= 10) command(mc, "MineBot {join}", Phase.BLOCKED);
+                check(beforeSwitch.equals(b), "publication changed body, inventory or position " + b);
+                if (age < 3 || request.get() != null) return;
+                request.set(Fixture.MOVE_HOST);
+                command(mc, alias(f) + " {status}", Phase.LAN_STATUS);
             }
-            case BLOCKED -> {
-                check(b == null, "admitted after pre-publication shutdown");
-                if (age < 40 || replies.lines().noneMatch(PRIVATE_ONLY::equals)) return;
-                // Logout verification is asynchronous. Require a settled receipt before reopening.
-                if (!Files.readString(world.resolve("minebot").resolve(second + ".state")).contains(" LEFT ")) return;
-                log("publication guard rejected join and saved LEFT in round " + rounds);
-                switchTo(mc, rounds == ROUNDS ? B : A);
+            case LAN_STATUS -> {
+                check(beforeSwitch.equals(b) && !b.id.equals(departed), "old follow resumed or body changed " + b);
+                if (age < 25 || !replies.contains("HP ") || !replies.contains(alias(f))) return;
+                check(b.pos.distanceTo(f.host) > 9 && replies.contains("Waiting") && !replies.contains("Following")
+                        && !replies.contains("Request pending") && activeReceipt.equals(receipt(b)),
+                        "publication did not cancel work or changed the active receipt");
+                log("publication idle, unchanged inventory and receipt cheats=" + f.cheats + " " + b);
+                request.set(bridge ? Fixture.REAUTHORIZE : Fixture.STAND_NEAR);
+                advance(bridge ? Phase.REAUTHORIZE : Phase.FRESH_FOLLOW);
+            }
+            case REAUTHORIZE -> {
+                if (age >= 3 && request.get() == null) command(mc, "MineBot {confirm}", Phase.OLD_CONFIRM);
+            }
+            case OLD_CONFIRM -> {
+                check(beforeSwitch.equals(b) && b.cobble == 1, "old bridge continued");
+                if (age < 12 || !replies.contains("No valid bridge preview")) return;
+                check(mc.level.isEmptyBlock(BlockPos.containing(b.pos).below().east(6)), "stale bridge placed");
+                log("bridge confirmation refused after publication and renewed work permission");
+                request.set(Fixture.STAND_NEAR);
+                advance(Phase.FRESH_FOLLOW);
+            }
+            case FRESH_FOLLOW -> {
+                check(beforeSwitch.equals(b), "unexpected movement before new order");
+                if (b.pos.distanceTo(f.host) < 3) command(mc, alias(f) + " {follow}", Phase.FRESH_STATUS);
+            }
+            case FRESH_STATUS -> {
+                check(beforeSwitch.equals(b) && !b.id.equals(departed), "body changed accepting fresh order");
+                if (!visible(mc, b, "Following")) return;
+                log("fresh follow accepted after publication guard");
+                if (rounds == ROUNDS) {
+                    request.set(Fixture.VISITOR);
+                    advance(Phase.VISIT);
+                } else switchTo(mc, f.cheats ? A : B);
+            }
+            case VISIT -> {
+                check(beforeSwitch.equals(b), "ordinary visitor changed the companion");
+                if (age >= 10) command(mc, "MineBot {status}", Phase.VISIT_STATUS);
+            }
+            case VISIT_STATUS -> {
+                check(beforeSwitch.equals(b), "visitor removed or changed the companion");
+                if (!replies.contains("HP ")) return;
+                check(replies.contains("Following"), "visitor stopped the host's follow");
+                replies = "";
+                request.set(Fixture.COLLIDE);
+                advance(Phase.COLLISION);
+            }
+            case COLLISION -> {
+                if (age < 6 || b != null || !replies.contains("identity conflict")
+                        || !receipt(beforeSwitch).contains(" LEFT ")) return;
+                check(second.equals(departed), "conflicting body did not leave");
+                log("nickname collision saved original companion; conflicting visitor stayed online");
+                command(mc, "MineBot {join}", Phase.CONFLICT_JOIN);
+            }
+            case CONFLICT_JOIN -> {
+                check(b == null, "conflicting selector admitted");
+                if (age < 12 || !replies.contains("unavailable")) return;
+                request.set(Fixture.DEPART);
+                advance(Phase.GUEST_GONE);
+            }
+            case GUEST_GONE -> {
+                check(b == null, "automatic join after visitor left");
+                if (age < 12 || request.get() != null) return;
+                replies = "";
+                request.set(Fixture.RECOVER);
+                advance(Phase.RECOVER);
+            }
+            case RECOVER -> {
+                check(b == null, "renaming alone joined the companion");
+                if (replies.contains("name saved")) {
+                    secondAlias = "Orion";
+                    command(mc, secondAlias + " {join}", Phase.RECOVER_JOIN);
+                }
+            }
+            case RECOVER_JOIN -> {
+                if (b == null || !visible(mc, b, "Idle")) return;
+                check(beforeSwitch.equals(b) && !activeReceipt.equals(receipt(b))
+                        && receipt(b).contains(" ACTIVE "), "nickname recovery lost or cloned the body");
+                log("host restored offline companion under Orion, same body UUID and inventory");
+                switchTo(mc, B);
             }
             case FINISH -> {
                 if (b == null && age >= 8) finish(mc, null);
             }
             default -> throw new IllegalStateException("unexpected phase " + phase);
         }
+    }
+
+    private String receipt(Bot b) throws IOException {
+        return Files.readString(world.resolve("minebot").resolve(b.id + ".state"));
+    }
+
+    private String alias(Frame frame) {
+        return frame.cheats ? secondAlias : "Atlas";
     }
 
     /** One ordinary world. Only the host changes dimension, and each return requires an explicit join. */
@@ -606,23 +740,39 @@ public final class PreviewProbe implements ClientModInitializer {
             // Keep random slimes and animals out of the repeated position/health checks.
             if (server.getGameRules().get(GameRules.SPAWN_MOBS))
                 server.getGameRules().set(GameRules.SPAWN_MOBS, false, server);
-            check(players.getPlayers().size() <= 2, "extra player");
+            check(players.getPlayers().size() <= (lan.visiting() ? 3 : 2), "extra player");
             ServerPlayer host = null, bot = null;
             for (var p : players.getPlayers()) {
+                if (lan.isVisitor(p)) continue;
                 if (server.isSingleplayerOwner(p.nameAndId())) host = p;
-                else bot = p;
+                else {
+                    check(bot == null, "duplicate companion");
+                    bot = p;
+                }
             }
             if (host == null) return;
             check(host.gameMode() == GameType.SURVIVAL && players.isOp(host.nameAndId()) == cheats,
                     "unexpected survival host permissions");
-            if (request.compareAndSet(Fixture.AIR, null)) {
+            Fixture action = request.getAndSet(null);
+            if (action == Fixture.VISITOR) {
+                lan.join(host, "Visitor");
+            } else if (action == Fixture.COLLIDE) {
+                lan.leave(server);
+                lan.join(host, "MINEBOT");
+                check(players.getPlayer(bot.getUUID()) == null, "collision left the old body online");
+                bot = null;
+            } else if (action == Fixture.DEPART) {
+                lan.leave(server);
+            } else if (action == Fixture.RECOVER) {
+                LanFixture.renameOffline(host);
+            } else if (action == Fixture.AIR) {
                 check(host.level() == server.overworld() && bot == null && !host.level().isFlat(), "unexpected spawn");
                 clearing = findClearing(host);
                 log("server selected natural grass pair " + clearing);
                 host.setNoGravity(true);
                 host.setDeltaMovement(Vec3.ZERO);
                 host.teleportTo(clearing.x(), clearing.y() + 48, clearing.z());
-            } else if (request.compareAndSet(Fixture.CLEARING, null)) {
+            } else if (action == Fixture.CLEARING) {
                 var level = host.level();
                 check(openPair(level, BlockPos.containing(clearing), host), "natural grass pair no longer safe");
                 log("server host clearing " + floor(level, clearing));
@@ -630,7 +780,7 @@ public final class PreviewProbe implements ClientModInitializer {
                 host.teleportTo(clearing.x(), clearing.y(), clearing.z());
                 host.setNoGravity(false);
                 host.resetFallDistance();
-            } else if (request.compareAndSet(Fixture.BACK, null)) {
+            } else if (action == Fixture.BACK) {
                 check(bot == null && host.level().dimension() == Level.NETHER, "unsafe host return");
                 check(host.teleport(new TeleportTransition(server.overworld(), returnPoint, Vec3.ZERO,
                         0, 0, TeleportTransition.PLACE_PORTAL_TICKET)) != null, "overworld return rejected");
@@ -641,7 +791,6 @@ public final class PreviewProbe implements ClientModInitializer {
                         && !bot.permissions().hasPermission(Permissions.COMMANDS_MODERATOR), "bot privilege");
                 check(bot.getUUID().version() == 8 && !bot.getUUID().equals(host.getUUID()),
                         "companion identity");
-                Fixture action = request.getAndSet(null);
                 if (action == Fixture.MOVE_HOST) {
                     host.teleportTo(bot.getX() + 12, bot.getY(), bot.getZ());
                 } else if (action == Fixture.SEED) {
@@ -670,7 +819,21 @@ public final class PreviewProbe implements ClientModInitializer {
                     saved = bot.position();
                     returnPoint = host.position();
                     check(host.teleport(toNether(server)) != null, "host Nether teleport rejected");
-                } else if (action == Fixture.STAND_NEAR) {
+                } else if (action == Fixture.REAUTHORIZE) {
+                    LanFixture.allowWork(host);
+                } else if (action == Fixture.STAND_NEAR || action == Fixture.ALLOW_WORK || action == Fixture.BRIDGE) {
+                    if (action == Fixture.BRIDGE) {
+                        var gap = bot.blockPosition().below().east(6);
+                        check(cheats && bot.level().isFlat() && bot.level().isLoaded(gap)
+                                && bot.level().getBlockState(gap).is(Blocks.GRASS_BLOCK)
+                                && bot.level().removeBlock(gap, false), "unexpected bridge fixture");
+                        bot.getInventory().setItem(14, new ItemStack(Items.COBBLESTONE));
+                    }
+                    if (action != Fixture.STAND_NEAR) {
+                        if (cheats) ((IntegratedServer) server).setGuestCommandAccess(true);
+                        LanFixture.allowWork(host);
+                    }
+                    originalBody = bot;
                     host.teleportTo(bot.getX() + 2.5, bot.getY(), bot.getZ());
                 } else if (action == Fixture.BEFORE_LAN) {
                     beforeLan(server, bot.getUUID(), false);
@@ -679,11 +842,17 @@ public final class PreviewProbe implements ClientModInitializer {
                     bot.getFoodData().setFoodLevel(14);
                     check(bot.hurtServer(bot.level(), bot.level().damageSources().generic(), 4),
                             "damage rejected");
-                } else if (action == Fixture.KILL) {
+                } else if (action == Fixture.KILL || action == Fixture.KEEP_KILL) {
                     var level = bot.level();
+                    if (action == Fixture.KEEP_KILL) {
+                        server.getGameRules().set(GameRules.KEEP_INVENTORY, true, server);
+                        bot.getInventory().setItem(3, new ItemStack(Items.DIAMOND, 5));
+                    }
+                    check(server.getGameRules().get(GameRules.KEEP_INVENTORY) == (action == Fixture.KEEP_KILL),
+                            "unexpected death rule");
                     var point = host.blockPosition().north(6);
                     respawn = Vec3.atBottomCenterOf(point);
-                    deathSite = bot.position();
+                    if (action == Fixture.KILL) deathSite = bot.position();
                     bot.setRespawnPosition(new ServerPlayer.RespawnConfig(
                             LevelData.RespawnData.of(level.dimension(), point, 0, 0), true), false);
                     check(bot.hurtServer(level, level.damageSources().genericKill(), Float.MAX_VALUE),
@@ -696,7 +865,8 @@ public final class PreviewProbe implements ClientModInitializer {
                     }
                 }
                 snapshot = new Bot(bot.getUUID(), bot.position(), bot.getHealth(), bot.getFoodData().getFoodLevel(),
-                        bot.getInventory().countItem(Items.DIAMOND), bot.zza != 0 || bot.xxa != 0);
+                        bot.getInventory().countItem(Items.DIAMOND), bot.getInventory().countItem(Items.COBBLESTONE),
+                        bot.zza != 0 || bot.xxa != 0);
             }
             int dropped = 0;
             if (cheats && deathSite != null) {
