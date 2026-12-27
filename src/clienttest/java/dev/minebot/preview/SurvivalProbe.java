@@ -326,11 +326,14 @@ public final class SurvivalProbe implements ClientModInitializer {
             bot.getInventory().setItem(14, new ItemStack(Items.COBBLESTONE, 2));
         });
         aim(lip);
-        command("bridge 3", "Paused for cobblestone.");
-        command("resume", "I need 1 more cobblestone.");
         area("revoke");
         command("confirm", NO_PREVIEW);
         command("bridge 3", DENIED);
+        regrant();
+        command("bridge 3", "Paused for cobblestone.");
+        command("resume", "I need 1 more cobblestone.");
+        // Resume must be the first companion order after revoking a supply pause.
+        area("revoke");
         regrant();
         command("resume", "No task is paused for supplies.");
         command("bridge 3", "Paused for cobblestone.");
