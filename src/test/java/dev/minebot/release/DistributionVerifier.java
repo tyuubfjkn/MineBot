@@ -100,7 +100,7 @@ final class DistributionVerifier {
                   "client":["HostPacketHook","IntegratedServerHook"]
                 }
                 """).getAsJsonObject();
-        if (target.remap() != null) {
+        if (target.hasGlobalLanGrant()) {
             expected.getAsJsonArray("client").add("IntegratedPermissionsHook");
             expected.getAsJsonArray("client").add("LanCommandGrantHook");
         }

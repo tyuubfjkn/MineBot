@@ -19,9 +19,10 @@ record ReleaseTarget(String minecraft, int javaVersion, String loader, String ap
     static ReleaseTarget read(Properties options) throws IOException {
         String target = options.getProperty("minebot.target", "");
         var groups = switch (target) {
-            case "26.4", "26.4.1" -> List.of("modern", "current");
-            case "26.3", "26.2" -> List.of("modern", "classic", "26.3");
-            case "1.21.11" -> List.of("classic", "legacy");
+            case "26.4", "26.4.1" -> List.of("modern", "since-26.3", "current");
+            case "26.3" -> List.of("modern", "since-26.3", "classic", "mouse-panel");
+            case "26.2" -> List.of("modern", "through-26.2", "classic", "mouse-panel", "26.2");
+            case "1.21.11" -> List.of("classic", "through-26.2", "legacy");
             default -> throw new IllegalStateException("Unsupported release target " + target);
         };
         Path output = target.equals("26.4") ? Path.of("build") : Path.of("targets", target, "build");
@@ -69,8 +70,13 @@ record ReleaseTarget(String minecraft, int javaVersion, String loader, String ap
                 lock.getProperty("carpet"), output, mod, List.copyOf(sources), remap);
     }
 
+    boolean hasGlobalLanGrant() {
+        return minecraft.equals("1.21.11") || minecraft.equals("26.2");
+    }
+
     Path mixinConfig() {
-        return Path.of(remap == null ? "src/main/resources" : "src/targets/legacy/resources", "minebot.mixins.json");
+        String root = hasGlobalLanGrant() ? "src/targets/through-26.2/resources" : "src/main/resources";
+        return Path.of(root, "minebot.mixins.json");
     }
 
     private static void checkPath(Properties options, String property, Path expected) {

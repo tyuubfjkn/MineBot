@@ -18,11 +18,11 @@ plugins {
 def targetVersion = providers.gradleProperty('target').getOrElse('26.4')
 def legacy = targetVersion == '1.21.11'
 def groups = [
-    '26.4': ['modern', 'current'],
-    '26.4.1': ['modern', 'current'],
-    '26.3': ['modern', 'classic', '26.3'],
-    '26.2': ['modern', 'classic', '26.3'],
-    '1.21.11': ['classic', 'legacy']
+    '26.4': ['modern', 'since-26.3', 'current'],
+    '26.4.1': ['modern', 'since-26.3', 'current'],
+    '26.3': ['modern', 'since-26.3', 'classic', 'mouse-panel'],
+    '26.2': ['modern', 'through-26.2', 'classic', 'mouse-panel', '26.2'],
+    '1.21.11': ['classic', 'through-26.2', 'legacy']
 ][targetVersion]
 if (groups == null) {
     throw new GradleException("Unsupported Minecraft target: ${targetVersion}")
@@ -214,9 +214,11 @@ def targetSources = { String kind -> groups.collect { "src/targets/${it}/${kind}
 sourceSets.main.java.srcDir(rootProject.file('shared/src/main/java'))
 sourceSets.main.java.srcDirs(targetSources('java'))
 sourceSets.test.java.srcDirs(targetSources('test'))
-if (legacy) {
+// 26.3 shares all production code but has its own KeyEvent constructor semantics.
+if (targetVersion == '26.3') sourceSets.test.java.srcDir('src/targets/26.3/test')
+if ('through-26.2' in groups) {
     def currentMixins = file('src/main/resources/minebot.mixins.json')
-    sourceSets.main.resources.srcDir('src/targets/legacy/resources')
+    sourceSets.main.resources.srcDir('src/targets/through-26.2/resources')
     sourceSets.main.resources.exclude { it.file == currentMixins }
 }
 tasks.withType(JavaCompile).configureEach {

@@ -43,7 +43,7 @@ class DistributionTest {
         }
     }
 
-    @Test void release262SharesSourcesWith263ButKeepsItsOwnDependenciesAndOutput() throws IOException {
+    @Test void release262ChecksLanPermissionsWithoutRemapping() throws IOException {
         Path output = Path.of("targets/26.2/build").toAbsolutePath();
         var options = new Properties();
         options.setProperty("minebot.target", "26.2");
@@ -57,7 +57,12 @@ class DistributionTest {
         assertEquals("0.161.2+26.2", target.api());
         assertEquals("26.2+v260616", target.carpet());
         assertEquals(List.of(Path.of("src/main/java"), Path.of("src/targets/modern/java"),
-                Path.of("src/targets/classic/java"), Path.of("src/targets/26.3/java")), target.sourceRoots());
+                Path.of("src/targets/through-26.2/java"), Path.of("src/targets/classic/java"),
+                Path.of("src/targets/mouse-panel/java"), Path.of("src/targets/26.2/java")), target.sourceRoots());
+        String guarded = Files.readString(target.mixinConfig());
+        assertEquals(4, DistributionVerifier.checkMixins(target, guarded).getAsJsonArray("client").size());
+        String unguarded = Files.readString(Path.of("src/main/resources/minebot.mixins.json"));
+        assertThrows(IllegalStateException.class, () -> DistributionVerifier.checkMixins(target, unguarded));
     }
 
     @Test void legacyRequiresDistinctDevelopmentAndReferenceOutputs() throws IOException {
@@ -72,21 +77,24 @@ class DistributionTest {
         var target = assertDoesNotThrow(() -> ReleaseTarget.read(options));
         assertEquals(21, target.javaVersion());
         assertEquals(List.of(Path.of("src/main/java"), Path.of("src/targets/classic/java"),
-                Path.of("src/targets/legacy/java")), target.sourceRoots());
+                Path.of("src/targets/through-26.2/java"), Path.of("src/targets/legacy/java")), target.sourceRoots());
         String legacy = Files.readString(target.mixinConfig());
         String current = Files.readString(Path.of("src/main/resources/minebot.mixins.json"));
         assertEquals(4, DistributionVerifier.checkMixins(target, legacy).getAsJsonArray("client").size());
         assertThrows(IllegalStateException.class, () -> DistributionVerifier.checkMixins(target, current));
         if (!TARGET.equals("1.21.11")) {
             var roots = switch (TARGET) {
-                case "26.4", "26.4.1" -> List.of("modern", "current");
-                case "26.3", "26.2" -> List.of("modern", "classic", "26.3");
+                case "26.4", "26.4.1" -> List.of("modern", "since-26.3", "current");
+                case "26.3" -> List.of("modern", "since-26.3", "classic", "mouse-panel");
+                case "26.2" -> List.of("modern", "through-26.2", "classic", "mouse-panel", "26.2");
                 default -> throw new AssertionError("Missing release roots for " + TARGET);
             };
             var expected = new java.util.ArrayList<>(List.of(Path.of("src/main/java")));
             roots.forEach(group -> expected.add(Path.of("src/targets", group, "java")));
-            assertEquals(expected, ReleaseTarget.current().sourceRoots());
-            assertThrows(IllegalStateException.class, () -> DistributionVerifier.checkMixins(ReleaseTarget.current(), legacy));
+            var active = ReleaseTarget.current();
+            assertEquals(expected, active.sourceRoots());
+            String wrongHooks = TARGET.equals("26.2") ? current : legacy;
+            assertThrows(IllegalStateException.class, () -> DistributionVerifier.checkMixins(active, wrongHooks));
         }
         for (String key : List.of("minebot.devMod", "minebot.reference", "minebot.referenceSha256")) {
             String valid = (String) options.remove(key);
@@ -332,7 +340,7 @@ class DistributionTest {
             assertTrue(jar.stream().noneMatch(e -> e.getName().contains("ClientProbe")));
             var hooks = StrictJson.readObject(new InputStreamReader(
                     jar.getInputStream(jar.getEntry("minebot.mixins.json")), UTF_8));
-            String client = TARGET.equals("1.21.11")
+            String client = Set.of("1.21.11", "26.2").contains(TARGET)
                     ? "[\"HostPacketHook\",\"IntegratedServerHook\",\"IntegratedPermissionsHook\",\"LanCommandGrantHook\"]"
                     : "[\"HostPacketHook\",\"IntegratedServerHook\"]";
             assertEquals(JsonParser.parseString(client), hooks.get("client"));
