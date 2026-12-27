@@ -44,16 +44,7 @@ class DistributionTest {
     }
 
     @Test void release262ChecksLanPermissionsWithoutRemapping() throws IOException {
-        Path output = Path.of("targets/26.2/build").toAbsolutePath();
-        var options = new Properties();
-        options.setProperty("minebot.target", "26.2");
-        options.setProperty("minebot.output", output.toString());
-        options.setProperty("minebot.mod", output.resolve("libs/minebot.jar").toString());
-        options.setProperty("minebot.devMod", options.getProperty("minebot.mod"));
-        var target = ReleaseTarget.read(options);
-        assertEquals(output, target.output());
-        assertEquals(25, target.javaVersion());
-        assertNull(target.remap());
+        var target = readUnmappedTarget("26.2");
         assertEquals("0.161.2+26.2", target.api());
         assertEquals("26.2+v260616", target.carpet());
         assertEquals(List.of(Path.of("src/main/java"), Path.of("src/targets/modern/java"),
@@ -62,12 +53,38 @@ class DistributionTest {
         checkTargetMixins(target);
     }
 
+    @Test void release2612ChecksExactCarpetAndLanPermissions() throws IOException {
+        var target = readUnmappedTarget("26.1.2");
+        assertEquals("0.20.1", target.loader());
+        assertEquals("0.155.5+26.1.2", target.api());
+        assertEquals("26.1+v260402", target.carpet());
+        assertEquals(List.of(Path.of("src/main/java"), Path.of("src/targets/modern/java"),
+                Path.of("src/targets/through-26.2/java"), Path.of("src/targets/classic/java"),
+                Path.of("src/targets/mouse-panel/java"), Path.of("src/targets/26.2/java")), target.sourceRoots());
+        checkTargetMixins(target);
+    }
+
+    private static ReleaseTarget readUnmappedTarget(String version) throws IOException {
+        Path output = Path.of("targets", version, "build").toAbsolutePath();
+        var options = new Properties();
+        options.setProperty("minebot.target", version);
+        options.setProperty("minebot.output", output.toString());
+        options.setProperty("minebot.mod", output.resolve("libs/minebot.jar").toString());
+        options.setProperty("minebot.devMod", options.getProperty("minebot.mod"));
+        var target = ReleaseTarget.read(options);
+        assertEquals(version, target.minecraft());
+        assertEquals(output, target.output());
+        assertEquals(25, target.javaVersion());
+        assertNull(target.remap());
+        return target;
+    }
+
     private static String expectedClientHooks(String target) {
         return switch (target) {
             case "1.21.11" -> """
                     ["HostPacketHook","IntegratedServerHook","IntegratedPermissionsHook","LanCommandGrantHook"]
                     """;
-            case "26.2" -> """
+            case "26.2", "26.1.2" -> """
                     ["HostPacketHook","IntegratedServerHook","IntegratedPermissionsHook","LanCommandGrantHook","CompositionAccess"]
                     """;
             case "26.3", "26.4", "26.4.1" -> """
@@ -112,7 +129,7 @@ class DistributionTest {
             var roots = switch (TARGET) {
                 case "26.4", "26.4.1" -> List.of("modern", "since-26.3", "current");
                 case "26.3" -> List.of("modern", "since-26.3", "classic", "mouse-panel");
-                case "26.2" -> List.of("modern", "through-26.2", "classic", "mouse-panel", "26.2");
+                case "26.2", "26.1.2" -> List.of("modern", "through-26.2", "classic", "mouse-panel", "26.2");
                 default -> throw new AssertionError("Missing release roots for " + TARGET);
             };
             var expected = new java.util.ArrayList<>(List.of(Path.of("src/main/java")));

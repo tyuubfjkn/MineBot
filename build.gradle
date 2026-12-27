@@ -22,6 +22,7 @@ def groups = [
     '26.4.1': ['modern', 'since-26.3', 'current'],
     '26.3': ['modern', 'since-26.3', 'classic', 'mouse-panel'],
     '26.2': ['modern', 'through-26.2', 'classic', 'mouse-panel', '26.2'],
+    '26.1.2': ['modern', 'through-26.2', 'classic', 'mouse-panel', '26.2'],
     '1.21.11': ['classic', 'through-26.2', 'legacy']
 ][targetVersion]
 if (groups == null) {
@@ -51,7 +52,7 @@ def pins = new Properties()
 Files.newBufferedReader(lockFile).withCloseable { pins.load(it) }
 def carpetPrefix = legacy ? "fabric-carpet-${targetVersion}" : 'fabric-carpet'
 def carpetTagPrefix = legacy ? '' : 'v'
-def twoPartCarpet = ['26.3': '26.3+v260915', '26.2': '26.2+v260616'][targetVersion]
+def twoPartCarpet = ['26.3': '26.3+v260915', '26.2': '26.2+v260616', '26.1.2': '26.1+v260402'][targetVersion]
 def validCarpet = twoPartCarpet != null ? pins.carpet == twoPartCarpet : pins.carpet ==~ /\d+\.\d+\.\d+\+v\d+/
 if (pins.minecraft != targetVersion || pins.java != (legacy ? '21' : '25') || !(pins.loader ==~ /\d+\.\d+\.\d+/)
         || !(pins.api ==~ /\d+\.\d+\.\d+\+\d+(\.\d+)+/) || !pins.api.endsWith("+${targetVersion}")
@@ -216,7 +217,7 @@ sourceSets.main.java.srcDirs(targetSources('java'))
 sourceSets.test.java.srcDirs(targetSources('test'))
 // 26.3 shares all production code but has its own KeyEvent constructor semantics.
 if (targetVersion == '26.3') sourceSets.test.java.srcDir('src/targets/26.3/test')
-if (legacy || targetVersion == '26.2') {
+if (legacy || targetVersion in ['26.2', '26.1.2']) {
     def currentMixins = file('src/main/resources/minebot.mixins.json')
     sourceSets.main.resources.srcDir(legacy ? 'src/targets/legacy/resources' : 'src/targets/26.2/resources')
     sourceSets.main.resources.exclude { it.file == currentMixins }
