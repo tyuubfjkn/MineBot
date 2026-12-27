@@ -1,5 +1,6 @@
 package dev.minebot.panel;
 
+import dev.minebot.compat.FabricHooks;
 import dev.minebot.panel.PanelProtocol.Subscribe;
 import dev.minebot.panel.PanelProtocol.Update;
 import java.util.IdentityHashMap;
@@ -8,7 +9,6 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
-import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.network.codec.StreamCodec;
@@ -23,8 +23,8 @@ public final class PanelServer {
     private PanelServer() {}
 
     public static void init() {
-        PayloadTypeRegistry.serverboundPlay().register(Subscribe.TYPE, StreamCodec.unit(Subscribe.INSTANCE));
-        PayloadTypeRegistry.clientboundPlay().register(Update.TYPE, Update.CODEC);
+        FabricHooks.toServer().register(Subscribe.TYPE, StreamCodec.unit(Subscribe.INSTANCE));
+        FabricHooks.toClient().register(Update.TYPE, Update.CODEC);
         ServerPlayConnectionEvents.INIT.register((handler, server) -> {
             if (!server.isDedicatedServer()) return;
             ServerPlayNetworking.registerReceiver(handler, Subscribe.TYPE, (request, context) -> {

@@ -29,14 +29,11 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.Permissions;
-import net.minecraft.world.Difficulty;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameType;
-import net.minecraft.world.level.LevelSettings;
-import net.minecraft.world.level.WorldDataConfiguration;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.levelgen.WorldOptions;
@@ -126,9 +123,7 @@ public final class SurvivalProbe implements ClientModInitializer {
         world = saves.resolve(NAME);
         check(Files.notExists(world, LinkOption.NOFOLLOW_LINKS), "new world required");
         mc.options.pauseOnLostFocus = false;
-        var settings = new LevelSettings(NAME, GameType.SURVIVAL,
-                new LevelSettings.DifficultySettings(Difficulty.NORMAL, false, false),
-                cheats, WorldDataConfiguration.DEFAULT);
+        var settings = ProbeApi.settings(NAME, cheats);
         log("create survival cheats=" + cheats);
         mc.createWorldOpenFlows().createFreshLevel(NAME, settings, new WorldOptions(2604001L, false, false),
                 registries -> registries.lookupOrThrow(Registries.WORLD_PRESET)
@@ -141,11 +136,11 @@ public final class SurvivalProbe implements ClientModInitializer {
             if (result == null) {
                 check(System.nanoTime() - started < 180_000_000_000L, "client timeout");
                 if (world == null) {
-                    if (mc.gui.screen() instanceof TitleScreen && mc.gui.overlay() == null && mc.isGameLoadFinished())
+                    if (ProbeApi.screen(mc) instanceof TitleScreen && !ProbeApi.hasOverlay(mc) && mc.isGameLoadFinished())
                         create(mc);
                     return;
                 }
-                if (mc.player == null || mc.player.tickCount < 10 || mc.gui.screen() != null) return;
+                if (mc.player == null || mc.player.tickCount < 10 || ProbeApi.screen(mc) != null) return;
                 var local = mc.getSingleplayerServer();
                 check(marked() && local != null && !local.isPublished() && mc.getConnection() != null
                         && mc.getConnection().getConnection().isMemoryConnection() && (target == null || target == local),
@@ -185,7 +180,7 @@ public final class SurvivalProbe implements ClientModInitializer {
                 check(players.getPlayers().size() == 1, "unexpected initial roster");
                 host = players.getPlayers().getFirst();
                 check(server.isSingleplayerOwner(host.nameAndId()), "expected local owner");
-                server.getGameRules().set(GameRules.SPAWN_MOBS, false, server);
+                ProbeApi.rules(server).set(GameRules.SPAWN_MOBS, false, server);
                 // Capture immutable snapshots in one callback, before the loader can win a tick race.
                 idlePanel = snapshot();
                 Class.forName("dev.minebot.MineBot").getMethod("handleLocal", ServerPlayer.class, String.class)
@@ -264,7 +259,7 @@ public final class SurvivalProbe implements ClientModInitializer {
     private static boolean enabled(Screen page, String key) {
         var label = Component.translatable("minebot." + key).getString();
         for (var child : page.children())
-            if (child instanceof Button b && b.getMessage().getString().equals(label)) return b.isVisible() && b.active;
+            if (child instanceof Button b && b.getMessage().getString().equals(label)) return ProbeApi.visible(b) && b.active;
         throw new IllegalStateException("missing button " + key + " among " + page.children().stream()
                 .filter(Button.class::isInstance).map(b -> ((Button) b).getMessage().getString()).toList());
     }

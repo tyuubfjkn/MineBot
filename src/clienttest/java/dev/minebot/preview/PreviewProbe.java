@@ -29,7 +29,6 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.server.permissions.Permissions;
-import net.minecraft.world.Difficulty;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
@@ -37,8 +36,6 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.LevelSettings;
-import net.minecraft.world.level.WorldDataConfiguration;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.levelgen.Heightmap;
@@ -49,7 +46,6 @@ import net.minecraft.world.level.storage.LevelData;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /** Runs only in a disposable, explicitly marked instance. No production compile dependency. */
 public final class PreviewProbe implements ClientModInitializer {
@@ -86,8 +82,7 @@ public final class PreviewProbe implements ClientModInitializer {
                 .findFirst().orElseThrow(() -> new IllegalStateException("missing client guard"));
         handler.setAccessible(true);
         departed = null;
-        handler.invoke(target, MinecraftServer.MultiplayerScope.LAN, 0,
-                new CallbackInfoReturnable<Boolean>("publishServer", false));
+        ProbeApi.beforePublish(handler, target);
         check(!companion.equals(departed), "publication handler removed the original companion");
         check(!server.isPublished(), "unexpected LAN publication");
         server.executeBlocking(() -> {
@@ -221,9 +216,7 @@ public final class PreviewProbe implements ClientModInitializer {
         log((create ? "create " : "reopen ") + name + " cheats=" + cheats);
         var flow = mc.createWorldOpenFlows();
         if (create) {
-            var settings = new LevelSettings(name, GameType.SURVIVAL,
-                    new LevelSettings.DifficultySettings(Difficulty.NORMAL, false, false),
-                    cheats, WorldDataConfiguration.DEFAULT);
+            var settings = ProbeApi.settings(name, cheats);
             var preset = natural ? WorldPresets.NORMAL : WorldPresets.FLAT;
             flow.createFreshLevel(name, settings, new WorldOptions(2604001L, natural, false),
                     registries -> registries.lookupOrThrow(Registries.WORLD_PRESET)
@@ -240,11 +233,11 @@ public final class PreviewProbe implements ClientModInitializer {
             long seconds = (System.nanoTime() - started) / 1_000_000_000L;
             boolean loading = phase == Phase.TITLE || phase == Phase.LOAD || phase == Phase.NETHER || phase == Phase.BACK;
             if (seconds > (loading ? 120 : 25)) {
-                throw new IllegalStateException("timeout screen=" + (mc.gui.screen() == null
-                        ? "none" : mc.gui.screen().getClass().getSimpleName()) + " frame=" + frame);
+                throw new IllegalStateException("timeout screen=" + (ProbeApi.screen(mc) == null
+                        ? "none" : ProbeApi.screen(mc).getClass().getSimpleName()) + " frame=" + frame);
             }
             if (phase == Phase.TITLE) {
-                if (!(mc.gui.screen() instanceof TitleScreen) || mc.gui.overlay() != null
+                if (!(ProbeApi.screen(mc) instanceof TitleScreen) || ProbeApi.hasOverlay(mc)
                         || !mc.isGameLoadFinished()) return;
                 check(mc.gameDirectory.toPath().toAbsolutePath().normalize().equals(root)
                         && marked() && mc.level == null && !mc.hasSingleplayerServer(), "unexpected instance");
@@ -259,7 +252,7 @@ public final class PreviewProbe implements ClientModInitializer {
             Frame f = frame;
             if (f == null || mc.player == null || mc.level == null || mc.getConnection() == null
                     || mc.getSingleplayerServer() != f.server) return;
-            if (mc.gui.screen() != null && !(phase == Phase.HOST_DEATH && mc.gui.screen() instanceof DeathScreen))
+            if (ProbeApi.screen(mc) != null && !(phase == Phase.HOST_DEATH && ProbeApi.screen(mc) instanceof DeathScreen))
                 return;
             if (natural) runNatural(mc, f);
             else run(mc, f);
@@ -627,7 +620,7 @@ public final class PreviewProbe implements ClientModInitializer {
                 advance(phase == Phase.FOLLOW ? Phase.HOST_DEATH : Phase.NETHER);
             }
             case HOST_DEATH -> {
-                if (!(mc.gui.screen() instanceof DeathScreen) || !mc.player.isDeadOrDying() || f.alive
+                if (!(ProbeApi.screen(mc) instanceof DeathScreen) || !mc.player.isDeadOrDying() || f.alive
                         || age < 25 || b != null) return;
                 log("host death screen, companion offline, requesting vanilla respawn");
                 advance(Phase.HOST_RESPAWN);
@@ -745,8 +738,8 @@ public final class PreviewProbe implements ClientModInitializer {
                     && server.getWorldData().isAllowCommands() == cheats, "unexpected integrated world");
             var players = server.getPlayerList();
             // Keep random slimes and animals out of the repeated position/health checks.
-            if (server.getGameRules().get(GameRules.SPAWN_MOBS))
-                server.getGameRules().set(GameRules.SPAWN_MOBS, false, server);
+            if (ProbeApi.rules(server).get(GameRules.SPAWN_MOBS))
+                ProbeApi.rules(server).set(GameRules.SPAWN_MOBS, false, server);
             check(players.getPlayers().size() <= (lan.visiting() ? 3 : 2), "extra player");
             ServerPlayer host = null, bot = null;
             for (var p : players.getPlayers()) {
@@ -837,7 +830,7 @@ public final class PreviewProbe implements ClientModInitializer {
                         bot.getInventory().setItem(14, new ItemStack(Items.COBBLESTONE));
                     }
                     if (action != Fixture.STAND_NEAR) {
-                        if (cheats) ((IntegratedServer) server).setGuestCommandAccess(true);
+                        if (cheats) ProbeApi.grantGuests((IntegratedServer) server, bot);
                         LanFixture.allowWork(host);
                     }
                     originalBody = bot;
@@ -853,10 +846,10 @@ public final class PreviewProbe implements ClientModInitializer {
                 } else if (action == Fixture.KILL || action == Fixture.KEEP_KILL) {
                     var level = bot.level();
                     if (action == Fixture.KEEP_KILL) {
-                        server.getGameRules().set(GameRules.KEEP_INVENTORY, true, server);
+                        ProbeApi.rules(server).set(GameRules.KEEP_INVENTORY, true, server);
                         bot.getInventory().setItem(3, new ItemStack(Items.DIAMOND, 5));
                     }
-                    check(server.getGameRules().get(GameRules.KEEP_INVENTORY) == (action == Fixture.KEEP_KILL),
+                    check(ProbeApi.rules(server).get(GameRules.KEEP_INVENTORY) == (action == Fixture.KEEP_KILL),
                             "unexpected death rule");
                     var point = host.blockPosition().north(6);
                     respawn = Vec3.atBottomCenterOf(point);
