@@ -55,7 +55,9 @@ final class DistributionVerifier {
         require(new JsonPrimitive("minebot").equals(descriptor.get("id"))
                 && new JsonPrimitive("*").equals(descriptor.get("environment"))
                 && new JsonPrimitive(VERSION).equals(descriptor.get("version"))
-                && JsonParser.parseString("{\"main\":[\"dev.minebot.MineBot\"]}").equals(descriptor.get("entrypoints"))
+                && JsonParser.parseString("""
+                    {"main":["dev.minebot.MineBot"],"client":["dev.minebot.client.MineBotClient"]}
+                    """).equals(descriptor.get("entrypoints"))
                 && JsonParser.parseString("[\"minebot.mixins.json\"]").equals(descriptor.get("mixins")),
                 "Unexpected universal mod descriptor");
         require(JsonParser.parseString("""
@@ -64,7 +66,8 @@ final class DistributionVerifier {
                 """).equals(descriptor.get("depends")), "Unexpected mod dependencies");
         production.put("fabric.mod.json", metadata.getBytes(UTF_8));
         production.put("LICENSE-minebot", Files.readAllBytes(Path.of("LICENSE")));
-        for (String file : List.of("minebot.mixins.json", "prompts/intent-en.txt")) {
+        for (String file : List.of("minebot.mixins.json", "prompts/intent-en.txt",
+                "assets/minebot/lang/en_us.json", "assets/minebot/lang/zh_cn.json")) {
             production.put(file, Files.readAllBytes(resources.resolve(file)));
         }
         for (String file : EXAMPLES.keySet()) {
@@ -108,6 +111,11 @@ final class DistributionVerifier {
         }
         require(expected.containsKey(admin ? "dev/minebot/admin/Setup.class" : "dev/minebot/MineBot.class"),
                 "Missing application entrypoint");
+        if (!admin) {
+            for (String type : List.of("MineBotClient", "PanelConnection", "MineBotScreen", "ModelScreen", "SecretField")) {
+                require(expected.containsKey("dev/minebot/client/" + type + ".class"), "Missing client class " + type);
+            }
+        }
         for (String type : List.of("ChatReply", "ProviderPair", "StrictJson")) {
             require(expected.containsKey("dev/minebot/protocol/" + type + ".class"), "Missing shared class " + type);
         }
