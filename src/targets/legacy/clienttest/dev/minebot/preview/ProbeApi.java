@@ -43,8 +43,8 @@ final class ProbeApi {
             throw new AssertionError("Global LAN grant reached a companion");
         // An explicit OP entry must remain detectable but cannot grant effective privileges,
         // even during the command-tree update in the same tick.
-        players.op(identity);
         try {
+            players.op(identity);
             if (!players.isOp(identity) || bot.permissions().hasPermission(Permissions.COMMANDS_MODERATOR))
                 throw new AssertionError("Companion OP entry hidden or effective permission leaked");
         } finally {

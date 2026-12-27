@@ -50,7 +50,10 @@ class RemappedDistributionTest {
             assertTrue(text.contains(from), from);
             assertEquals(from.length(), to.length());
             byte[] changed = text.replace(from, to).getBytes(ISO_8859_1);
-            assertThrows(IllegalStateException.class, () -> RemappedClasses.check(name, changed, 21));
+            var failure = assertThrows(IllegalStateException.class, () -> RemappedClasses.check(name, changed, 21));
+            // The grant hook also checks the exact field. Require the earlier descriptor guard
+            // itself to reject void, so the hook-specific check cannot conceal its removal.
+            if (to.endsWith(":V")) assertEquals("Void field in " + name, failure.getMessage());
         });
     }
 }
