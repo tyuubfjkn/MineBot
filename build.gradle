@@ -85,6 +85,20 @@ fabricApi {
     }
 }
 
+// Separate Fabric mod for disposable client worlds. Never include it in the release or default run.
+def clientProbe = sourceSets.create('clientProbe') {
+    java.setSrcDirs(['src/clienttest/java'])
+    resources.setSrcDirs(['src/clienttest/resources'])
+    compileClasspath = sourceSets.main.compileClasspath
+}
+tasks.register('clientProbeJar', Jar) {
+    group = 'verification'
+    description = 'Build the opt-in acceptance probe for an isolated 26.4 client.'
+    archiveFileName = 'minebot-client-probe.jar'
+    destinationDirectory = layout.buildDirectory.dir('client-probe')
+    from clientProbe.output
+}
+
 // One project-owned workspace. A crashed run may leave it behind, never reuse its world.
 def testDirectory = layout.projectDirectory.dir("build/run/gameTest/minebot-26.4")
 def runPath = testDirectory.asFile.toPath()

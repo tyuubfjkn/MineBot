@@ -1,0 +1,654 @@
+package dev.minebot.preview;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.DeathScreen;
+import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.server.IntegratedServer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.permissions.Permissions;
+import net.minecraft.world.Difficulty;
+import net.minecraft.world.entity.Display;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LevelSettings;
+import net.minecraft.world.level.WorldDataConfiguration;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.gamerules.GameRules;
+import net.minecraft.world.level.levelgen.WorldOptions;
+import net.minecraft.world.level.levelgen.presets.WorldPresets;
+import net.minecraft.world.level.portal.TeleportTransition;
+import net.minecraft.world.level.storage.LevelData;
+import net.minecraft.world.level.storage.LevelResource;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+/** Runs only in a disposable, explicitly marked instance. No MineBot internals. */
+public final class PreviewProbe implements ClientModInitializer {
+    private enum Phase {
+        TITLE, LOAD, TYPO, QUERY, JOIN, MOVE_HOST, FOLLOW, STATUS, STOP, SETTLE, REST,
+        RENAME, SEED, LEAVE, OLD_ALIAS, REJOIN, REOPEN, RESTORE, VERIFY, FINISH,
+        INDIRECT, CANCEL, DUPLICATE, DAMAGE, DEATH, RESPAWN, RETURN_B, STATUS_B,
+        STAND_NEAR, ACTIVE_TASK, BEFORE_LAN, BLOCKED,
+        AIR, NO_FLOOR, CLEARING, PORTAL_FOLLOW, PORTAL_DENIED, HOST_DEATH, HOST_RESPAWN, HOST_REJOIN,
+        NETHER, BACK, BACK_REJOIN
+    }
+
+    private enum Fixture { MOVE_HOST, SEED, DAMAGE, KILL, STAND_NEAR, BEFORE_LAN, AIR, CLEARING, PORTAL, KILL_HOST, NETHER, BACK }
+    private record Bot(UUID id, Vec3 pos, float hp, int food, int diamonds, boolean moving) {}
+    private record Frame(MinecraftServer server, int tick, Vec3 host, Bot bot, int dropped, boolean cheats,
+                         boolean alive, ResourceKey<Level> dimension) {}
+
+    private static final String A = "MineBotProbeA";
+    private static final String B = "MineBotProbeB";
+    private static final int ROUNDS = 10;
+    private static final Vec3 CLEARING = new Vec3(61.5, 66, 48.5);
+    // Invoke only the installed pre-publication handler. Never call the networking method itself.
+    private static void beforeLan(MinecraftServer server) throws ReflectiveOperationException {
+        var target = (IntegratedServer) server;
+        var handler = java.util.Arrays.stream(IntegratedServer.class.getDeclaredMethods())
+                .filter(m -> m.getName().contains("minebot$beforePublish"))
+                .findFirst().orElseThrow(() -> new IllegalStateException("missing client guard"));
+        handler.setAccessible(true);
+        handler.invoke(target, MinecraftServer.MultiplayerScope.LAN, 0,
+                new CallbackInfoReturnable<Boolean>("publishServer", false));
+        log("pre-publication handler invoked without opening a port");
+    }
+
+    private final String mode = System.getProperty("minebot.probe", "");
+    private final boolean natural = mode.equals("natural");
+    private final Set<String> created = new HashSet<>();
+    private final AtomicReference<Fixture> request = new AtomicReference<>();
+    private volatile Frame frame;
+    private volatile String fault;
+    private volatile Path world;
+    private volatile boolean ended;
+    private Path root;
+    private Phase phase = Phase.TITLE;
+    private long started;
+    private int sinceTick;
+    private int rounds;
+    private UUID identity;
+    private UUID second;
+    private volatile Vec3 respawn;
+    private volatile Vec3 deathSite;
+    private Vec3 origin;
+    private volatile Vec3 saved;
+    private Vec3 returnPoint; // Server thread only.
+    private String replies = "";
+
+    @Override
+    public void onInitializeClient() {
+        if (!Set.of("title", "smoke", "full", "natural").contains(mode)) return;
+        root = FabricLoader.getInstance().getGameDir().toAbsolutePath().normalize();
+        if (!marked()) return;
+        check(mode.equals("title") || FabricLoader.getInstance().isModLoaded("minebot"), "MineBot required");
+        log("start " + mode);
+        started = System.nanoTime();
+        ClientTickEvents.END_CLIENT_TICK.register(this::client);
+        ServerTickEvents.END_SERVER_TICK.register(this::server);
+        ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
+            if (world == null || overlay) return;
+            String line = message.getString().replace('\n', ' ');
+            log("game " + line);
+            replies += "\n" + line;
+        });
+    }
+
+    private boolean marked() {
+        return Files.isRegularFile(root.resolve(".minebot-probe"), LinkOption.NOFOLLOW_LINKS);
+    }
+
+    private static void log(String line) {
+        System.out.println("C1_PROBE " + line);
+    }
+
+    private static void check(boolean ok, String reason) {
+        if (!ok) throw new IllegalStateException(reason);
+    }
+
+    private void advance(Phase next) {
+        phase = next;
+        started = System.nanoTime();
+        Frame observed = frame;
+        sinceTick = observed == null ? 0 : observed.tick;
+        log("phase " + next + " tick=" + sinceTick);
+    }
+
+    private void command(Minecraft mc, String args, Phase next) {
+        send(mc, next, "ai " + args);
+    }
+
+    private void send(Minecraft mc, Phase next, String... commands) {
+        check(mc.hasSingleplayerServer() && mc.getSingleplayerServer() == frame.server && !frame.server.isPublished()
+                && mc.getConnection().getConnection().isMemoryConnection() && marked(), "unsafe command target");
+        replies = "";
+        advance(next);
+        for (String command : commands) {
+            log("client /" + command);
+            mc.getConnection().sendCommand(command);
+        }
+    }
+
+    private void switchTo(Minecraft mc, String name) throws IOException {
+        advance(Phase.REOPEN);
+        world = null;
+        mc.disconnectFromWorld(ClientLevel.DEFAULT_QUIT_MESSAGE);
+        load(mc, name);
+    }
+
+    private void load(Minecraft mc, String name) throws IOException {
+        boolean cheats = name.equals(B);
+        boolean create = !created.contains(name);
+        Path saves = mc.getLevelSource().getBaseDir().toAbsolutePath().normalize();
+        check(marked() && saves.equals(root.resolve("saves"))
+                && saves.toRealPath().equals(root.toRealPath().resolve("saves")), "unexpected saves location");
+        Path path = saves.resolve(name);
+        if (create) {
+            check(Files.notExists(path, LinkOption.NOFOLLOW_LINKS) && created.add(name),
+                    "new disposable world required");
+        } else {
+            check(created.contains(name) && path.toRealPath().equals(saves.toRealPath().resolve(name)),
+                    "will only reopen a world created by this process");
+        }
+        frame = null;
+        world = path;
+        advance(Phase.LOAD);
+        log((create ? "create " : "reopen ") + name + " cheats=" + cheats);
+        var flow = mc.createWorldOpenFlows();
+        if (create) {
+            var settings = new LevelSettings(name, GameType.SURVIVAL,
+                    new LevelSettings.DifficultySettings(Difficulty.NORMAL, false, false),
+                    cheats, WorldDataConfiguration.DEFAULT);
+            var preset = natural ? WorldPresets.NORMAL : WorldPresets.FLAT;
+            flow.createFreshLevel(name, settings, new WorldOptions(2604001L, natural, false),
+                    registries -> registries.lookupOrThrow(Registries.WORLD_PRESET)
+                            .getOrThrow(preset).value().createWorldDimensions(), new TitleScreen());
+        } else {
+            flow.openWorld(name, () -> fault = "reopen cancelled");
+        }
+    }
+
+    private void client(Minecraft mc) {
+        if (ended) return;
+        try {
+            if (fault != null) throw new IllegalStateException(fault);
+            long seconds = (System.nanoTime() - started) / 1_000_000_000L;
+            boolean loading = phase == Phase.TITLE || phase == Phase.LOAD || phase == Phase.NETHER || phase == Phase.BACK;
+            if (seconds > (loading ? 120 : 25)) {
+                throw new IllegalStateException("timeout screen=" + (mc.gui.screen() == null
+                        ? "none" : mc.gui.screen().getClass().getSimpleName()) + " frame=" + frame);
+            }
+            if (phase == Phase.TITLE) {
+                if (!(mc.gui.screen() instanceof TitleScreen) || mc.gui.overlay() != null
+                        || !mc.isGameLoadFinished()) return;
+                check(mc.gameDirectory.toPath().toAbsolutePath().normalize().equals(root)
+                        && marked() && mc.level == null && !mc.hasSingleplayerServer(), "unexpected instance");
+                if (mode.equals("title")) {
+                    finish(mc, null);
+                    return;
+                }
+                mc.options.pauseOnLostFocus = false;
+                load(mc, A);
+                return;
+            }
+            Frame f = frame;
+            if (f == null || mc.player == null || mc.level == null || mc.getConnection() == null
+                    || mc.getSingleplayerServer() != f.server) return;
+            if (mc.gui.screen() != null && !(phase == Phase.HOST_DEATH && mc.gui.screen() instanceof DeathScreen))
+                return;
+            if (natural) runNatural(mc, f);
+            else run(mc, f);
+        } catch (Exception error) {
+            finish(mc, phase + " " + error);
+        }
+    }
+
+    private void finish(Minecraft mc, String reason) {
+        ended = true;
+        world = null;
+        if (mc.level != null && mc.hasSingleplayerServer()) mc.disconnectFromWorld(ClientLevel.DEFAULT_QUIT_MESSAGE);
+        System.out.println(reason == null ? "C1_PROBE_PASS " + mode : "C1_PROBE_FAIL " + mode + " " + reason);
+        mc.stop();
+    }
+
+    private void run(Minecraft mc, Frame f) throws IOException {
+        Bot b = f.bot;
+        int age = f.tick - sinceTick;
+        UUID expected = f.cheats ? second : identity;
+        if (b != null && expected != null) check(expected.equals(b.id), "changed bot identity");
+        switch (phase) {
+            case LOAD -> {
+                check(b == null, "unexpected auto-join");
+                if (age < 15 || mc.player.tickCount < 10) return;
+                log("server survival cheats=" + f.cheats);
+                if (f.cheats && second == null) {
+                    send(mc, Phase.INDIRECT, "execute as @s run ai MineBot {join}");
+                } else if (f.cheats) command(mc, "MineBot {join}", Phase.RETURN_B);
+                else if (identity == null) command(mc, "MineBto {join}", Phase.TYPO);
+                else command(mc, "Atlas {join}", Phase.RESTORE);
+            }
+            case TYPO, QUERY -> {
+                check(b == null && Files.notExists(world.resolve("minebot")), "unrequested creation");
+                if (age < 10) return;
+                if (phase == Phase.TYPO) command(mc, "MineBot {status}", Phase.QUERY);
+                else command(mc, "MineBot {join}", Phase.JOIN);
+            }
+            case JOIN -> {
+                if (b == null || !visible(mc, b, "")) return;
+                identity = b.id;
+                origin = b.pos;
+                check(origin.distanceTo(f.host) < 6, "unsafe spawn distance");
+                log("server joined survival non-op " + b);
+                request.set(Fixture.MOVE_HOST);
+                advance(Phase.MOVE_HOST);
+            }
+            case MOVE_HOST -> {
+                if (origin.distanceTo(f.host) > 9) command(mc, "MineBot {follow}", Phase.FOLLOW);
+            }
+            case FOLLOW -> {
+                if (b == null || origin.distanceTo(f.host) - b.pos.distanceTo(f.host) < 1
+                        || !visible(mc, b, "Following")) return;
+                log("server approach=" + (origin.distanceTo(f.host) - b.pos.distanceTo(f.host)));
+                command(mc, "MineBot {status}", Phase.STATUS);
+            }
+            case STATUS -> {
+                if (replies.contains("HP ") && replies.contains("Food ") && replies.contains("Following"))
+                    command(mc, "MineBot {stop}", Phase.STOP);
+            }
+            case STOP -> {
+                if (replies.toLowerCase(Locale.ROOT).contains("stopped")) advance(Phase.SETTLE);
+            }
+            case SETTLE -> {
+                if (age < 1) return;
+                check(b != null && !b.moving, "inputs active after stop");
+                if (age < 10) return;
+                saved = b.pos;
+                advance(Phase.REST);
+            }
+            case REST -> {
+                check(b != null && !b.moving && saved.distanceTo(b.pos) < 0.05, "stop drift");
+                if (age >= 12) command(mc, "MineBot {rename Atlas}", Phase.RENAME);
+            }
+            case RENAME -> {
+                if (!replies.contains("Atlas")) return;
+                request.set(Fixture.SEED);
+                advance(Phase.SEED);
+            }
+            case SEED -> {
+                if (b == null || b.diamonds != 7) return;
+                saved = b.pos;
+                log("server baseline " + b);
+                command(mc, "Atlas {leave}", Phase.LEAVE);
+            }
+            case LEAVE -> {
+                if (b == null && age >= 8) command(mc, "MineBot {join}", Phase.OLD_ALIAS);
+            }
+            case OLD_ALIAS -> {
+                check(b == null, "old alias admitted");
+                if (age >= 10) command(mc, "Atlas {join}", Phase.REJOIN);
+            }
+            case REJOIN, RESTORE -> {
+                if (b == null || !visible(mc, b, "")) return;
+                restored(b);
+                log("server " + phase + " " + b);
+                if (phase == Phase.REJOIN) switchTo(mc, A);
+                else command(mc, "Atlas {status}", Phase.VERIFY);
+            }
+            case VERIFY -> {
+                restored(b);
+                if (!replies.contains("Atlas") || !replies.contains("HP ") || age < 10) return;
+                check(!replies.contains("Following"), "task replayed");
+                if (mode.equals("smoke")) command(mc, "Atlas {leave}", Phase.FINISH);
+                else switchTo(mc, B);
+            }
+            case INDIRECT -> {
+                check(b == null && Files.notExists(world.resolve("minebot")), "indirect command admitted");
+                if (age >= 12) send(mc, Phase.CANCEL, "ai MineBot {join}", "ai MineBot {leave}");
+            }
+            case CANCEL -> {
+                if (age < 10) return;
+                check(b == null, "cancelled admission replayed");
+                if (age >= 35) send(mc, Phase.DUPLICATE, "ai MineBot {join}", "ai MineBot {join}");
+            }
+            case DUPLICATE -> {
+                if (age < 12 || b == null || !visible(mc, b, "")) return;
+                check(!b.id.equals(identity) && b.hp == 20 && b.diamonds == 0, "world data leaked");
+                second = b.id;
+                log("server second survival non-op " + b);
+                request.set(Fixture.DAMAGE);
+                advance(Phase.DAMAGE);
+            }
+            case DAMAGE -> {
+                if (b == null || b.hp >= 20) return;
+                check(b.hp > 0 && b.diamonds == 3, "damage fixture missing");
+                log("server damaged " + b);
+                request.set(Fixture.KILL);
+                advance(Phase.DEATH);
+            }
+            case DEATH -> {
+                if (b != null || age < 25) return;
+                check(f.dropped == 3, "missing or duplicated death drop");
+                log("server death offline diamonds=" + f.dropped);
+                command(mc, "MineBot {join}", Phase.RESPAWN);
+            }
+            case RESPAWN, RETURN_B -> {
+                if (b == null || !visible(mc, b, "")) return;
+                // Vanilla 26.4 creates a forced respawn at y+0.1 before the body settles.
+                double height = b.pos.y() - respawn.y();
+                check(b.hp == 20 && b.food == 20 && b.pos.subtract(respawn).horizontalDistanceSqr() < 1e-8
+                        && height >= -1e-6 && height <= 0.100001
+                        && b.diamonds == 0 && f.dropped == 3, "bad respawn " + f);
+                log("server " + phase + " " + b + " dropped=" + f.dropped);
+                command(mc, "MineBot {status}", Phase.STATUS_B);
+            }
+            case STATUS_B -> {
+                if (!replies.contains("MineBot") || !replies.contains("HP ")) return;
+                check(!replies.contains("Following"), "second world replayed old task");
+                log("verified A->B " + ++rounds + "/" + ROUNDS);
+                if (rounds == 1 || rounds == ROUNDS) {
+                    request.set(Fixture.STAND_NEAR);
+                    advance(Phase.STAND_NEAR);
+                } else switchTo(mc, A);
+            }
+            case STAND_NEAR -> {
+                if (b != null && b.pos.distanceTo(f.host) < 3)
+                    command(mc, "MineBot {follow}", Phase.ACTIVE_TASK);
+            }
+            case ACTIVE_TASK -> {
+                if (b == null || !visible(mc, b, "Following")) return;
+                if (rounds < ROUNDS) switchTo(mc, A);
+                else {
+                    request.set(Fixture.BEFORE_LAN);
+                    advance(Phase.BEFORE_LAN);
+                }
+            }
+            case BEFORE_LAN -> {
+                if (b == null && age >= 10) command(mc, "MineBot {join}", Phase.BLOCKED);
+            }
+            case BLOCKED -> {
+                check(b == null, "admitted after pre-publication shutdown");
+                if (age >= 40 && !replies.isBlank()) finish(mc, null);
+            }
+            case FINISH -> {
+                if (b == null && age >= 8) finish(mc, null);
+            }
+            default -> throw new IllegalStateException("unexpected phase " + phase);
+        }
+    }
+
+    /** One ordinary world. Only the host changes dimension, and each return requires an explicit join. */
+    private void runNatural(Minecraft mc, Frame f) {
+        Bot b = f.bot;
+        int age = f.tick - sinceTick;
+        boolean home = f.dimension == Level.OVERWORLD && mc.level.dimension() == Level.OVERWORLD;
+        if (identity != null && b != null) check(identity.equals(b.id), "changed companion after host transition");
+        switch (phase) {
+            case LOAD -> {
+                check(!f.cheats && home && b == null, "unexpected natural world");
+                if (age < 15 || mc.player.tickCount < 10) return;
+                request.set(Fixture.AIR);
+                advance(Phase.AIR);
+            }
+            case AIR -> {
+                if (f.host.y() > 120 && mc.player.getY() > 120) command(mc, "MineBot {join}", Phase.NO_FLOOR);
+            }
+            case NO_FLOOR -> {
+                check(b == null && f.host.y() > 120, "unsafe admission or unstable no-floor fixture");
+                if (!replies.contains("Try open ground")) return;
+                request.set(Fixture.CLEARING);
+                advance(Phase.CLEARING);
+            }
+            case CLEARING -> {
+                check(b == null, "late join after no-floor rejection");
+                if (age < 8 || f.host.distanceTo(CLEARING) > 0.01 || mc.player.position().distanceTo(CLEARING) > 0.01
+                        || !mc.player.onGround()) return;
+                log("client host on natural clearing " + floor(mc.level, f.host));
+                command(mc, "MineBot {join}", Phase.JOIN);
+            }
+            case JOIN -> {
+                if (b == null || !mc.level.isLoaded(BlockPos.containing(b.pos)) || !visible(mc, b, "Idle")) return;
+                identity = b.id;
+                log("client natural floor " + floor(mc.level, b.pos));
+                request.set(Fixture.SEED);
+                advance(Phase.SEED);
+            }
+            case SEED -> {
+                if (b != null && b.diamonds == 7) command(mc, "MineBot {follow}", Phase.PORTAL_FOLLOW);
+            }
+            case PORTAL_FOLLOW -> {
+                if (b == null || !visible(mc, b, "Following")) return;
+                request.set(Fixture.PORTAL);
+                advance(Phase.PORTAL_DENIED);
+            }
+            case PORTAL_DENIED -> {
+                if (age < 12 || b == null || !visible(mc, b, "Stopped")) return;
+                check(!b.moving && b.hp == 15 && b.food == 14 && b.diamonds == 7, "portal changed companion");
+                saved = b.pos;
+                command(mc, "MineBot {leave}", Phase.LEAVE);
+            }
+            case LEAVE -> {
+                if (b == null && age >= 8) command(mc, "MineBot {join}", Phase.REJOIN);
+            }
+            case FOLLOW, ACTIVE_TASK -> {
+                if (b == null || !visible(mc, b, "Following")) return;
+                request.set(phase == Phase.FOLLOW ? Fixture.KILL_HOST : Fixture.NETHER);
+                advance(phase == Phase.FOLLOW ? Phase.HOST_DEATH : Phase.NETHER);
+            }
+            case HOST_DEATH -> {
+                if (!(mc.gui.screen() instanceof DeathScreen) || !mc.player.isDeadOrDying() || f.alive
+                        || age < 25 || b != null) return;
+                log("host death screen, companion offline, requesting vanilla respawn");
+                advance(Phase.HOST_RESPAWN);
+                mc.player.respawn();
+            }
+            case HOST_RESPAWN, BACK -> {
+                check(b == null, "automatic join on host return");
+                if (!home || !f.alive || !mc.player.isAlive() || !mc.player.onGround() || age < 15) return;
+                log("host back in overworld after " + phase);
+                command(mc, "MineBot {join}", phase == Phase.HOST_RESPAWN ? Phase.HOST_REJOIN : Phase.BACK_REJOIN);
+            }
+            case REJOIN, HOST_REJOIN, BACK_REJOIN -> {
+                if (b == null || !visible(mc, b, "Idle")) return;
+                restored(b);
+                log("server " + phase + " same companion, position and inventory " + b);
+                if (phase == Phase.REJOIN) command(mc, "MineBot {follow}", Phase.FOLLOW);
+                else if (phase == Phase.HOST_REJOIN) command(mc, "MineBot {follow}", Phase.ACTIVE_TASK);
+                else command(mc, "MineBot {leave}", Phase.FINISH);
+            }
+            case NETHER -> {
+                if (f.dimension != Level.NETHER || mc.level.dimension() != Level.NETHER
+                        || b != null || age < 15 || !mc.player.onGround()) return;
+                log("host in Nether on both sides, companion offline");
+                request.set(Fixture.BACK);
+                advance(Phase.BACK);
+            }
+            case FINISH -> {
+                if (b == null && age >= 8) finish(mc, null);
+            }
+            default -> throw new IllegalStateException("unexpected natural phase " + phase);
+        }
+    }
+
+    private static String floor(Level level, Vec3 position) {
+        var feet = BlockPos.containing(position);
+        var floor = feet.below();
+        check(level.isLoaded(feet) && level.isEmptyBlock(feet) && level.isEmptyBlock(feet.above()),
+                "unloaded or blocked spawn");
+        var ground = level.getBlockState(floor);
+        check(ground.isFaceSturdy(level, floor, Direction.UP) && ground.isCollisionShapeFullBlock(level, floor)
+                && Vec3.atBottomCenterOf(feet).distanceToSqr(position) < 1e-8, "unsafe natural floor");
+        return ground + " at " + floor;
+    }
+
+    private static TeleportTransition toNether(MinecraftServer server) {
+        // Use the vanilla teleport path, targeting the bedrock roof without building a portal or changing blocks.
+        return new TeleportTransition(server.getLevel(Level.NETHER), new Vec3(0.5, 128, 0.5), Vec3.ZERO,
+                0, 0, TeleportTransition.PLACE_PORTAL_TICKET);
+    }
+
+    private void restored(Bot b) {
+        check(b != null && b.hp == 15 && b.food == 14 && b.diamonds == 7
+                && !b.moving && saved.distanceTo(b.pos) < 0.1, "restore mismatch " + b);
+    }
+
+    private static boolean visible(Minecraft mc, Bot bot, String expected) {
+        if (mc.level.players().stream().noneMatch(p -> p.getUUID().equals(bot.id))) return false;
+        for (var entity : mc.level.entitiesForRendering()) {
+            if (!(entity instanceof Display.TextDisplay label) || label.textRenderState() == null
+                    || label.position().distanceTo(bot.pos) > 5) continue;
+            String text = label.textRenderState().text().getString();
+            if (text.contains("HP ") && text.contains("Food ") && text.contains("\n")
+                    && text.contains(expected)) {
+                log("client overhead " + text.replace('\n', '/'));
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void server(MinecraftServer server) {
+        Path expected = world;
+        if (ended || expected == null || fault != null) return;
+        try {
+            boolean cheats = B.equals(expected.getFileName().toString());
+            check(server.isSingleplayer() && !server.isPublished()
+                    && server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize().equals(expected)
+                    && server.getWorldData().isAllowCommands() == cheats, "unexpected integrated world");
+            var players = server.getPlayerList();
+            // Keep random slimes and animals out of the repeated position/health checks.
+            if (server.getGameRules().get(GameRules.SPAWN_MOBS))
+                server.getGameRules().set(GameRules.SPAWN_MOBS, false, server);
+            check(players.getPlayers().size() <= 2, "extra player");
+            ServerPlayer host = null, bot = null;
+            for (var p : players.getPlayers()) {
+                if (server.isSingleplayerOwner(p.nameAndId())) host = p;
+                else bot = p;
+            }
+            if (host == null) return;
+            check(host.gameMode() == GameType.SURVIVAL && players.isOp(host.nameAndId()) == cheats,
+                    "unexpected survival host permissions");
+            if (request.compareAndSet(Fixture.AIR, null)) {
+                // A deterministic negative case high above the clearing, independent of the random spawn.
+                check(host.level() == server.overworld() && bot == null && !host.level().isFlat(), "unexpected spawn");
+                host.setNoGravity(true);
+                host.setDeltaMovement(Vec3.ZERO);
+                host.teleportTo(CLEARING.x(), 128, CLEARING.z());
+            } else if (request.compareAndSet(Fixture.CLEARING, null)) {
+                var level = host.level();
+                var feet = BlockPos.containing(CLEARING);
+                log("server host clearing " + floor(level, CLEARING));
+                check(level.getBlockState(feet.below()).is(Blocks.GRASS_BLOCK)
+                        && Direction.Plane.HORIZONTAL.stream().map(feet::relative).anyMatch(p -> level.isLoaded(p)
+                        && level.isEmptyBlock(p) && level.isEmptyBlock(p.above())
+                        && level.getBlockState(p.below()).isCollisionShapeFullBlock(level, p.below())),
+                        "missing natural grass clearing");
+                host.teleportTo(CLEARING.x(), CLEARING.y(), CLEARING.z());
+                host.setNoGravity(false);
+                host.resetFallDistance();
+            } else if (request.compareAndSet(Fixture.BACK, null)) {
+                check(bot == null && host.level().dimension() == Level.NETHER, "unsafe host return");
+                check(host.teleport(new TeleportTransition(server.overworld(), returnPoint, Vec3.ZERO,
+                        0, 0, TeleportTransition.PLACE_PORTAL_TICKET)) != null, "overworld return rejected");
+            }
+            Bot snapshot = null;
+            if (bot != null) {
+                check(bot.gameMode() == GameType.SURVIVAL && !players.isOp(bot.nameAndId())
+                        && !bot.permissions().hasPermission(Permissions.COMMANDS_MODERATOR), "bot privilege");
+                check(bot.getUUID().version() == 8 && !bot.getUUID().equals(host.getUUID()),
+                        "companion identity");
+                Fixture action = request.getAndSet(null);
+                if (action == Fixture.MOVE_HOST) {
+                    host.teleportTo(bot.getX() + 12, bot.getY(), bot.getZ());
+                } else if (action == Fixture.SEED) {
+                    if (natural) {
+                        check(!server.overworld().isFlat() && bot.level() == server.overworld()
+                                && bot.distanceToSqr(host) <= 16 && bot.level().noCollision(bot)
+                                && !bot.getBoundingBox().intersects(host.getBoundingBox()), "unsafe natural spawn");
+                        log("server natural floor " + floor(bot.level(), bot.position()));
+                    }
+                    check(bot.getInventory().isEmpty(), "unexpected starting inventory");
+                    bot.getFoodData().setFoodLevel(14);
+                    bot.setHealth(15);
+                    bot.getInventory().setItem(3, new ItemStack(Items.DIAMOND, 7));
+                } else if (action == Fixture.PORTAL) {
+                    check(bot.teleport(toNether(server)) == null && bot.level() == server.overworld()
+                            && server.overworld().getEntity(bot.getUUID()) == bot, "companion portal not rejected");
+                    log("companion denied Nether teleport, still in overworld");
+                } else if (action == Fixture.KILL_HOST) {
+                    saved = bot.position();
+                    var level = host.level();
+                    host.setRespawnPosition(new ServerPlayer.RespawnConfig(
+                            LevelData.RespawnData.of(level.dimension(), host.blockPosition(), 0, 0), true), false);
+                    check(host.hurtServer(level, level.damageSources().genericKill(), Float.MAX_VALUE),
+                            "lethal host damage rejected");
+                } else if (action == Fixture.NETHER) {
+                    saved = bot.position();
+                    returnPoint = host.position();
+                    check(host.teleport(toNether(server)) != null, "host Nether teleport rejected");
+                } else if (action == Fixture.STAND_NEAR) {
+                    host.teleportTo(bot.getX() + 2.5, bot.getY(), bot.getZ());
+                } else if (action == Fixture.BEFORE_LAN) {
+                    check(!server.isPublished(), "unexpected LAN publication");
+                    beforeLan(server);
+                    check(!server.isPublished(), "unexpected LAN publication");
+                } else if (action == Fixture.DAMAGE) {
+                    bot.getInventory().setItem(3, new ItemStack(Items.DIAMOND, 3));
+                    bot.getFoodData().setFoodLevel(14);
+                    check(bot.hurtServer(bot.level(), bot.level().damageSources().generic(), 4),
+                            "damage rejected");
+                } else if (action == Fixture.KILL) {
+                    var level = bot.level();
+                    var point = host.blockPosition().north(6);
+                    respawn = Vec3.atBottomCenterOf(point);
+                    deathSite = bot.position();
+                    bot.setRespawnPosition(new ServerPlayer.RespawnConfig(
+                            LevelData.RespawnData.of(level.dimension(), point, 0, 0), true), false);
+                    check(bot.hurtServer(level, level.damageSources().genericKill(), Float.MAX_VALUE),
+                            "lethal damage rejected");
+                    for (var item : level.getEntitiesOfClass(ItemEntity.class, bot.getBoundingBox().inflate(4))) {
+                        if (item.getItem().is(Items.DIAMOND)) {
+                            item.setDeltaMovement(Vec3.ZERO);
+                            item.setPickUpDelay(1200);
+                        }
+                    }
+                }
+                snapshot = new Bot(bot.getUUID(), bot.position(), bot.getHealth(), bot.getFoodData().getFoodLevel(),
+                        bot.getInventory().countItem(Items.DIAMOND), bot.zza != 0 || bot.xxa != 0);
+            }
+            int dropped = 0;
+            if (cheats && deathSite != null) {
+                var area = new AABB(deathSite, deathSite).inflate(8);
+                for (var item : host.level().getEntitiesOfClass(ItemEntity.class, area))
+                    if (item.getItem().is(Items.DIAMOND)) dropped += item.getItem().getCount();
+            }
+            frame = new Frame(server, server.getTickCount(), host.position(), snapshot, dropped, cheats,
+                    host.isAlive(), host.level().dimension());
+        } catch (Exception error) {
+            fault = "server " + error;
+        }
+    }
+}
