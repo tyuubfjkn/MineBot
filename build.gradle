@@ -200,10 +200,14 @@ if (legacy) {
 }
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+def targetSources = legacy ? 'src/targets/legacy' : 'src/targets/current'
 sourceSets.main.java.srcDir(rootProject.file('shared/src/main/java'))
+sourceSets.main.java.srcDir("${targetSources}/java")
+sourceSets.test.java.srcDir("${targetSources}/test")
 if (legacy) {
-    sourceSets.main.java.srcDir('src/targets/legacy/java')
-    sourceSets.test.java.srcDir('src/targets/legacy/test')
+    def currentMixins = file('src/main/resources/minebot.mixins.json')
+    sourceSets.main.resources.srcDir("${targetSources}/resources")
+    sourceSets.main.resources.exclude { it.file == currentMixins }
 }
 tasks.withType(JavaCompile).configureEach {
     dependsOn verifyFabric, verifyCarpet
@@ -226,10 +230,11 @@ fabricApi {
         enableClientGameTests = false
     }
 }
+sourceSets.gametest.java.srcDir("${targetSources}/gametest")
 
 // Separate Fabric mod for disposable client worlds. Never include it in the release or default run.
 def clientProbe = sourceSets.create('clientProbe') {
-    java.setSrcDirs(['src/clienttest/java'])
+    java.setSrcDirs(['src/clienttest/java', "${targetSources}/clienttest"])
     resources.setSrcDirs(['src/clienttest/resources'])
     compileClasspath = sourceSets.main.compileClasspath
 }
