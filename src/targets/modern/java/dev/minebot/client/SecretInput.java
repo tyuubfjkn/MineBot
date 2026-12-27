@@ -1,5 +1,7 @@
 package dev.minebot.client;
 
+import dev.minebot.mixin.CompositionAccess;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.input.PreeditEvent;
@@ -11,5 +13,13 @@ abstract class SecretInput extends EditBox {
         super(font, x, y, width, height, label);
     }
 
-    @Override public final boolean preeditUpdated(PreeditEvent event) { return true; }
+    @Override public final boolean preeditUpdated(PreeditEvent event) {
+        return preeditUpdated(event, (CompositionAccess) Minecraft.getInstance().keyboardHandler);
+    }
+
+    final boolean preeditUpdated(PreeditEvent event, CompositionAccess keyboard) {
+        // KeyboardHandler caches the event before dispatch and replays it on focus changes.
+        if (event != null) keyboard.minebot$setPreedit(null);
+        return true;
+    }
 }
