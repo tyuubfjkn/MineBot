@@ -2,11 +2,12 @@
 
 [入门讲解](MineBot-入门讲解.md) · [设计方案](minebot-v0.3.md)
 
-**单机 C1** 请看[可用口令和第一次上线](testing/singleplayer.md)。以下是独立服的完整清单，单机预览暂未开放施工、多人、皮肤与模型。
+**26.4 · 0.2.0**　单人生存、局域网房主和独立服已绑定的主人都可以使用下列固定口令。局域网访客不能指挥。先在主世界用生存模式操作。
 
 **每次输入 `/ai [BotName] {message}`**。把 `[BotName]` 换成当前名字，不输入方括号。保留英文花括号，里面填写英文口令或一句话。即使只有一个伙伴也要点名。
 
-从[示例配置](testing/first-join.md)开始时，第一条可以输入 `/ai MB-Scout {rename MineBot}`。第一次可以先试[跟随和撤离](testing/navigation.md)、[急停](testing/stopping.md)及[补给续作](testing/supplies.md)。[采铁](testing/mining.md)和[短桥](testing/bridge.md)还需要服主先[划定施工区](testing/work-zone.md)。[三场试玩记录](testing/acceptance.md)列出了测试过的情况和限制。
+- **单机或局域网房主**　首次用 `/ai MineBot {join}`，重进存档后用已保存的名字召唤。采铁和搭桥前先在 [Esc 面板的工作区域](testing/singleplayer.md#采铁交货和搭桥)确认施工权限。
+- **独立服**　从[示例配置](testing/first-join.md)开始时，第一条可以输入 `/ai MB-Scout {rename MineBot}`。采铁和搭桥前请服主[划定施工区](testing/work-zone.md)。[三场试玩记录](testing/acceptance.md)列出了测试过的情况和限制。
 
 普通聊天和固定口令都不会送给模型。名字不存在、没有权限、缺少花括号或内容为空时，服务器拒绝这条请求。只有通过检查的自然语言请求才需要推理。
 
@@ -18,11 +19,12 @@
 
 | 游戏里输入 | 作用 |
 | --- | --- |
-| `/ai MineBot {join}` | 让已绑定的伙伴上线 |
+| `/ai MineBot {join}` | 叫伙伴上线。房主在单机新档首次召唤时登记 MineBot |
 | `/ai MineBot {leave}` | 结束任务并下线 |
 | `/ai MB-Scout {rename MineBot}` | 把示例角色改名为 MineBot。若已有昵称，用当前昵称替换 MB-Scout |
-| `/ai MineBot {resetname}` | 恢复角色原来的游戏名 |
-| `/ai MineBot {status}` | 查询当前任务和等待原因。列入 `administrators` 的主人查看自己伙伴时还能看到[模型连接状态](api-key.md)，不会触发付费测试 |
+| `/ai MineBot {rename Atlas}` | 改名后用 `/ai Atlas {status}`，下次上线用 `/ai Atlas {join}` |
+| `/ai Atlas {resetname}` | 恢复默认指令名。单机为 MineBot 或 Nova，独立服为登记名 |
+| `/ai MineBot {status}` | 查询任务、等候原因和装备。启用模型的房主或列入独立服 `administrators` 的主人还能看到连接状态，查询不触发试连 |
 | `/ai MineBot {follow}` | 持续跟随你 |
 | `/ai MineBot {wait}` | 留在原地等新指令 |
 | `/ai MineBot {resume}` | [补齐所需物资](survival-status.md)后，复核并继续因缺料暂停的步骤。搭桥要重新确认，急停后不可恢复 |
@@ -38,14 +40,14 @@
 
 | 游戏里输入 | 作用 |
 | --- | --- |
-| `/ai MineBot {skin list}` | 显示[服主准备的皮肤库](appearance.md) |
+| `/ai MineBot {skin list}` | 显示[房主或服主准备的皮肤库](appearance.md)，没有自选皮肤时使用默认外观 |
 | `/ai MineBot {skin set Frostfox}` | 在线时检查目录中的 Frostfox 并保存选择 |
 | `/ai MineBot {skin status}` | 查看下次上线使用的外观和检查进度 |
 | `/ai MineBot {skin reset}` | 清除选择，下次上线使用默认外观 |
 
 ## 多个伙伴
 
-多个名字用英文逗号分隔，逗号两侧不加空格。`all` 代表你有权控制的所有伙伴。以下示例假定你已[登记并分别叫来两名伙伴](testing/team.md)，分别叫 MineBot 和 Nova。
+房主先召唤 MineBot，在 `Esc` → MineBot 点「添加 Nova」，等登记完成后输入 `/ai Nova {join}`。独立服请先[登记并分别叫来两名伙伴](testing/team.md)。多个名字用英文逗号分隔，逗号两侧不加空格。`all` 代表你有权控制的所有伙伴。
 
 ```text
 /ai MineBot {follow}
@@ -71,7 +73,7 @@
 
 ## 英文自然语言
 
-服主先[配置模型和用量](api-key.md)。重启后用当前昵称让伙伴上线，例如 `/ai MineBot {join}`。等 `/ai MineBot {status}` 显示 `online` 后，再用 `/ai MineBot {Please follow me.}` 验证连接。正常会发一次模型请求。遇到符合条件的临时故障且任务仍有效时，服务器最多自动补试一次，每次发送都会消耗一次额度。想直接跟随就用 `/ai MineBot {follow}`，这条固定口令不调用模型。
+单机房主先在[模型设置](testing/singleplayer.md#可选模型与费用)启用连接，独立服请服主[配置模型和用量](api-key.md)。等 `/ai MineBot {status}` 显示 `online` 后，`/ai MineBot {Please follow me.}` 会请求模型并尝试跟随。遇到符合条件的临时故障且任务仍有效、额度足够时，最多自动补试一次。**每次发送都会占用额度，可能产生费用。** 只想跟随就用 `/ai MineBot {follow}`，这条固定口令不调用模型。
 
 **英文说法有范围。** 服务器会独立核对每名伙伴的动作、顺序和数量。即使模型理解了某种新说法，服务器无法核实时也不会执行。先用下面的例句或[可识别说法](testing/intent.md)，每人最多三步。遇到拒绝时可以拆成表中的固定口令。不要在指令正文里写密钥或隐私信息。
 

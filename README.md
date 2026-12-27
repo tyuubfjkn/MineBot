@@ -1,10 +1,10 @@
 # MineBot
 
-MineBot 是 Minecraft Java 版 **26.4 Fabric** 的生存伙伴模组。单人游戏和独立服使用同一个 JAR。伙伴由运行世界的一端管理，用自己的生命、饥饿值和背包。固定口令在本地处理。
+MineBot 是 Minecraft Java 版 **26.4 Fabric** 的生存伙伴模组。伙伴有自己的生命、饥饿值和背包，能跟随、采铁、交货和搭短桥。单人、局域网房主和独立服使用同一个 JAR。当前版本为 **0.2.0**，其他游戏版本尚未适配。
 
-## 单人试玩 · C1
+## 单人快速上手
 
-按[单人安装与试玩](docs/testing/singleplayer.md)准备 MineBot、Fabric API 和 Carpet。在**新的单人生存世界**进入主世界，找一处空地。可以关闭作弊，无需 API Key、服主管理工具或角色配置。每条指令单独发，等伙伴出现再发第二条。
+按[安装与试玩指南](docs/testing/singleplayer.md)准备 MineBot、Fabric API 和 Carpet。新建生存世界，关闭作弊，在主世界找一处空地。按 `Esc` 找到 **MineBot**，点「召唤」。也可以直接按 `T`，逐条发送下面的指令。等伙伴出现再让它跟随，走几步后查状态、急停，最后让它离开。全程无需密钥或角色配置，没有模型费用。
 
 ```text
 /ai MineBot {join}
@@ -14,15 +14,21 @@ MineBot 是 Minecraft Java 版 **26.4 Fabric** 的生存伙伴模组。单人游
 /ai MineBot {leave}
 ```
 
-用 `/ai MineBot {rename Atlas}` 改名，之后用 `/ai Atlas {join}`。退出再进需要重新叫它。C1 只开放一个伙伴的移动、状态和改名。开放局域网前伙伴会保存下线，退回标题后以单人方式重开才能再叫它。
+在面板点「添加 Nova」，等登记成功后用 `/ai Nova {join}` 叫来第二名伙伴。改名后用新名字发令。重进世界需要重新召唤。**紧急时用 `/ai all {stop}` 叫停自己的所有伙伴。**
 
-## 独立服
+施工和模型默认关闭。想采铁或搭桥，先在「工作区域」预览并确认固定范围，10 分钟内有效。所有[固定口令](docs/commands.md)都能在关闭模型时使用。见 [26.4 成品校验值、性能与待验项](docs/testing/client-26.4.md)。
 
-先[在本机空白测试服安装模组](docs/ops/install.md)，按[第一次让伙伴上线](docs/testing/first-join.md)准备营地和角色。示例角色可以用 `/ai MB-Scout {rename MineBot}` 改名，再试上面的口令。下列采矿、交货、搭桥、皮肤、多伙伴和模型能力适用于已配置的独立服。
+## 联机时谁能指挥
+
+- **单人转局域网**　通过核验的伙伴留在原地待命，保留背包。旧任务、施工授权和本次模型设置失效。只有原房主能重新下令，打开菜单时世界仍在运行。
+- **独立服**　先[在本机空白测试服安装模组](docs/ops/install.md)，按[首次上线说明](docs/testing/first-join.md)登记角色和主人。示例角色可用 `/ai MB-Scout {rename MineBot}` 改名。施工区和模型由服主配置。
+- **加入者**　来访客户端可选装 MineBot，仍须符合服务器的其他要求。独立服支持面板且你有绑定角色时，可在面板指挥自己的伙伴。只在自己客户端安装，无法在未装 MineBot 的服务器创建伙伴。
+
+## 生存与分工
 
 伙伴会在低血量、缺食物、工具快坏或背包已满时私聊主人。附近玩家可以看头顶状态。要挖的矿石底面挂着朝下的滴水石锥时，伙伴会停手，并提醒视线内、相距不超过 8 格且受威胁的旁人。[连续几块矿都有危险](docs/testing/acceptance.md#同一条指令里有两处危险)时，伙伴会逐处检查，避免漏掉后面的玩家。等待补给时，如果复查发现矿石或桥位已不安全，主人会收到一次停工原因和进度。工具与背包详情仅给主人。用 `/ai MineBot {return}` 叫它走回来，`/ai MineBot {retreat}` 让它放弃当前任务并跟着你撤离。
 
-**以上口令不需要 API Key。** 普通聊天不会给伙伴派任务。只有服主[配置模型并授予权限](docs/api-key.md)后，你才可以试用一句话指挥。比如，先让 [MineBot 和 Nova 一起上线](docs/testing/team.md)，给 MineBot 一把能挖铁的镐，对准[允许开采的区域](docs/testing/work-zone.md)内的铁矿输入下面这句。
+普通聊天不会给伙伴派任务。想用英文一句话分工，单机房主可在[模型设置](docs/testing/singleplayer.md#可选模型与费用)启用本次连接，独立服由服主[配置模型和用量](docs/api-key.md)。**试连和请求都可能收费。** 等 MineBot 和 Nova 分别上线，给 MineBot 一把能挖铁的镐，对准允许开采的铁矿输入下面这句。
 
 ```text
 /ai MineBot,Nova {MineBot, mine the iron block I'm pointing at. Nova, follow me.}
@@ -57,7 +63,7 @@ MineBot 是 Minecraft Java 版 **26.4 Fabric** 的生存伙伴模组。单人游
 
 | 想了解什么 | 从这里开始 |
 | --- | --- |
-| 自己玩单人生存 | [C1 试玩、回退与测试结果](docs/testing/singleplayer.md) · [单人与多版本计划](docs/superpowers/specs/2026-12-27-fabric-client-multiversion-design.md) |
+| 自己玩单人生存 | [面板、指令与回退](docs/testing/singleplayer.md) · [26.4 验收记录](docs/testing/client-26.4.md) · [多版本设计草案](docs/superpowers/specs/2026-12-27-fabric-client-multiversion-design.md) |
 | 准备测试服或撤回安装 | [安装步骤](docs/ops/install.md) · [依赖和校验值](THIRD_PARTY_NOTICES.md) · [停用和回退](docs/ops/rollback.md) |
 | 第一次带伙伴下矿 | [入门讲解](docs/MineBot-入门讲解.md) · [英文指令](docs/commands.md) |
 | 伙伴何时停手、提醒或求助 | [生存状态和三大定律](docs/survival-status.md) |
