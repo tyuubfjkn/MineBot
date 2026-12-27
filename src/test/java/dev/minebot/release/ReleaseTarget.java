@@ -19,10 +19,13 @@ record ReleaseTarget(String minecraft, int javaVersion, String loader, String ap
     static ReleaseTarget read(Properties options) throws IOException {
         String target = options.getProperty("minebot.target", "");
         var groups = switch (target) {
-            case "26.4", "26.4.1" -> List.of("modern", "since-26.3", "current");
-            case "26.3" -> List.of("modern", "since-26.3", "classic", "mouse-panel");
-            case "26.2", "26.1.2" -> List.of("modern", "through-26.2", "classic", "mouse-panel", "26.2");
-            case "1.21.11" -> List.of("classic", "through-26.2", "legacy");
+            case "26.4", "26.4.1" -> List.of("modern", "since-26.2", "since-26.3", "current");
+            case "26.3" -> List.of("modern", "since-26.2", "since-26.3", "classic", "mouse-panel");
+            case "26.2" -> List.of("modern", "since-26.2", "through-26.2", "classic", "mouse-panel",
+                    "26.1-26.2", "26.2");
+            case "26.1.2" -> List.of("modern", "through-26.1.2", "through-26.2", "classic", "mouse-panel",
+                    "26.1-26.2");
+            case "1.21.11" -> List.of("classic", "through-26.2", "through-26.1.2", "legacy");
             default -> throw new IllegalStateException("Unsupported release target " + target);
         };
         Path output = target.equals("26.4") ? Path.of("build") : Path.of("targets", target, "build");
@@ -77,7 +80,7 @@ record ReleaseTarget(String minecraft, int javaVersion, String loader, String ap
     Path mixinConfig() {
         String root = switch (minecraft) {
             case "1.21.11" -> "src/targets/legacy/resources";
-            case "26.2", "26.1.2" -> "src/targets/26.2/resources";
+            case "26.2", "26.1.2" -> "src/targets/26.1-26.2/resources";
             default -> "src/main/resources";
         };
         return Path.of(root, "minebot.mixins.json");

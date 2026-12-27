@@ -47,9 +47,7 @@ class DistributionTest {
         var target = readUnmappedTarget("26.2");
         assertEquals("0.161.2+26.2", target.api());
         assertEquals("26.2+v260616", target.carpet());
-        assertEquals(List.of(Path.of("src/main/java"), Path.of("src/targets/modern/java"),
-                Path.of("src/targets/through-26.2/java"), Path.of("src/targets/classic/java"),
-                Path.of("src/targets/mouse-panel/java"), Path.of("src/targets/26.2/java")), target.sourceRoots());
+        assertSourceRoots(target);
         checkTargetMixins(target);
     }
 
@@ -58,10 +56,30 @@ class DistributionTest {
         assertEquals("0.20.1", target.loader());
         assertEquals("0.155.5+26.1.2", target.api());
         assertEquals("26.1+v260402", target.carpet());
-        assertEquals(List.of(Path.of("src/main/java"), Path.of("src/targets/modern/java"),
-                Path.of("src/targets/through-26.2/java"), Path.of("src/targets/classic/java"),
-                Path.of("src/targets/mouse-panel/java"), Path.of("src/targets/26.2/java")), target.sourceRoots());
+        assertSourceRoots(target);
         checkTargetMixins(target);
+    }
+
+    private static void assertSourceRoots(ReleaseTarget target) {
+        var expected = new java.util.ArrayList<>(List.of(Path.of("src/main/java")));
+        var groups = switch (target.minecraft()) {
+            case "26.4", "26.4.1" -> List.of("modern", "since-26.2", "since-26.3", "current");
+            case "26.3" -> List.of("modern", "since-26.2", "since-26.3", "classic", "mouse-panel");
+            case "26.2" -> List.of("modern", "since-26.2", "through-26.2", "classic", "mouse-panel",
+                    "26.1-26.2", "26.2");
+            case "26.1.2" -> List.of("modern", "through-26.1.2", "through-26.2", "classic", "mouse-panel",
+                    "26.1-26.2");
+            case "1.21.11" -> List.of("classic", "through-26.2", "through-26.1.2", "legacy");
+            default -> throw new AssertionError("Missing release roots for " + target.minecraft());
+        };
+        groups.forEach(group -> expected.add(Path.of("src/targets", group, "java")));
+        assertEquals(expected, target.sourceRoots());
+    }
+
+    @Test void activeReleaseUsesOnlyItsExpectedSourcesAndMixins() throws IOException {
+        var active = ReleaseTarget.current();
+        assertSourceRoots(active);
+        checkTargetMixins(active);
     }
 
     private static ReleaseTarget readUnmappedTarget(String version) throws IOException {
@@ -102,7 +120,7 @@ class DistributionTest {
             assertEquals("CompositionAccess", client.remove(client.size() - 1).getAsString());
             assertThrows(IllegalStateException.class, () -> DistributionVerifier.checkMixins(target, hooks.toString()));
         }
-        for (String root : List.of("src/main", "src/targets/legacy", "src/targets/26.2")) {
+        for (String root : List.of("src/main", "src/targets/legacy", "src/targets/26.1-26.2")) {
             Path other = Path.of(root, "resources/minebot.mixins.json");
             if (!other.equals(target.mixinConfig())) {
                 String wrongHooks = Files.readString(other);
@@ -122,22 +140,8 @@ class DistributionTest {
         options.setProperty("minebot.referenceSha256", "a".repeat(64));
         var target = assertDoesNotThrow(() -> ReleaseTarget.read(options));
         assertEquals(21, target.javaVersion());
-        assertEquals(List.of(Path.of("src/main/java"), Path.of("src/targets/classic/java"),
-                Path.of("src/targets/through-26.2/java"), Path.of("src/targets/legacy/java")), target.sourceRoots());
+        assertSourceRoots(target);
         checkTargetMixins(target);
-        if (!TARGET.equals("1.21.11")) {
-            var roots = switch (TARGET) {
-                case "26.4", "26.4.1" -> List.of("modern", "since-26.3", "current");
-                case "26.3" -> List.of("modern", "since-26.3", "classic", "mouse-panel");
-                case "26.2", "26.1.2" -> List.of("modern", "through-26.2", "classic", "mouse-panel", "26.2");
-                default -> throw new AssertionError("Missing release roots for " + TARGET);
-            };
-            var expected = new java.util.ArrayList<>(List.of(Path.of("src/main/java")));
-            roots.forEach(group -> expected.add(Path.of("src/targets", group, "java")));
-            var active = ReleaseTarget.current();
-            assertEquals(expected, active.sourceRoots());
-            checkTargetMixins(active);
-        }
         for (String key : List.of("minebot.devMod", "minebot.reference", "minebot.referenceSha256")) {
             String valid = (String) options.remove(key);
             assertThrows(IllegalStateException.class, () -> ReleaseTarget.read(options), key);
