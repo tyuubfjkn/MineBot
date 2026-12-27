@@ -188,7 +188,7 @@ public final class LocalRegistration {
                 var profile = ProfileStore.localProfile(row);
                 if (!row.equals(ProfileStore.row(id, profile)) || profiles.put(id, profile) != null) throw invalid();
             }
-            checkProfiles(bindings, profiles);
+            checkProfiles(bindings, profiles, true);
             return Map.copyOf(profiles);
         } catch (IllegalArgumentException malformed) {
             throw invalid();
@@ -197,6 +197,10 @@ public final class LocalRegistration {
 
     /** Reserve defaults even while renamed. Count the exact escaped bytes including both cached skins. */
     static void checkProfiles(List<Binding> bindings, Map<BotId, Profile> profiles) {
+        checkProfiles(bindings, profiles, false);
+    }
+
+    private static void checkProfiles(List<Binding> bindings, Map<BotId, Profile> profiles, boolean loading) {
         var names = new HashSet<String>();
         var rows = new JsonArray();
         if (profiles.size() != bindings.size()) throw new IllegalArgumentException("Unexpected profile");
@@ -208,7 +212,12 @@ public final class LocalRegistration {
                 throw new IllegalArgumentException("Name conflict");
             if (p.alias() != null) {
                 String alias = BotRegistry.key(p.alias());
-                if (!standard.equals(alias) && !names.add(alias)) throw new IllegalArgumentException("Alias conflict");
+                // C1 allowed its lone, unskinned companion to adopt its own registered name.
+                // Keep that name reserved for routing and every write, including an append.
+                boolean legacy = loading && bindings.size() == 1 && p.skin() == null && p.texture() == null
+                        && alias.equals(BotRegistry.key(b.name()));
+                if (!legacy && !standard.equals(alias) && !names.add(alias))
+                    throw new IllegalArgumentException("Alias conflict");
             }
             var t = p.texture();
             if (p.skin() != null && !SkinCatalog.valid(p.skin())) throw new IllegalArgumentException("Invalid skin");

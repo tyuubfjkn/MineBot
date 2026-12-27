@@ -3,9 +3,11 @@ package dev.minebot.mixin;
 import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import dev.minebot.MineBot;
 import dev.minebot.carpet.ActionDriver;
 import dev.minebot.skill.MiningDrops;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
@@ -20,7 +22,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-/** Vanilla ABORT leaves a delayed STOP completion armed. Only called for MineBot-owned bodies. */
+/** Observe effective game mode changes and guard delayed mining on MineBot-owned bodies. */
 @Mixin(ServerPlayerGameMode.class)
 abstract class DigCancellationHook implements ActionDriver.DigCancellation {
     @Shadow protected ServerLevel level;
@@ -32,6 +34,11 @@ abstract class DigCancellationHook implements ActionDriver.DigCancellation {
     @Shadow private int lastSentState;
     @Shadow private int gameTicks;
     @Shadow private int destroyProgressStart;
+
+    @Inject(method = "changeGameModeForPlayer", at = @At("RETURN"))
+    private void minebot$modeChanged(GameType mode, CallbackInfoReturnable<Boolean> result) {
+        if (result.getReturnValueZ() && mode != GameType.SURVIVAL) MineBot.leftSurvival(player);
+    }
 
     @Override public int minebot$digTicks(BlockPos pos) {
         return isDestroyingBlock && destroyPos.equals(pos) ? gameTicks - destroyProgressStart + 1 : 0;

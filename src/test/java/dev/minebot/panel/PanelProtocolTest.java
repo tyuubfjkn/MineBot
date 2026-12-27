@@ -55,6 +55,25 @@ class PanelProtocolTest {
     }
 
     @Test
+    void outboundFilteringKeepsValidCompanionsButMixedIncomingPayloadsAreRejected() {
+        var nova = new PanelState.Entry("Nova", "Offline", false);
+        var atlas = new PanelState.Entry("Atlas!", "Idle", true);
+        var entries = List.of(atlas, nova, new PanelState.Entry("a".repeat(65), "Idle", false));
+        var state = new PanelState(false, false, entries, "", "", List.of());
+        var buf = buffer();
+        PanelProtocol.Update.CODEC.encode(buf, PanelProtocol.Update.from(state));
+        assertEquals(new PanelState(false, false, List.of(nova), "", "", List.of()), decode(buf));
+        var forged = entry("Nova", "Offline").setByte(1, 2);
+        forged.writeUtf("Atlas!").writeUtf("Idle").writeBoolean(true);
+        assertNull(decode(forged));
+        var changes = new PanelServer.Subscription();
+        assertNotNull(changes.change(state));
+        var hidden = new PanelState(false, false, List.of(atlas), "", "", List.of());
+        assertNull(changes.change(hidden).state());
+        assertNull(changes.change(hidden));
+    }
+
+    @Test
     void losingPermissionOrAllBindingsClearsPreviousDisplay() {
         var buf = buffer();
         PanelProtocol.Update.CODEC.encode(buf, PanelProtocol.Update.from(null));

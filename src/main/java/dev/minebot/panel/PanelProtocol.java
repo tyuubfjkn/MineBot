@@ -56,7 +56,9 @@ public final class PanelProtocol {
         @Override public Type<Update> type() { return TYPE; }
 
         static Update from(PanelState state) {
-            return state == null || state.host() ? CLEAR : new Update(state.entries());
+            if (state == null || state.host()) return CLEAR;
+            // Chat aliases support more characters than panel commands. Filter only at the sender.
+            return new Update(state.entries().stream().filter(PanelProtocol::valid).toList());
         }
 
         public PanelState state() {

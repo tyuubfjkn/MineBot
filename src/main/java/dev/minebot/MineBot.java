@@ -130,6 +130,12 @@ public final class MineBot implements ModInitializer {
         sessions(server).ifPresent(manager -> manager.onTransition(player, reason));
     }
 
+    /** A host can leave and return to survival in a single server callback, between two ticks. */
+    public static void leftSurvival(ServerPlayer player) {
+        var local = LOCAL.get(player.level().getServer());
+        if (local != null && local.originalConnection(player)) transition(player, "left survival");
+    }
+
     public static boolean localOwner(ServerPlayer source) {
         if (source == null) return false;
         var local = LOCAL.get(source.level().getServer());
@@ -144,6 +150,11 @@ public final class MineBot implements ModInitializer {
     public static boolean cancelLocalJoin(ServerPlayer source) {
         var local = LOCAL.get(source.level().getServer());
         return local != null && local.cancelJoin(source);
+    }
+
+    public static boolean localJoinPending(ServerPlayer source) {
+        var local = LOCAL.get(source.level().getServer());
+        return local != null && local.joinPending(source);
     }
 
     public static void beforeLan(MinecraftServer server) {

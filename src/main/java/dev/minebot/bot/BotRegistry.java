@@ -226,6 +226,16 @@ public final class BotRegistry {
         return Collections.unmodifiableMap(roster);
     }
 
+    /** A C1 alias may match its own internal name. Keep the roster visible solely for repair. */
+    public synchronized boolean renameOnly(UUID owner) {
+        var owned = owners.getOrDefault(owner, List.of());
+        if (owned.size() != 1 || !local(owned.getFirst())) return false;
+        var binding = owned.getFirst();
+        if (profiles.disabled(binding.id())) return false;
+        String alias = profiles.get(binding.id()).alias();
+        return alias != null && key(alias).equals(key(binding.name()));
+    }
+
     /** Caller authenticates the local host and requires an offline target. */
     public synchronized CompletionStage<Void> renameLocal(UUID owner, BotId id, String alias) {
         Binding b = bindings.get(id);

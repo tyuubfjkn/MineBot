@@ -57,6 +57,15 @@ class PanelActionsTest {
         assertFalse(PanelActions.canConfirm(malformed, "Previewing"));
     }
 
+    @Test void pendingJoinAndOfflineRepairCannotBeUsedToSendAnOrder() {
+        var pending = new PanelState(true, false, List.of(), "Off", "Off", List.of(), PanelState.Mode.PREPARING);
+        assertNull(PanelActions.command(pending, 0, "MineBot", "join", ""));
+        var entry = new PanelState.Entry("MB-123456789abc4", "Unavailable", false);
+        var repair = new PanelState(true, false, List.of(entry), "Off", "Off", List.of(), PanelState.Mode.RENAME_ONLY);
+        assertNull(PanelActions.command(repair, 0, entry.name(), "join", ""));
+        assertNull(PanelActions.command(repair, 0, entry.name(), "skin reset", ""));
+    }
+
     @Test void modelReviewValidatesTargetAndBudgetBeforeEnabling() {
         String url = "https://example.invalid/v1/chat/completions";
         assertFalse(PanelActions.review("http://example.invalid", "demo", "test", "2"));

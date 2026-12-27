@@ -29,7 +29,8 @@ public final class HostControls {
         var owner = player.getUUID();
         if (host) {
             if (manager == null)
-                return new PanelState(true, server.isPublished(), entries, "Off", "Off", List.of());
+                return new PanelState(true, server.isPublished(), entries, "Off", "Off", List.of(),
+                        MineBot.localJoinPending(player) ? PanelState.Mode.PREPARING : PanelState.Mode.NORMAL);
             manager.registry().localRoster(owner).forEach((id, name) -> {
                 try {
                     manager.registry().binding(owner, id);
@@ -38,6 +39,9 @@ public final class HostControls {
                     entries.add(new PanelState.Entry(name, "Unavailable · Check name or backup", false));
                 }
             });
+            if (manager.registry().renameOnly(owner))
+                return new PanelState(true, server.isPublished(), entries, "Off", "Off", List.of(),
+                        PanelState.Mode.RENAME_ONLY);
             try {
                 return new PanelState(true, server.isPublished(), entries, manager.workZone().status(player),
                         manager.modelStatus(player), manager.skins().list());
@@ -101,7 +105,7 @@ public final class HostControls {
             tell(player, "Companion join cancelled.");
             return;
         }
-        var manager = initialized(player);
+        var manager = initialized(player, action.equals("rename"));
         if (manager == null) return;
         var registry = manager.registry();
         var owner = player.getUUID();
@@ -149,15 +153,19 @@ public final class HostControls {
 
     public static void enable(ServerPlayer player, String endpoint, String model, String secret, int limit) {
         if (!MineBot.localOwner(player)) return;
-        var manager = initialized(player);
+        var manager = initialized(player, false);
         if (manager == null) return;
         manager.enableModel(player, endpoint, model, secret, limit);
         tell(player, "Preparing model for this session.");
     }
 
-    private static SessionManager initialized(ServerPlayer player) {
+    private static SessionManager initialized(ServerPlayer player, boolean rename) {
         var manager = MineBot.sessions(player.level().getServer()).orElse(null);
         if (manager == null) tell(player, "First use /ai MineBot {join} or the saved companion name.");
+        else if (!rename && manager.registry().renameOnly(player.getUUID())) {
+            tell(player, "Rename the offline companion first.");
+            return null;
+        }
         return manager;
     }
 

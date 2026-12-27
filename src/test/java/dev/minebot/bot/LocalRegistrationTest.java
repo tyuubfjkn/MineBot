@@ -116,6 +116,71 @@ class LocalRegistrationTest {
         assertThrows(IOException.class, () -> open("小星"));
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void c1OwnInternalNameOnlyAllowsOfflineRecovery(boolean lower) throws IOException {
+        Path file = open("MineBot");
+        var binding = loggedOut(file);
+        Path receipt = file.resolveSibling(binding.body() + ".state");
+        byte[] original = Files.readAllBytes(receipt);
+        String alias = lower ? binding.name().toLowerCase(java.util.Locale.ROOT) : binding.name();
+        // C1 accepted its own registered name (including case variants) as an alias.
+        Files.writeString(file.resolveSibling("profiles.json"), """
+                {"profiles":[{"id":"%s","alias":"%s","skin":null}]}""".formatted(binding.id().value(), alias));
+        assertThrows(IOException.class, () -> LocalRegistration.open(world, UUID.randomUUID(), alias));
+        assertThrows(IOException.class, () -> open("MineBot"));
+        Files.writeString(receipt, "ACTIVE");
+        assertThrows(IOException.class, () -> open(alias));
+        Files.write(receipt, original);
+        assertEquals(file, open(alias));
+        try (var profiles = ProfileStore.open(world)) {
+            assertThrows(IOException.class, () -> BotRegistry.load(file, world.getFileName().toString(), profiles,
+                    (b, name) -> BotRegistry.Verdict.CONFLICT));
+        }
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(file, profiles);
+            assertEquals(java.util.Map.of(binding.id(), alias), registry.localRoster(owner));
+            assertTrue(registry.renameOnly(owner));
+            assertFalse(registry.renameOnly(UUID.randomUUID()));
+            assertThrows(IllegalArgumentException.class, () -> registry.resolve(owner, alias));
+            assertThrows(IllegalArgumentException.class, () -> registry.resolve(owner, "all"));
+            assertThrows(IllegalArgumentException.class, () -> registry.addLocal(owner));
+            assertThrows(IllegalArgumentException.class, () -> registry.rename(owner, binding.id(), "Atlas"));
+            assertThrows(IllegalArgumentException.class, () -> registry.renameLocal(owner, binding.id(), binding.name()));
+            registry.renameLocal(owner, binding.id(), "Atlas").toCompletableFuture().join();
+            assertFalse(registry.renameOnly(owner));
+        }
+        assertArrayEquals(original, Files.readAllBytes(receipt));
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(open("Atlas"), profiles);
+            assertEquals(binding, registry.binding(owner, registry.resolve(owner, "Atlas").getFirst()));
+            assertThrows(IllegalArgumentException.class, () -> registry.rename(owner, binding.id(), alias));
+        }
+    }
+
+    @Test void internalAliasExceptionDoesNotExtendToSkinsOrPairs() throws IOException {
+        Path file = open("MineBot");
+        var metadata = file.resolveSibling("profiles.json");
+        var rows = ProfileStore.readObject(metadata);
+        var first = rows.getAsJsonArray("profiles").get(0).getAsJsonObject();
+        String internal = ProfileStore.readObject(file).getAsJsonArray("bots").get(0).getAsJsonObject()
+                .get("name").getAsString();
+        first.addProperty("alias", internal);
+        first.addProperty("skin", "Copper");
+        String original = Files.readString(metadata);
+        Files.writeString(metadata, rows.toString());
+        assertThrows(IOException.class, () -> open(internal));
+        Files.writeString(metadata, original);
+        try (var profiles = ProfileStore.open(world)) {
+            registry(file, profiles).addLocal(owner).toCompletableFuture().join();
+        }
+        var pair = ProfileStore.readObject(metadata);
+        pair.getAsJsonArray("profiles").get(0).getAsJsonObject().addProperty("alias", internal);
+        Files.writeString(metadata, pair.toString());
+        assertThrows(IOException.class, () -> open(internal));
+        assertThrows(IOException.class, () -> open("Nova"));
+    }
+
     @Test void validSkinReopens() throws IOException {
         Path file = open("MineBot");
         var texture = new ProfileStore.Texture(UUID.randomUUID(), "value", "signature");

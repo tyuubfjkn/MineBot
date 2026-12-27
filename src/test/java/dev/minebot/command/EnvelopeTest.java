@@ -66,6 +66,25 @@ class EnvelopeTest {
             """.formatted(id.value(), player, new UUID(0, body), name);
     }
 
+    @Test void dedicatedChatCanStillRouteAndResetAPanelIncompatibleAlias() throws IOException {
+        var config = Files.writeString(world.resolve("bots.json"), """
+                {"bots":[%s,%s]}
+                """.formatted(row(scout, owner, 21, "MB-Scout"), row(nova, owner, 22, "Nova")));
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = BotRegistry.load(config, "fixture", profiles, (b, name) -> BotRegistry.Verdict.VERIFIED);
+            route(registry, owner, "MB-Scout {rename Atlas!}", (id, action) -> fail());
+        }
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = BotRegistry.load(config, "fixture", profiles, (b, name) -> BotRegistry.Verdict.VERIFIED);
+            assertEquals(List.of(scout, nova), registry.resolve(owner, "all"));
+            assertEquals(List.of(scout), registry.resolve(owner, "Atlas!"));
+            assertEquals(List.of(nova), registry.resolve(owner, "Nova"));
+            assertThrows(IllegalArgumentException.class, () -> registry.resolve(friend, "Atlas!"));
+            route(registry, owner, "Atlas! {resetname}", (id, action) -> fail());
+            assertEquals(List.of(scout), registry.resolve(owner, "MB-Scout"));
+        }
+    }
+
     @Test void malformedRenameCannotTurnIntoAQuestionMarkOnDisk() throws Exception {
         try (var profiles = ProfileStore.open(world)) {
             var registry = registry(profiles);

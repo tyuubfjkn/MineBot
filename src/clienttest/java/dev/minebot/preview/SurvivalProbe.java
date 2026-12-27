@@ -6,6 +6,8 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
@@ -14,12 +16,16 @@ import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.Permissions;
@@ -56,6 +62,8 @@ public final class SurvivalProbe implements ClientModInitializer {
     private volatile String outbound;
     private volatile String replies = "";
     private volatile String result;
+    private Object idlePanel, preparingPanel;
+    private volatile Object renamedPanel;
 
     // The course, inventory, block observations and panel actions belong to the integrated server thread.
     @FunctionalInterface private interface Action { void run() throws ReflectiveOperationException; }
@@ -143,6 +151,11 @@ public final class SurvivalProbe implements ClientModInitializer {
                         && mc.getConnection().getConnection().isMemoryConnection() && (target == null || target == local),
                         "unexpected connection");
                 if (target == null) target = local;
+                if (renamedPanel != null) {
+                    checkButtons(mc);
+                    renamedPanel = null;
+                    mc.getConnection().sendCommand("ai Atlas! {resetname}");
+                }
                 if (outbound == null) return;
                 replies = "";
                 mc.getConnection().sendCommand("ai MineBot {" + outbound + "}");
@@ -173,8 +186,19 @@ public final class SurvivalProbe implements ClientModInitializer {
                 host = players.getPlayers().getFirst();
                 check(server.isSingleplayerOwner(host.nameAndId()), "expected local owner");
                 server.getGameRules().set(GameRules.SPAWN_MOBS, false, server);
+                // Capture immutable snapshots in one callback, before the loader can win a tick race.
+                idlePanel = snapshot();
+                Class.forName("dev.minebot.MineBot").getMethod("handleLocal", ServerPlayer.class, String.class)
+                        .invoke(null, host, "MineBot {join}");
+                preparingPanel = snapshot();
+                Class.forName(PANEL).getMethod("act", ServerPlayer.class, String.class, int.class, String.class)
+                        .invoke(null, host, "stop", -1, "");
+                until("preparation cancelled", () -> replies.contains("Companion join cancelled."));
                 command("join");
                 until("companion joined", () -> bot != null && bot.tickCount >= 5);
+                command("rename Atlas!", "Companion name set to Atlas!");
+                then("check panel controls", () -> renamedPanel = snapshot());
+                until("name restored", () -> replies.contains("Companion name set to MineBot."));
                 then("set up course", this::setup);
             }
             check(players.getPlayer(host.getUUID()) == host && host.level() == server.overworld()
@@ -214,10 +238,46 @@ public final class SurvivalProbe implements ClientModInitializer {
         for (String receipt : receipts) until("received " + receipt, () -> replies.contains(receipt));
     }
 
-    private String work() throws ReflectiveOperationException {
+    private Object snapshot() throws ReflectiveOperationException {
         Object panel = Class.forName(PANEL).getMethod("snapshot", ServerPlayer.class).invoke(null, host);
         check(panel != null, "missing local owner panel");
+        return panel;
+    }
+
+    private String work() throws ReflectiveOperationException {
+        Object panel = snapshot();
         return (String) panel.getClass().getMethod("work").invoke(panel);
+    }
+
+    // The probe has no compile-time dependency on MineBot. Build native widgets on the client thread.
+    private static Screen home(Minecraft mc, Object state) throws ReflectiveOperationException {
+        var type = Class.forName("dev.minebot.client.MineBotScreen");
+        var constructor = type.getDeclaredConstructor(ClientPacketListener.class, Screen.class);
+        constructor.setAccessible(true);
+        var screen = (Screen) constructor.newInstance(mc.getConnection(), null);
+        var populate = type.getDeclaredMethod("populate", state.getClass());
+        populate.setAccessible(true);
+        populate.invoke(screen, state);
+        return screen;
+    }
+
+    private static boolean enabled(Screen page, String key) {
+        var label = Component.translatable("minebot." + key).getString();
+        for (var child : page.children())
+            if (child instanceof Button b && b.getMessage().getString().equals(label)) return b.isVisible() && b.active;
+        throw new IllegalStateException("missing button " + key + " among " + page.children().stream()
+                .filter(Button.class::isInstance).map(b -> ((Button) b).getMessage().getString()).toList());
+    }
+
+    private void checkButtons(Minecraft mc) throws ReflectiveOperationException {
+        boolean idle = enabled(home(mc, idlePanel), "stop_all");
+        boolean preparing = enabled(home(mc, preparingPanel), "stop_all");
+        var renamed = home(mc, renamedPanel);
+        var actions = List.of("leave", "status", "follow", "wait").stream()
+                .filter(key -> enabled(renamed, key)).toList();
+        log("Stop everyone idle=" + idle + " preparing=" + preparing + " Atlas! orders=" + actions);
+        check(!idle && preparing && actions.isEmpty() && enabled(renamed, "stop") && enabled(renamed, "stop_all"),
+                "unexpected panel controls");
     }
 
     private void area(String action) {
@@ -257,6 +317,7 @@ public final class SurvivalProbe implements ClientModInitializer {
         area("preview");
         command("mine iron 2", DENIED);
         area("confirm");
+        sameTickModeChange();
         mineAndDeliver();
         bridge();
     }
@@ -277,6 +338,46 @@ public final class SurvivalProbe implements ClientModInitializer {
         until("check owner ray", () -> age >= 5 && host.onGround()
                 && host.pick(4.5, 1, true) instanceof BlockHitResult hit
                 && hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(pos));
+    }
+
+    private void sameTickModeChange() {
+        UUID original = bot.getUUID();
+        then("enable session model without making a request", () -> Class.forName(PANEL)
+                .getMethod("enable", ServerPlayer.class, String.class, String.class, String.class, int.class)
+                .invoke(null, host, "https://127.0.0.1/v1/chat/completions", "test", "dummy", 1));
+        until("model ready", () -> replies.contains("Model enabled for this session."));
+        then("retire grants on same-tick mode change", () -> {
+            check(work().startsWith("Active · "), "expected active work area");
+            // Hold a real ticket at the plan admission boundary without contacting a provider.
+            Object manager = ((Optional<?>) Class.forName("dev.minebot.MineBot")
+                    .getMethod("sessions", MinecraftServer.class).invoke(null, target)).orElseThrow();
+            Object registry = manager.getClass().getMethod("registry").invoke(manager);
+            Object id = ((List<?>) registry.getClass().getMethod("resolve", UUID.class, String.class)
+                    .invoke(registry, host.getUUID(), "MineBot")).getFirst();
+            Object slot = ((Optional<?>) manager.getClass().getMethod("task", id.getClass())
+                    .invoke(manager, id)).orElseThrow();
+            Object ticket = slot.getClass().getMethod("begin", UUID.class).invoke(slot, UUID.randomUUID());
+            host.setGameMode(GameType.CREATIVE);
+            check(host.gameMode() == GameType.CREATIVE, "mode change rejected");
+            host.setGameMode(GameType.SURVIVAL);
+            check(host.gameMode() == GameType.SURVIVAL, "survival restore rejected");
+            Object panel = snapshot();
+            String model = (String) panel.getClass().getMethod("model").invoke(panel);
+            check(work().equals("Off") && model.equals("Off"), "retained grants " + work() + " / " + model);
+            Object follow = Class.forName("dev.minebot.task.Step").getConstructor(String.class, String.class, int.class)
+                    .newInstance("follow", "owner", 0);
+            check(!(boolean) slot.getClass().getMethod("accept", ticket.getClass(), List.class)
+                    .invoke(slot, ticket, List.of(follow)), "late model plan accepted");
+            check(target.getPlayerList().getPlayer(original) == null, "old companion still present");
+            bot = null;
+        });
+        until("no automatic return", () -> age >= 5 && bot == null);
+        command("join");
+        until("original companion rejoined", () -> bot != null && bot.tickCount >= 5 && bot.getUUID().equals(original));
+        aim(ore);
+        area("preview");
+        area("confirm");
+        command("resume", "No task is paused for supplies.");
     }
 
     private void mineAndDeliver() {

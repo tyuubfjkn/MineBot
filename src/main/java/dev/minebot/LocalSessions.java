@@ -181,14 +181,21 @@ final class LocalSessions {
         }, task -> Thread.ofPlatform().daemon(false).name("minebot-local-open").start(task));
     }
 
+    boolean originalConnection(ServerPlayer player) {
+        return player.connection != null && transport.current(((ListenerConnection) player.connection).minebot$connection());
+    }
+
     void transition(ServerPlayer player) {
         if (requester == player) cancel();
-        if (player.connection != null && transport.current(((ListenerConnection) player.connection).minebot$connection()))
-            MineBot.sessions(server).ifPresent(SessionManager::retireHost);
+        if (originalConnection(player)) MineBot.sessions(server).ifPresent(SessionManager::retireHost);
+    }
+
+    boolean joinPending(ServerPlayer source) {
+        return requester == source && owner(source);
     }
 
     boolean cancelJoin(ServerPlayer source) {
-        if (requester != source || !owner(source)) return false;
+        if (!joinPending(source)) return false;
         cancel();
         return true;
     }

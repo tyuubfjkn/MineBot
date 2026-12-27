@@ -21,8 +21,12 @@ final class PanelActions {
                 && (memory || !state.entries().isEmpty());
     }
 
+    static boolean canOrder(PanelState state, String name) {
+        return state != null && state.mode() == PanelState.Mode.NORMAL && PanelProtocol.validName(name);
+    }
+
     static String command(PanelState state, int index, String name, String action, String value) {
-        if (state == null || !PanelProtocol.validName(name)) return null;
+        if (!canOrder(state, name)) return null;
         if (state.entries().isEmpty()) {
             if (!state.host() || index != 0 || !action.equals("join")) return null;
         } else if (index < 0 || index >= state.entries().size() || !name.equals(state.entries().get(index).name())) {
