@@ -5,13 +5,19 @@ import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
+import java.util.zip.ZipFile
+import net.fabricmc.loom.configuration.ConfigContextImpl
+import net.fabricmc.loom.configuration.providers.mappings.ResolvedLayeredMappingSpec
+import net.fabricmc.loom.configuration.providers.minecraft.MinecraftMetadataProvider
+import net.fabricmc.loom.task.RemapJarTask
 
 plugins {
     id 'net.fabricmc.fabric-loom' version "${loom_version}" apply false
 }
 
 def targetVersion = providers.gradleProperty('target').getOrElse('26.4')
-if (!(targetVersion in ['26.4', '26.4.1'])) {
+def legacy = targetVersion == '1.21.11'
+if (!legacy && !(targetVersion in ['26.4', '26.4.1'])) {
     throw new GradleException("Unsupported Minecraft target: ${targetVersion}")
 }
 def projectPath = layout.projectDirectory.asFile.toPath()
@@ -36,27 +42,33 @@ def lockFile = projectPath.resolve("gradle/targets/${targetVersion}.properties")
 checkPath(lockFile)
 def pins = new Properties()
 Files.newBufferedReader(lockFile).withCloseable { pins.load(it) }
-if (pins.minecraft != targetVersion || pins.java != '25' || !(pins.loader ==~ /\d+\.\d+\.\d+/)
+def carpetPrefix = legacy ? "fabric-carpet-${targetVersion}" : 'fabric-carpet'
+def carpetTagPrefix = legacy ? '' : 'v'
+if (pins.minecraft != targetVersion || pins.java != (legacy ? '21' : '25') || !(pins.loader ==~ /\d+\.\d+\.\d+/)
         || !(pins.api ==~ /\d+\.\d+\.\d+\+\d+(\.\d+)+/) || !pins.api.endsWith("+${targetVersion}")
-        || !(pins.carpet ==~ /\d+\.\d+\.\d+\+v\d+/) || pins.carpetTag != "v${pins.carpet.tokenize('+').first()}"
-        || pins.carpetFile != "fabric-carpet-${pins.carpet}") {
+        || !(pins.carpet ==~ /\d+\.\d+\.\d+\+v\d+/) || pins.carpetTag != "${carpetTagPrefix}${pins.carpet.tokenize('+').first()}"
+        || pins.carpetFile != "${carpetPrefix}-${pins.carpet}"
+        || !['api', 'loader', 'carpet'].every { pins[it + 'Sha256'] ==~ /[a-f0-9]{64}/ }
+        || (legacy && (!(pins.intermediarySha256 ==~ /[a-f0-9]{64}/)
+            || !['client', 'server', 'clientMappings', 'serverMappings'].every { pins[it + 'Sha1'] ==~ /[a-f0-9]{40}/ }))) {
     throw new GradleException("Invalid dependency lock for ${targetVersion}")
 }
 def output = layout.projectDirectory.dir(targetVersion == '26.4' ? 'build' : "targets/${targetVersion}/build")
 def outputPath = output.asFile.toPath()
-['libs/minebot.jar', "dependencies/${pins.carpetFile}.jar", 'classes/java/main',
-    'resources/main/fabric.mod.json', 'resources/clientProbe/fabric.mod.json', 'client-probe/minebot-client-probe.jar'].each {
-    checkPath(outputPath.resolve(it))
-}
+def checkedOutputs = ['libs/minebot.jar', "dependencies/${pins.carpetFile}.jar", 'classes/java/main',
+    'resources/main/fabric.mod.json', 'resources/clientProbe/fabric.mod.json', 'client-probe/minebot-client-probe.jar']
+if (legacy) checkedOutputs += ['devlibs/minebot-dev.jar', 'devlibs/minebot-client-probe-dev.jar', 'reference/minebot-reference.jar']
+checkedOutputs.each { checkPath(outputPath.resolve(it)) }
 layout.buildDirectory.set(output)
 layout.buildDirectory.finalizeValue()
-apply plugin: 'net.fabricmc.fabric-loom'
+apply plugin: (legacy ? 'net.fabricmc.fabric-loom-remap' : 'net.fabricmc.fabric-loom')
 
 repositories {
     exclusiveContent {
         forRepository { maven { url = 'https://maven.fabricmc.net/' } }
         filter {
             includeModule 'net.fabricmc', 'fabric-loader'
+            if (legacy) includeModule 'net.fabricmc', 'intermediary'
             includeGroup 'net.fabricmc.fabric-api'
         }
     }
@@ -65,7 +77,10 @@ repositories {
             ivy {
                 name = 'CarpetGitHubRelease'
                 url = 'https://github.com/gnembon/fabric-carpet/releases/download/'
-                patternLayout { artifact "${pins.carpetTag}/[artifact]-[revision].[ext]" }
+                patternLayout {
+                    artifact(legacy ? "${pins.carpetTag}/[artifact]-${targetVersion}-[revision].[ext]"
+                        : "${pins.carpetTag}/[artifact]-[revision].[ext]")
+                }
                 metadataSources { artifact() }
             }
         }
@@ -86,11 +101,11 @@ configurations {
     }
 }
 
-def checkedBytes = { File source, String expected ->
+def checkedBytes = { File source, String expected, String algorithm = 'SHA-256' ->
     byte[] content = source.bytes
-    String digest = MessageDigest.getInstance('SHA-256').digest(content).encodeHex().toString()
+    String digest = MessageDigest.getInstance(algorithm).digest(content).encodeHex().toString()
     if (digest != expected) {
-        throw new GradleException("${source.name} SHA-256 mismatch: ${digest}")
+        throw new GradleException("${source.name} ${algorithm} mismatch: ${digest}")
     }
     content
 }
@@ -98,14 +113,15 @@ def fabricChecksums = [
     ("fabric-loader-${pins.loader}.jar".toString()): pins.loaderSha256,
     ("fabric-api-${pins.api}.jar".toString()): pins.apiSha256
 ]
+def checkFabricInputs = {
+    def jars = configurations.fabricRelease.files.collectEntries { [(it.name): it] }
+    if (jars.keySet() != fabricChecksums.keySet()) throw new GradleException('Unexpected Fabric artifacts')
+    fabricChecksums.each { name, expected -> checkedBytes(jars[name], expected) }
+}
 def verifyFabric = tasks.register('verifyFabric') {
     inputs.files(configurations.fabricRelease)
     inputs.property 'checksums', fabricChecksums
-    doLast {
-        def jars = inputs.files.files.collectEntries { [(it.name): it] }
-        if (jars.keySet() != fabricChecksums.keySet()) throw new GradleException('Unexpected Fabric artifacts')
-        fabricChecksums.each { name, expected -> checkedBytes(jars[name], expected) }
-    }
+    doLast { checkFabricInputs() }
 }
 def verifiedCarpet = layout.buildDirectory.file("dependencies/${pins.carpetFile}.jar")
 def verifyCarpet = tasks.register('verifyCarpet') {
@@ -126,21 +142,73 @@ dependencies {
     // Verify the untransformed release jars. Keep their transitive modules on Loom's classpath.
     fabricRelease "net.fabricmc:fabric-loader:${pins.loader}@jar"
     fabricRelease "net.fabricmc.fabric-api:fabric-api:${pins.api}@jar"
-    implementation('net.fabricmc:fabric-loader') { version { strictly pins.loader } }
-    implementation('net.fabricmc.fabric-api:fabric-api') { version { strictly pins.api } }
+    def modScope = legacy ? 'modImplementation' : 'implementation'
+    add(modScope, 'net.fabricmc:fabric-loader') { version { strictly pins.loader } }
+    add(modScope, 'net.fabricmc.fabric-api:fabric-api') { version { strictly pins.api } }
     carpetRelease "carpet-release:fabric-carpet:${pins.carpet}@jar"
-    implementation files(verifiedCarpet).builtBy(verifyCarpet)
     testImplementation platform("org.junit:junit-bom:${junit_version}")
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
-java.toolchain.languageVersion = JavaLanguageVersion.of(pins.java)
+if (legacy) {
+    // Remapping runs during configuration. Use the raw, checked Gradle cache files outside clean's reach.
+    checkFabricInputs()
+    File carpet = configurations.carpetRelease.singleFile
+    checkedBytes(carpet, pins.carpetSha256)
+    dependencies {
+        mappings loom.officialMojangMappings()
+        modImplementation files(carpet)
+    }
+
+    // Loom can skip extraction when intermediary-v2.tiny is cached. Compare it with the pinned V2 jar.
+    def cache = new File(loom.files.userCache, targetVersion)
+    def intermediary = configurations.detachedConfiguration(
+        dependencies.create("net.fabricmc:intermediary:${targetVersion}:v2@jar")).singleFile
+    checkedBytes(intermediary, pins.intermediarySha256)
+    def tiny = new File(cache, 'intermediary-v2.tiny')
+    if (tiny.exists()) {
+        new ZipFile(intermediary).withCloseable { archive ->
+            def entry = archive.getEntry('mappings/mappings.tiny')
+            if (!Arrays.equals(tiny.bytes, archive.getInputStream(entry).bytes)) {
+                throw new GradleException('Cached Intermediary mappings mismatch')
+            }
+        }
+    }
+
+    // Resolve Loom 1.20.2's official layer directory before Loom's afterEvaluate remap. Rehash bytes
+    // even when Loom would trust cached metadata, cached download attributes or a previous merged layer.
+    def context = new ConfigContextImpl(project, null, loom)
+    def meta = MinecraftMetadataProvider.create(context, targetVersion).versionMeta
+    if (meta.id() != targetVersion) throw new GradleException('Unexpected Minecraft metadata')
+    def spec = new ResolvedLayeredMappingSpec(loom.layeredMappingFactories.first().spec(), targetVersion,
+        'intermediary-v2', 'intermediary', true, false, meta.download('client_mappings'), meta.download('server_mappings'))
+    def layer = spec.version.replace('+', '_').replace('.', '_')
+    def verifyMojang = { String key, String expected, File source ->
+        def download = meta.download(key)
+        if (download.sha1() != expected) throw new GradleException("${key} SHA-1 mismatch in Minecraft manifest")
+        if (!source.exists()) loom.download(download.url()).sha1(expected).downloadPath(source.toPath())
+        checkedBytes(source, expected, 'SHA-1')
+    }
+    ['client', 'server'].each { side ->
+        verifyMojang(side, pins[side + 'Sha1'], new File(cache, "minecraft-${side}.jar"))
+        verifyMojang("${side}_mappings", pins[side + 'MappingsSha1'],
+            new File(cache, "layered/working_dir/${layer}/mojang/${side}.txt"))
+    }
+} else {
+    dependencies { implementation files(verifiedCarpet).builtBy(verifyCarpet) }
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(25)
 sourceSets.main.java.srcDir(rootProject.file('shared/src/main/java'))
+if (legacy) {
+    sourceSets.main.java.srcDir('src/targets/legacy/java')
+    sourceSets.test.java.srcDir('src/targets/legacy/test')
+}
 tasks.withType(JavaCompile).configureEach {
     dependsOn verifyFabric, verifyCarpet
     options.encoding = 'UTF-8'
-    options.release = pins.java.toInteger()
+    options.release = name == 'compileTestJava' ? 25 : pins.java.toInteger()
 }
 
 loom {
@@ -165,11 +233,11 @@ def clientProbe = sourceSets.create('clientProbe') {
     resources.setSrcDirs(['src/clienttest/resources'])
     compileClasspath = sourceSets.main.compileClasspath
 }
-tasks.register('clientProbeJar', Jar) {
+def probeJar = tasks.register(legacy ? 'clientProbeDevJar' : 'clientProbeJar', Jar) {
     group = 'verification'
     description = "Build the opt-in acceptance probe for an isolated ${targetVersion} client."
-    archiveFileName = 'minebot-client-probe.jar'
-    destinationDirectory = layout.buildDirectory.dir('client-probe')
+    archiveFileName = legacy ? 'minebot-client-probe-dev.jar' : 'minebot-client-probe.jar'
+    destinationDirectory = output.dir(legacy ? 'devlibs' : 'client-probe')
     from clientProbe.output
 }
 
@@ -263,6 +331,9 @@ loom.runs.gameTest {
 }
 tasks.named('runGameTest') {
     dependsOn clearGameTestReport
+    if (legacy) {
+        javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(21)) })
+    }
     // The shared finalizer runs only once, after both tasks.
     finalizedBy cleanGameTestRun
     doFirst {
@@ -290,24 +361,66 @@ def metadata = [version: project.version.toString(), minecraft: pins.minecraft, 
     }
 }
 
-jar {
-    archiveFileName = 'minebot.jar'
+def devJar = tasks.named('jar', Jar) {
+    archiveFileName = legacy ? 'minebot-dev.jar' : 'minebot.jar'
     archiveFileName.finalizeValue()
-    destinationDirectory.set(output.dir('libs'))
+    destinationDirectory.set(output.dir(legacy ? 'devlibs' : 'libs'))
     destinationDirectory.finalizeValue()
     from('LICENSE') { rename { 'LICENSE-minebot' } }
 }
 
+def releaseJar = devJar
+def referenceJar
+def referenceDigest = objects.property(String)
+if (legacy) {
+    def remap = { RemapJarTask task, source, String destination, String filename ->
+        task.dependsOn(source)
+        task.inputFile.set(source.flatMap { it.archiveFile })
+        task.sourceNamespace.set('named')
+        task.targetNamespace.set('intermediary')
+        task.useMixinAP.set(false)
+        task.addNestedDependencies.set(false)
+        task.archiveFileName.set(filename)
+        task.archiveFileName.finalizeValue()
+        task.destinationDirectory.set(output.dir(destination))
+        task.destinationDirectory.finalizeValue()
+    }
+    releaseJar = tasks.named('remapJar', RemapJarTask) { task ->
+        remap(task, devJar, 'libs', 'minebot.jar')
+    }
+    referenceJar = tasks.register('remapReference', RemapJarTask) { task ->
+        remap(task, devJar, 'reference', 'minebot-reference.jar')
+        task.outputs.upToDateWhen { false }
+        task.outputs.doNotCacheIf('Always compare to a fresh remap of the development jar') { true }
+        task.doLast {
+            def content = task.archiveFile.get().asFile.bytes
+            referenceDigest.set(MessageDigest.getInstance('SHA-256').digest(content).encodeHex().toString())
+            referenceDigest.finalizeValue()
+        }
+    }
+    tasks.register('clientProbeJar', RemapJarTask) { task ->
+        task.group = 'verification'
+        task.description = "Remap the isolated ${targetVersion} client acceptance probe."
+        remap(task, probeJar, 'client-probe', 'minebot-client-probe.jar')
+    }
+}
+
 def distributionInputs = { task ->
-    task.dependsOn tasks.named('jar'), ':admin:distZip'
-    task.inputs.files(tasks.named('jar'), project(':admin').layout.buildDirectory.file('distributions/minebot-admin.zip'))
+    task.dependsOn devJar, ':admin:distZip'
+    task.inputs.files(devJar, project(':admin').layout.buildDirectory.file('distributions/minebot-admin.zip'))
     task.inputs.file(lockFile.toFile())
-    def modPath = tasks.named('jar').get().archiveFile.get().asFile.absolutePath
     task.systemProperty 'minebot.target', targetVersion
     task.systemProperty 'minebot.output', output.asFile.absolutePath
     task.systemProperty 'minebot.version', project.version
-    task.systemProperty 'minebot.mod', modPath
-    task.systemProperty 'minebot.devMod', modPath
+    task.systemProperty 'minebot.mod', releaseJar.get().archiveFile.get().asFile.absolutePath
+    task.systemProperty 'minebot.devMod', devJar.get().archiveFile.get().asFile.absolutePath
+    if (legacy) {
+        task.dependsOn releaseJar, referenceJar
+        task.inputs.files(releaseJar, referenceJar)
+        task.inputs.property 'minebot.referenceSha256', referenceDigest
+        task.systemProperty 'minebot.reference', referenceJar.get().archiveFile.get().asFile.absolutePath
+        task.doFirst { task.systemProperty 'minebot.referenceSha256', referenceDigest.get() }
+    }
 }
 
 test {
@@ -319,6 +432,7 @@ def verifyDistribution = tasks.register('verifyDistribution', JavaExec) {
     group = 'verification'
     description = 'Check both release archives against production classes, resources and licenses.'
     distributionInputs(delegate)
+    javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(25)) })
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'dev.minebot.release.DistributionVerifier'
 }
