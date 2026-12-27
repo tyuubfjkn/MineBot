@@ -11,12 +11,10 @@ import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.util.ProblemReporter;
-import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.block.BedBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.PointedDripstoneBlock;
 import net.minecraft.world.level.storage.LevelResource;
@@ -47,17 +45,12 @@ public final class WorldApi {
         return PlayerApi.cookie(profile, options);
     }
 
-    public static boolean isBed(Block block) { return block instanceof BedBlock; }
+    public static boolean isBed(Block block) { return PlayerActions.isBed(block); }
     public static boolean isSpeleothem(Block block) { return block instanceof PointedDripstoneBlock; }
 
-    public static void swing(ServerPlayer bot) {
-        bot.swing(InteractionHand.MAIN_HAND, true);
-    }
+    public static void swing(ServerPlayer bot) { PlayerActions.swing(bot); }
 
-    public static ItemEntity toss(ServerPlayer bot, ItemStack stack) {
-        // Vanilla ServerPlayer.drop(boolean) uses a directed toss with thrower attribution.
-        return bot.drop(stack, false, true);
-    }
+    public static ItemEntity toss(ServerPlayer bot, ItemStack stack) { return PlayerActions.toss(bot, stack); }
 
     public static EntityType<Display.TextDisplay> textDisplay() { return EntityType.TEXT_DISPLAY; }
 }

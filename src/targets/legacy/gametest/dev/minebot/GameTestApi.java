@@ -23,23 +23,22 @@ final class GameTestApi {
     static EntityType<Cow> cow() { return EntityType.COW; }
     static Block redBed() { return Blocks.RED_BED; }
 
-    static boolean isSwinging(ServerPlayer player) { return player.swinging; }
+    static boolean isSwinging(ServerPlayer player) { return PlayerTestApi.isSwinging(player); }
 
     static void clearInvulnerability(ServerPlayer player) {
-        player.invulnerableTime = 0;
+        PlayerTestApi.clearInvulnerability(player);
     }
 
     static void resetDamageTimers(ServerPlayer player) {
-        // In this version invulnerableTime also controls the cooldown between hits.
-        clearInvulnerability(player);
+        PlayerTestApi.resetDamageTimers(player);
     }
 
     static Vec3 position(ClientboundEntityPositionSyncPacket packet) {
-        return packet.values().position();
+        return PlayerTestApi.position(packet);
     }
 
     static IntList removedIds(ClientboundRemoveEntitiesPacket packet) {
-        return packet.getEntityIds();
+        return PlayerTestApi.removedIds(packet);
     }
 
     static RandomSource randomSequence(ServerLevel level, Identifier id) {
