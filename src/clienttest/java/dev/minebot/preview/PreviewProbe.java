@@ -27,6 +27,7 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.server.permissions.Permissions;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.entity.Display;
@@ -94,6 +95,8 @@ public final class PreviewProbe implements ClientModInitializer {
                     && server.overworld().getEntity(companion) == originalBody
                     && !originalBody.isRemoved() && !originalBody.hasDisconnected()
                     && originalBody.zza == 0 && originalBody.xxa == 0, "body replaced or input still active");
+            check(originalConnection != null && originalBody.connection == originalConnection
+                    && originalConnection.player == originalBody, "companion connection replaced");
             LanFixture.verifyWaiting(server.getPlayerList().getPlayer(server.getSingleplayerProfile().id()));
         });
         log((client ? "client" : "server") + " pre-publication handler kept original body without opening a port");
@@ -118,6 +121,7 @@ public final class PreviewProbe implements ClientModInitializer {
     private String secondAlias = "MineBot";
     private volatile UUID departed;
     private ServerPlayer originalBody; // Server thread only, cleared on LEAVE.
+    private ServerGamePacketListenerImpl originalConnection;
     private Bot beforeSwitch;
     private String activeReceipt;
     private volatile Vec3 respawn;
@@ -141,7 +145,10 @@ public final class PreviewProbe implements ClientModInitializer {
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> lan.joined(handler.player));
         ServerPlayerEvents.LEAVE.register(player -> {
             departed = player.getUUID();
-            if (player == originalBody) originalBody = null;
+            if (player == originalBody) {
+                originalBody = null;
+                originalConnection = null;
+            }
             lan.left(player);
         });
         ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
@@ -834,6 +841,7 @@ public final class PreviewProbe implements ClientModInitializer {
                         LanFixture.allowWork(host);
                     }
                     originalBody = bot;
+                    originalConnection = bot.connection;
                     host.teleportTo(bot.getX() + 2.5, bot.getY(), bot.getZ());
                 } else if (action == Fixture.BEFORE_LAN) {
                     beforeLan(server, bot.getUUID(), false);
