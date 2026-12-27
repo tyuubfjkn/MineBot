@@ -34,6 +34,6 @@ final class ClientApi {
     static Screen screen(Minecraft mc) { return mc.gui.screen(); }
     static void setScreen(Minecraft mc, Screen next) { mc.gui.setScreen(next); }
     static List<AbstractWidget> widgets(Screen screen) { return Screens.getWidgets(screen); }
-    static boolean visible(AbstractWidget widget) { return widget.isVisible(); }
-    static void setVisible(AbstractWidget widget, boolean visible) { widget.setVisible(visible); }
+    static boolean visible(AbstractWidget widget) { return WidgetVisibility.get(widget); }
+    static void setVisible(AbstractWidget widget, boolean visible) { WidgetVisibility.set(widget, visible); }
 }
