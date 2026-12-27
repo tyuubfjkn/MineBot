@@ -4,6 +4,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import dev.minebot.bot.BotRegistry.Binding;
 import dev.minebot.bot.ProfileStore.Profile;
+import dev.minebot.compat.WorldApi;
 import dev.minebot.skin.SkinCatalog;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -237,8 +238,10 @@ public final class LocalRegistration {
 
     // Losing the whole minebot directory must not allow a second body beside an orphaned v8 save.
     private static void checkPlayerDirectories(Path world, List<Binding> known) throws IOException {
-        for (String directory : List.of(LevelResource.PLAYER_OLD_DATA_DIR.id(), LevelResource.PLAYER_DATA_DIR.id(),
-                LevelResource.PLAYER_STATS_DIR.id(), LevelResource.PLAYER_ADVANCEMENTS_DIR.id(), "playerdata")) {
+        String stats = WorldApi.directory(LevelResource.PLAYER_STATS_DIR);
+        for (String directory : new LinkedHashSet<>(List.of(WorldApi.directory(LevelResource.PLAYER_OLD_DATA_DIR),
+                WorldApi.directory(LevelResource.PLAYER_DATA_DIR), stats,
+                WorldApi.directory(LevelResource.PLAYER_ADVANCEMENTS_DIR), "playerdata"))) {
             Path dir = world.resolve(directory);
             if (Files.notExists(dir, NOFOLLOW_LINKS)) continue;
             if (!directory(dir)) throw invalid();
@@ -253,7 +256,7 @@ public final class LocalRegistration {
                     if (id != null && id.version() == 8) {
                         if (known.stream().noneMatch(b -> id.equals(b.body())) || !Files.isRegularFile(path, NOFOLLOW_LINKS))
                             throw invalid();
-                    } else if (directory.equals(LevelResource.PLAYER_STATS_DIR.id())
+                    } else if (directory.equals(stats)
                             && known.stream().anyMatch(b -> name.equalsIgnoreCase(b.name() + ".json"))
                             && !Files.isRegularFile(path, NOFOLLOW_LINKS)) throw invalid();
                 }

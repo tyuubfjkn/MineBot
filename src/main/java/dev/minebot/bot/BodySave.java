@@ -1,6 +1,7 @@
 package dev.minebot.bot;
 
 import dev.minebot.bot.BotRegistry.Binding;
+import dev.minebot.compat.WorldApi;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -14,8 +15,10 @@ import java.util.UUID;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.IntArrayTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
+import net.minecraft.nbt.NbtOps;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
@@ -35,7 +38,7 @@ final class BodySave {
         this.world = world;
         this.binding = binding;
         marker = world.resolve("minebot").resolve(binding.body() + ".state");
-        data = world.resolve(LevelResource.PLAYER_DATA_DIR.id()).resolve(binding.body() + ".dat");
+        data = world.resolve(WorldApi.directory(LevelResource.PLAYER_DATA_DIR)).resolve(binding.body() + ".dat");
         identity = "v1 " + world.getFileName() + " " + binding.id().value() + " " + binding.body()
                 + " " + binding.owner() + " " + binding.name() + " ";
         active = identity + "ACTIVE " + nonce;
@@ -100,7 +103,9 @@ final class BodySave {
 
     private CompoundTag decode(byte[] bytes) throws IOException {
         var tag = NbtIo.readCompressed(new ByteArrayInputStream(bytes), NbtAccounter.create(16L << 20));
-        if (tag.read("UUID", UUIDUtil.CODEC).filter(binding.body()::equals).isEmpty()
+        // Never accept a partial UUID decode as evidence of a clean logout.
+        if (!(tag.get("UUID") instanceof IntArrayTag id)
+                || UUIDUtil.CODEC.parse(NbtOps.INSTANCE, id).result().filter(binding.body()::equals).isEmpty()
                 || tag.getIntOr("DataVersion", -1) != SharedConstants.getCurrentVersion().dataVersion().version()
                 || !tag.getStringOr("Dimension", "").equals("minecraft:overworld")
                 || tag.getIntOr("playerGameType", -1) != GameType.SURVIVAL.getId()

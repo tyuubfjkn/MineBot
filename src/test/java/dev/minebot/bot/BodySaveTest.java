@@ -1,5 +1,6 @@
 package dev.minebot.bot;
 
+import dev.minebot.compat.WorldApi;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -26,7 +27,7 @@ class BodySaveTest {
     @BeforeEach void setup() throws IOException {
         SharedConstants.tryDetectVersion();
         Files.createDirectory(world.resolve("minebot"));
-        data = Files.createDirectories(world.resolve(LevelResource.PLAYER_DATA_DIR.id()))
+        data = Files.createDirectories(world.resolve(WorldApi.directory(LevelResource.PLAYER_DATA_DIR)))
                 .resolve(binding.body() + ".dat");
     }
 
@@ -95,6 +96,18 @@ class BodySaveTest {
         NbtIo.writeCompressed(tag, data);
         assertFalse(new BodySave(world, binding).available());
         Files.delete(data);
+        assertFalse(new BodySave(world, binding).available());
+    }
+
+    @Test void aTrailingUuidWordCannotProduceALogoutReceipt() throws IOException {
+        var session = new BodySave(world, binding);
+        session.claim();
+        var tag = player();
+        int[] words = UUIDUtil.uuidToIntArray(binding.body());
+        tag.putIntArray("UUID", new int[]{words[0], words[1], words[2], words[3], 1});
+        session.stamp(tag, false);
+        NbtIo.writeCompressed(tag, data);
+        assertThrows(IOException.class, () -> session.confirm(tag, false));
         assertFalse(new BodySave(world, binding).available());
     }
 

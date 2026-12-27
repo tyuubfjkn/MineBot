@@ -1,6 +1,7 @@
 package dev.minebot.skill;
 
 import dev.minebot.bot.SessionManager;
+import dev.minebot.compat.WorldApi;
 import dev.minebot.task.Outcome;
 import dev.minebot.task.Outcome.State;
 import dev.minebot.task.TaskSlot;
@@ -8,7 +9,6 @@ import dev.minebot.task.Ticket;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.util.Prediction;
 
 /** One real inventory split and survival throw per tick. No assumption about who collects it. */
 public final class Deliver {
@@ -48,7 +48,7 @@ public final class Deliver {
             var split = inv.removeItem(i, n);
             if (split.getCount() == n && MiningDrops.matches(split, kind)) {
                 slot.action(t);
-                var entity = bot.drop(split, true, Prediction.SERVER_ONLY);
+                var entity = WorldApi.toss(bot, split);
                 if (entity != null && bot.level().getEntity(entity.getUUID()) == entity && !entity.isRemoved()
                         && entity.getItem().getCount() == n && MiningDrops.matches(entity.getItem(), kind)) {
                     ledger.tossed();

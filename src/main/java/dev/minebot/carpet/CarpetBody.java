@@ -7,6 +7,7 @@ import dev.minebot.bot.BotId;
 import dev.minebot.bot.BotRegistry;
 import dev.minebot.bot.BotRegistry.Binding;
 import dev.minebot.bot.SurvivalRestore;
+import dev.minebot.compat.WorldApi;
 import dev.minebot.skin.ProfileTextures;
 import dev.minebot.skin.SkinService;
 import dev.minebot.world.WorldWatch;
@@ -24,14 +25,12 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.network.ClientDebugInfo;
-import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.server.permissions.PermissionLevel;
 import net.minecraft.server.players.NameAndId;
 import net.minecraft.world.entity.player.PlayerModelPart;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.AbstractBedBlock;
+import net.minecraft.world.level.block.HorizontalDirectionalBlock;
 import net.minecraft.world.level.portal.TeleportTransition;
 
 /** One admission attempt. Only this instance may remove the exact body it placed. */
@@ -117,7 +116,7 @@ public final class CarpetBody {
             placed = body;
             restore.onJoin(body, respawn);
             players.placeNewPlayer(new FakeClientConnection(PacketFlow.SERVERBOUND), body,
-                    new CommonListenerCookie(profile, 0, options, false, new ClientDebugInfo()));
+                    WorldApi.cookie(profile, options));
             body.connection.handleAcceptPlayerLoad(new ServerboundPlayerLoadedPacket());
             if (!returning) {
                 body.setOnGround(true);
@@ -170,10 +169,10 @@ public final class CarpetBody {
         var chunk = chunks.getChunkNow(head.getX() >> 4, head.getZ() >> 4);
         if (chunk == null) return false;
         var state = chunk.getBlockState(head);
-        if (!(state.getBlock() instanceof AbstractBedBlock)) return true;
+        if (!WorldApi.isBed(state.getBlock())) return true;
         // Vanilla checks both halves, their one-block perimeter (also below bunk beds),
         // and an extra block around each candidate for BlockCollisions.
-        var foot = head.relative(state.getValue(AbstractBedBlock.FACING).getOpposite());
+        var foot = head.relative(state.getValue(HorizontalDirectionalBlock.FACING).getOpposite());
         int minX = (Math.min(head.getX(), foot.getX()) - 2) >> 4;
         int maxX = (Math.max(head.getX(), foot.getX()) + 2) >> 4;
         int minZ = (Math.min(head.getZ(), foot.getZ()) - 2) >> 4;

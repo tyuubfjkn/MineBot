@@ -4,6 +4,7 @@ import dev.minebot.MineBot;
 import dev.minebot.bot.BotRegistry.Binding;
 import dev.minebot.bot.BotRegistry.Verdict;
 import dev.minebot.carpet.CarpetBody;
+import dev.minebot.compat.WorldApi;
 import dev.minebot.mixin.CachedProfiles;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -40,14 +41,15 @@ final class BodyIdentity implements BotRegistry.IdentityGuard {
     /** IO worker only. Vanilla also checks name-based legacy stats when constructing a player. */
     static boolean unused(Path world, Binding b) {
         String uuid = b.body().toString();
-        Path stats = world.resolve(LevelResource.PLAYER_STATS_DIR.id());
-        for (String dir : new String[]{LevelResource.PLAYER_DATA_DIR.id(), LevelResource.PLAYER_OLD_DATA_DIR.id(), "playerdata"}) {
+        Path stats = world.resolve(WorldApi.directory(LevelResource.PLAYER_STATS_DIR));
+        for (String dir : new String[]{WorldApi.directory(LevelResource.PLAYER_DATA_DIR),
+                WorldApi.directory(LevelResource.PLAYER_OLD_DATA_DIR), "playerdata"}) {
             for (String extension : new String[]{".dat", ".dat_old"}) {
                 if (!absent(world.resolve(dir).resolve(uuid + extension))) return false;
             }
         }
         return absent(stats.resolve(uuid + ".json")) && absent(stats.resolve(b.name() + ".json"))
-                && absent(world.resolve(LevelResource.PLAYER_ADVANCEMENTS_DIR.id()).resolve(uuid + ".json"));
+                && absent(world.resolve(WorldApi.directory(LevelResource.PLAYER_ADVANCEMENTS_DIR)).resolve(uuid + ".json"));
     }
 
     private static boolean absent(Path file) {

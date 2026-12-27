@@ -4,6 +4,7 @@ import carpet.fakes.ServerPlayerInterface;
 import carpet.helpers.EntityPlayerActionPack.Action;
 import carpet.helpers.EntityPlayerActionPack.ActionType;
 import dev.minebot.bot.SurvivalRestore;
+import dev.minebot.compat.WorldApi;
 import dev.minebot.task.Ticket;
 import java.util.function.BooleanSupplier;
 import net.minecraft.core.BlockPos;
@@ -80,7 +81,7 @@ public final class ActionDriver {
                 || entered || !check.getAsBoolean()) return false;
         var state = bot.level().getBlockState(pos);
         int ticks = ((DigCancellation) bot.gameMode).minebot$digTicks(pos);
-        bot.swing(InteractionHand.MAIN_HAND, bot.getMainHandItem().getAttackAnimation(), true);
+        WorldApi.swing(bot);
         if (ticks > 0 && state.getDestroyProgress(bot, bot.level(), pos) * ticks < 1) {
             inProgress = true;
             return false;

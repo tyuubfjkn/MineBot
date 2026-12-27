@@ -1,5 +1,6 @@
 package dev.minebot.bot;
 
+import dev.minebot.compat.WorldApi;
 import java.io.IOException;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
@@ -20,6 +21,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -215,7 +217,7 @@ class LocalRegistrationTest {
         Path file = open("MineBot");
         var first = loggedOut(file);
         Path state = file.resolveSibling(first.body() + ".state");
-        Path data = world.resolve(LevelResource.PLAYER_DATA_DIR.id()).resolve(first.body() + ".dat");
+        Path data = world.resolve(WorldApi.directory(LevelResource.PLAYER_DATA_DIR)).resolve(first.body() + ".dat");
         byte[] receipt = Files.readAllBytes(state), inventory = Files.readAllBytes(data);
         var texture = new ProfileStore.Texture(UUID.randomUUID(), "value", "signature");
         BotRegistry.Binding second;
@@ -447,7 +449,7 @@ class LocalRegistrationTest {
 
     @Test void unclaimedBodyAlongsideAnExistingRegistrationBlocksAdmission() throws IOException {
         Path file = open("MineBot");
-        Path dir = Files.createDirectories(world.resolve(LevelResource.PLAYER_DATA_DIR.id()));
+        Path dir = Files.createDirectories(world.resolve(WorldApi.directory(LevelResource.PLAYER_DATA_DIR)));
         byte[] original = Files.readAllBytes(file);
         rejectUnchanged(dir.resolve("a53ae532-f4ef-813b-892f-88ea9d938455.dat_old"), "unclaimed");
         assertArrayEquals(original, Files.readAllBytes(file));
@@ -466,7 +468,7 @@ class LocalRegistrationTest {
     }
 
     @Test void lostDirectoryDoesNotOrphanAnExistingBody() throws IOException {
-        Path dir = Files.createDirectories(world.resolve(LevelResource.PLAYER_DATA_DIR.id()));
+        Path dir = Files.createDirectories(world.resolve(WorldApi.directory(LevelResource.PLAYER_DATA_DIR)));
         Path data = dir.resolve("a53ae532-f4ef-813b-892f-88ea9d938455.dat");
         rejectUnchanged(data, "unclaimed");
         assertTrue(Files.notExists(world.resolve("minebot")));
@@ -506,7 +508,7 @@ class LocalRegistrationTest {
             inventory.add(stack);
             tag.put("Inventory", inventory);
             save.stamp(tag, false);
-            Path data = Files.createDirectories(world.resolve(LevelResource.PLAYER_DATA_DIR.id()));
+            Path data = Files.createDirectories(world.resolve(WorldApi.directory(LevelResource.PLAYER_DATA_DIR)));
             NbtIo.writeCompressed(tag, data.resolve(binding.body() + ".dat"));
             save.confirm(tag, false);
             return binding;
@@ -519,9 +521,9 @@ class LocalRegistrationTest {
         Path file = open("MineBot");
         var binding = loggedOut(file);
         String folder = switch (kind) {
-            case "advancements" -> LevelResource.PLAYER_ADVANCEMENTS_DIR.id();
-            case "backup" -> LevelResource.PLAYER_DATA_DIR.id();
-            default -> LevelResource.PLAYER_STATS_DIR.id();
+            case "advancements" -> WorldApi.directory(LevelResource.PLAYER_ADVANCEMENTS_DIR);
+            case "backup" -> WorldApi.directory(LevelResource.PLAYER_DATA_DIR);
+            default -> WorldApi.directory(LevelResource.PLAYER_STATS_DIR);
         };
         String name = kind.equals("legacy") ? binding.name() : binding.body().toString();
         var dir = Files.createDirectories(world.resolve(folder));
@@ -548,8 +550,15 @@ class LocalRegistrationTest {
         assertEquals(file, open("MineBot"));
     }
 
+    private static List<String> playerDirectories() {
+        return List.of(WorldApi.directory(LevelResource.PLAYER_OLD_DATA_DIR),
+                WorldApi.directory(LevelResource.PLAYER_DATA_DIR),
+                WorldApi.directory(LevelResource.PLAYER_STATS_DIR),
+                WorldApi.directory(LevelResource.PLAYER_ADVANCEMENTS_DIR));
+    }
+
     @ParameterizedTest
-    @ValueSource(strings = {"players", "players/stats", "players/advancements"})
+    @MethodSource("playerDirectories")
     void invalidPlayerDirectoryChainCannotInitialize(String directory) throws IOException {
         var path = world.resolve(directory);
         Files.createDirectories(path.getParent());

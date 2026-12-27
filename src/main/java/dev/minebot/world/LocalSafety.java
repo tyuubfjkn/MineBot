@@ -1,6 +1,7 @@
 package dev.minebot.world;
 
 import dev.minebot.carpet.CarpetBody;
+import dev.minebot.compat.WorldApi;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -13,7 +14,7 @@ import net.minecraft.tags.FluidTags;
 import net.minecraft.world.entity.item.FallingBlockEntity;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CampfireBlock;
-import net.minecraft.world.level.block.SpeleothemBlock;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
@@ -88,8 +89,8 @@ final class LocalSafety {
 
     static boolean hanging(ServerPlayer bot, BlockPos support) {
         var below = bot.level().getBlockState(support.below());
-        return below.getBlock() instanceof SpeleothemBlock
-                && below.getValue(SpeleothemBlock.TIP_DIRECTION) == Direction.DOWN;
+        return WorldApi.isSpeleothem(below.getBlock())
+                && below.getValue(BlockStateProperties.VERTICAL_DIRECTION) == Direction.DOWN;
     }
 
     static boolean belowSpike(ServerPlayer player, BlockPos pos, AABB box) {

@@ -3,6 +3,7 @@ package dev.minebot.display;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.carpet.CarpetBody;
+import dev.minebot.compat.WorldApi;
 import dev.minebot.mixin.DisplaySettings;
 import dev.minebot.mixin.DisplayText;
 import dev.minebot.survival.Needs;
@@ -24,7 +25,6 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.EntityAttachment;
-import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
@@ -93,7 +93,7 @@ public final class OverheadStatus {
 
         Label(ServerPlayer bot) {
             this.bot = bot;
-            entity = new Display.TextDisplay(EntityTypes.TEXT_DISPLAY, bot.level());
+            entity = new Display.TextDisplay(WorldApi.textDisplay(), bot.level());
             // Vanilla flags default to zero, including FLAG_SEE_THROUGH.
             ((DisplaySettings) entity).minebot$billboard(Display.BillboardConstraints.CENTER);
         }
@@ -159,7 +159,7 @@ public final class OverheadStatus {
                 } else {
                     viewers.put(viewer, connection);
                     connection.send(new ClientboundAddEntityPacket(entity.getId(), entity.getUUID(),
-                            anchor.x, anchor.y, anchor.z, 0, 0, EntityTypes.TEXT_DISPLAY, 0, Vec3.ZERO, 0));
+                            anchor.x, anchor.y, anchor.z, 0, 0, entity.getType(), 0, Vec3.ZERO, 0));
                     connection.send(new ClientboundSetEntityDataPacket(entity.getId(),
                             entity.getEntityData().getNonDefaultValues()));
                 }

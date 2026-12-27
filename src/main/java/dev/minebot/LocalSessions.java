@@ -4,6 +4,7 @@ import dev.minebot.bot.LocalRegistration;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.carpet.CarpetBody;
 import dev.minebot.command.Envelope;
+import dev.minebot.compat.WorldApi;
 import dev.minebot.mixin.ListenerConnection;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -44,7 +45,9 @@ final class LocalSessions {
         this.skins = skins;
         world = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
         host = new NameAndId(server.getSingleplayerProfile());
-        originalOwner = server.getWorldData().getSinglePlayerUUID();
+        // An absent saved player may use the host. An unreadable saved identity disables this session.
+        originalOwner = WorldApi.originalOwner(server.getWorldData(), host.id()).orElse(null);
+        disabled = originalOwner == null;
     }
 
     static final class HostLink<C> {

@@ -2,6 +2,7 @@ package dev.minebot.bot;
 
 import dev.minebot.bot.BotRegistry.Binding;
 import dev.minebot.carpet.CarpetBody;
+import dev.minebot.compat.WorldApi;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Path;
@@ -59,7 +60,7 @@ public final class SurvivalRestore {
             throw new IllegalStateException("Inventory rule changed since death");
         var problems = new ProblemReporter.Collector();
         bot.load(TagValueInput.create(problems, bot.registryAccess(), tag));
-        if (problems.hasAnyProblems() || !CarpetBody.matches(bot, binding)
+        if (WorldApi.hasProblems(problems) || !CarpetBody.matches(bot, binding)
                 || bot.gameMode() != GameType.SURVIVAL || !bot.isAlive()
                 || bot.getHealth() != tag.getFloatOr("Health", -1)
                 || bot.getFoodData().getFoodLevel() != tag.getIntOr("foodLevel", -1)
@@ -106,7 +107,7 @@ public final class SurvivalRestore {
         var state = LIVE.get(bot);
         if (state == null || !state.removing) return;
         state.expected = null;
-        if (problems.hasAnyProblems() || !CarpetBody.matches(bot, state.binding)
+        if (WorldApi.hasProblems(problems) || !CarpetBody.matches(bot, state.binding)
                 || bot.gameMode() != GameType.SURVIVAL || !(bot.getHealth() > 0)
                 || state.keepOnDeath == null && !bot.isAlive()
                 || Boolean.FALSE.equals(state.keepOnDeath) && !bot.getInventory().isEmpty()) return;
