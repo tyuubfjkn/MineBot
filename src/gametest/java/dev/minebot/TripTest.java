@@ -136,6 +136,7 @@ public final class TripTest {
         sealedStance(seq);
         seq.thenExecute(this::invalidBridgeOnConfirm);
         vetoedMining(seq);
+        interruptedBeforePickup(seq);
         var warnings = new ArrayList<String>();
         interruptedMining(seq, false, warnings);
         interruptedMining(seq, true, warnings);
@@ -293,6 +294,62 @@ public final class TripTest {
                 && owner.literals.getFirst().contains("fall") && owner.literals.getFirst().contains("Mined 0 of 1")
                 && owner.literals.getFirst().contains("Collected 0 items"),
                 mode + " expected one private cancellation receipt: " + owner.literals);
+    }
+
+    private void interruptedBeforePickup(GameTestSequence seq) {
+        var position = new AtomicReference<Vec3>();
+        seq.thenExecute(() -> {
+            prepare(3);
+            bot.getInventory().setItem(5, new ItemStack(Items.RAW_IRON, 5));
+            owner.literals.clear();
+            visitor.literals.clear();
+            install(3);
+        }).thenWaitUntil(() -> test.assertTrue(bot.level().isEmptyBlock(ore), slot.status()))
+                .thenExecute(() -> {
+                    test.assertTrue(slot.active().isPresent(), "Mining ended before the first pickup");
+                    test.assertValueEqual(slot.plan(), List.of(new Step("mine_iron", "pointed", 3), RETURN, DELIVER),
+                            "Missing return and delivery steps");
+                    checkUncollectedIron();
+                    position.set(bot.position());
+                    visitor.player.snapTo(Vec3.atBottomCenterOf(ore.west().above()), 0, 0);
+                }).thenExecuteAfter(1, () -> {
+                    checkPickupCancellation(position.get());
+                    visitor.player.snapTo(Vec3.atBottomCenterOf(ore.south(4).west(5)), 0, 0);
+                }).thenExecuteFor(199, () -> checkPickupCancellation(position.get())).thenExecute(() -> {
+                    checkPickupCancellation(position.get());
+                    command("resume", 0);
+                });
+    }
+
+    private void checkPickupCancellation(Vec3 position) {
+        test.assertValueEqual(slot.outcome().state(), State.CANCELLED, "Stop before pickup: " + slot.status());
+        test.assertTrue(slot.active().isEmpty() && slot.plan().isEmpty() && slot.pause().isEmpty()
+                && slot.pending().isEmpty() && bot.zza == 0, "Continued mining or walking to the drop");
+        test.assertTrue(bot.position().distanceToSqr(position) < 1e-6, "Moved after the visitor arrived");
+        test.assertValueEqual(owner.literals, List.of(
+                "MineBot · Mining up to 3 iron ore.",
+                "MineBot stopped because the footing could give way. Mined 1 of 3. Collected 0 items."),
+                "Expected one private receipt before pickup");
+        test.assertValueEqual(visitor.literals, List.of("Watch out! the footing could give way."),
+                "Expected one anonymous warning without progress");
+        checkUncollectedIron();
+    }
+
+    private void checkUncollectedIron() {
+        test.assertValueEqual(slot.outcome().completed(), 1, "First ore broken");
+        test.assertTrue(bot.level().isEmptyBlock(ore) && bot.level().getBlockState(ore.west()).is(Blocks.IRON_ORE)
+                && bot.level().getBlockState(ore.east()).is(Blocks.IRON_ORE), "Expected only the first ore removed");
+        test.assertTrue(bot.getMainHandItem().is(Items.IRON_PICKAXE) && bot.getMainHandItem().getDamageValue() == 1,
+                "Expected one use of the pickaxe");
+        var drops = bot.level().getEntitiesOfClass(ItemEntity.class, new AABB(ore).inflate(8),
+                item -> item.getItem().is(Items.RAW_IRON));
+        test.assertTrue(drops.size() == 1 && drops.getFirst().getItem().getCount() == 1, "Expected one loose raw iron");
+        test.assertValueEqual(bot.getInventory().countItem(Items.RAW_IRON), 5, "Changed original stock");
+        test.assertValueEqual(bot.getHealth(), bot.getMaxHealth(), "Bot hurt during mining");
+        for (var player : List.of(owner.player, visitor.player)) {
+            test.assertValueEqual(player.getInventory().countItem(Items.RAW_IRON), 0, "Player picked up the drop");
+            test.assertValueEqual(player.getHealth(), player.getMaxHealth(), "Player hurt during mining");
+        }
     }
 
     private void interruptedMining(GameTestSequence seq, boolean damage, List<String> warnings) {
