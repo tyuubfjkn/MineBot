@@ -45,7 +45,7 @@
   "minebot.model.auth": "Authentication failed",
   "minebot.model.rate": "Rate limited",
   "minebot.model.failed": "Connection failed",
-  "minebot.model.warning": "This session only. Tests use the active setup. Tests and requests may incur charges.",
+  "minebot.model.warning": "This session only. Tests use the active setup.\nTests and requests use quota and may cost money.",
   "minebot.model.endpoint": "HTTPS URL",
   "minebot.model.name": "Model ID",
   "minebot.model.key": "API key",
