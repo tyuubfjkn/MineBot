@@ -1,8 +1,6 @@
 package dev.minebot.client;
 
 import java.util.List;
-import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingContext;
-import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.ServerboundPlayChannelEvents;
 import net.fabricmc.fabric.api.client.screen.v1.Screens;
 import net.minecraft.client.KeyMapping;
@@ -14,14 +12,7 @@ final class ClientApi {
     private ClientApi() {}
 
     static KeyMapping registerPanelKey(KeyMapping key) {
-        return KeyMappingHelper.registerKeyMapping(key, new KeyMappingContext() {
-            @Override public boolean isActive(Minecraft mc) {
-                return KeyMappingContext.IN_GAME.isActive(mc) && MineBotClient.current(mc, mc.getConnection()) != null;
-            }
-            @Override public boolean conflicts(KeyMappingContext other) {
-                return other == this || KeyMappingContext.IN_GAME.conflicts(other);
-            }
-        });
+        return PanelKeys.register(key);
     }
 
     static void watchChannels() {
