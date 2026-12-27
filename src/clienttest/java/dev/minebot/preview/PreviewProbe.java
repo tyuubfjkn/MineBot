@@ -29,6 +29,7 @@ import net.minecraft.server.permissions.Permissions;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameType;
@@ -37,6 +38,7 @@ import net.minecraft.world.level.LevelSettings;
 import net.minecraft.world.level.WorldDataConfiguration;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.gamerules.GameRules;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.WorldOptions;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
 import net.minecraft.world.level.portal.TeleportTransition;
@@ -65,7 +67,7 @@ public final class PreviewProbe implements ClientModInitializer {
     private static final String A = "MineBotProbeA";
     private static final String B = "MineBotProbeB";
     private static final int ROUNDS = 10;
-    private static final Vec3 CLEARING = new Vec3(61.5, 66, 48.5);
+    private static final String PRIVATE_ONLY = "Use MineBot in a private singleplayer Survival Overworld.";
     // Invoke only the installed pre-publication handler. Never call the networking method itself.
     private static void beforeLan(MinecraftServer server) throws ReflectiveOperationException {
         var target = (IntegratedServer) server;
@@ -97,6 +99,7 @@ public final class PreviewProbe implements ClientModInitializer {
     private volatile Vec3 deathSite;
     private Vec3 origin;
     private volatile Vec3 saved;
+    private volatile Vec3 clearing;
     private Vec3 returnPoint; // Server thread only.
     private String replies = "";
 
@@ -391,7 +394,7 @@ public final class PreviewProbe implements ClientModInitializer {
             }
             case BLOCKED -> {
                 check(b == null, "admitted after pre-publication shutdown");
-                if (age >= 40 && !replies.isBlank()) finish(mc, null);
+                if (age >= 40 && replies.lines().anyMatch(PRIVATE_ONLY::equals)) finish(mc, null);
             }
             case FINISH -> {
                 if (b == null && age >= 8) finish(mc, null);
@@ -414,18 +417,23 @@ public final class PreviewProbe implements ClientModInitializer {
                 advance(Phase.AIR);
             }
             case AIR -> {
-                if (f.host.y() > 120 && mc.player.getY() > 120) command(mc, "MineBot {join}", Phase.NO_FLOOR);
+                if (clearing == null || !aboveClearing(f.host) || !aboveClearing(mc.player.position())) return;
+                // Gravity sync can arrive after teleport. Stop any residual descent while waiting for the refusal.
+                mc.player.setDeltaMovement(Vec3.ZERO);
+                log("no-floor host server=" + f.host + " client=" + mc.player.position());
+                command(mc, "MineBot {join}", Phase.NO_FLOOR);
             }
             case NO_FLOOR -> {
-                check(b == null && f.host.y() > 120, "unsafe admission or unstable no-floor fixture");
+                check(b == null && aboveClearing(f.host) && aboveClearing(mc.player.position()),
+                        "unsafe admission or unstable no-floor fixture");
                 if (!replies.contains("Try open ground")) return;
                 request.set(Fixture.CLEARING);
                 advance(Phase.CLEARING);
             }
             case CLEARING -> {
                 check(b == null, "late join after no-floor rejection");
-                if (age < 8 || f.host.distanceTo(CLEARING) > 0.01 || mc.player.position().distanceTo(CLEARING) > 0.01
-                        || !mc.player.onGround()) return;
+                if (age < 8 || f.host.distanceTo(clearing) > 0.01 || mc.player.position().distanceTo(clearing) > 0.01
+                        || !mc.player.onGround() || !openPair(mc.level, BlockPos.containing(clearing), mc.player)) return;
                 log("client host on natural clearing " + floor(mc.level, f.host));
                 command(mc, "MineBot {join}", Phase.JOIN);
             }
@@ -493,6 +501,43 @@ public final class PreviewProbe implements ClientModInitializer {
         }
     }
 
+    private boolean aboveClearing(Vec3 position) {
+        return position.subtract(clearing).horizontalDistanceSqr() < 0.0001 && position.y() > clearing.y() + 32;
+    }
+
+    private static Vec3 findClearing(ServerPlayer host) {
+        var level = host.level();
+        for (var column : BlockPos.spiralAround(host.blockPosition(), 32, Direction.EAST, Direction.SOUTH)) {
+            if (!level.isLoaded(column)) continue;
+            var feet = column.atY(level.getHeight(Heightmap.Types.WORLD_SURFACE, column));
+            if (feet.getY() + 50 > level.getMaxY() || !openPair(level, feet, host)) continue;
+            // The rejection case must have no nearby ledge, even next to cliffs or tall trees.
+            boolean clear = true;
+            for (var near : BlockPos.spiralAround(feet, 4, Direction.EAST, Direction.SOUTH)) {
+                if (!level.isLoaded(near) || level.getHeight(Heightmap.Types.WORLD_SURFACE, near) > feet.getY() + 24) {
+                    clear = false;
+                    break;
+                }
+            }
+            if (clear) return Vec3.atBottomCenterOf(feet);
+        }
+        throw new IllegalStateException("no loaded natural grass pair within 32 blocks of " + host.blockPosition());
+    }
+
+    private static boolean openPair(Level level, BlockPos feet, Player host) {
+        // A strict grass-only floor excludes leaves, liquids and hazardous surfaces. Keep the east spot for join.
+        for (var pos : new BlockPos[] {feet, feet.east()}) {
+            if (!level.isLoaded(pos) || !level.isEmptyBlock(pos) || !level.isEmptyBlock(pos.above())
+                    || !level.isEmptyBlock(pos.above(2))) return false;
+            var floor = pos.below();
+            var state = level.getBlockState(floor);
+            if (!state.is(Blocks.GRASS_BLOCK) || !state.isFaceSturdy(level, floor, Direction.UP)
+                    || !state.isCollisionShapeFullBlock(level, floor)
+                    || !level.getEntities(host, new AABB(pos).expandTowards(0, 1, 0)).isEmpty()) return false;
+        }
+        return true;
+    }
+
     private static String floor(Level level, Vec3 position) {
         var feet = BlockPos.containing(position);
         var floor = feet.below();
@@ -552,21 +597,18 @@ public final class PreviewProbe implements ClientModInitializer {
             check(host.gameMode() == GameType.SURVIVAL && players.isOp(host.nameAndId()) == cheats,
                     "unexpected survival host permissions");
             if (request.compareAndSet(Fixture.AIR, null)) {
-                // A deterministic negative case high above the clearing, independent of the random spawn.
                 check(host.level() == server.overworld() && bot == null && !host.level().isFlat(), "unexpected spawn");
+                clearing = findClearing(host);
+                log("server selected natural grass pair " + clearing);
                 host.setNoGravity(true);
                 host.setDeltaMovement(Vec3.ZERO);
-                host.teleportTo(CLEARING.x(), 128, CLEARING.z());
+                host.teleportTo(clearing.x(), clearing.y() + 48, clearing.z());
             } else if (request.compareAndSet(Fixture.CLEARING, null)) {
                 var level = host.level();
-                var feet = BlockPos.containing(CLEARING);
-                log("server host clearing " + floor(level, CLEARING));
-                check(level.getBlockState(feet.below()).is(Blocks.GRASS_BLOCK)
-                        && Direction.Plane.HORIZONTAL.stream().map(feet::relative).anyMatch(p -> level.isLoaded(p)
-                        && level.isEmptyBlock(p) && level.isEmptyBlock(p.above())
-                        && level.getBlockState(p.below()).isCollisionShapeFullBlock(level, p.below())),
-                        "missing natural grass clearing");
-                host.teleportTo(CLEARING.x(), CLEARING.y(), CLEARING.z());
+                check(openPair(level, BlockPos.containing(clearing), host), "natural grass pair no longer safe");
+                log("server host clearing " + floor(level, clearing));
+                host.setDeltaMovement(Vec3.ZERO);
+                host.teleportTo(clearing.x(), clearing.y(), clearing.z());
                 host.setNoGravity(false);
                 host.resetFallDistance();
             } else if (request.compareAndSet(Fixture.BACK, null)) {
