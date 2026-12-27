@@ -4,6 +4,7 @@ import dev.minebot.bot.SessionManager;
 import dev.minebot.bot.SurvivalRestore;
 import dev.minebot.carpet.CarpetBody;
 import dev.minebot.command.AiCommand;
+import dev.minebot.panel.PanelServer;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -109,6 +110,7 @@ public final class MineBot implements ModInitializer {
             deactivate(server);
         });
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> ready = false);
+        PanelServer.init();
     }
 
     /** A physical client with no reliable host profile must never open the server's provider or registry. */
