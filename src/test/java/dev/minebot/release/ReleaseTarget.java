@@ -18,11 +18,13 @@ record ReleaseTarget(String minecraft, int javaVersion, String loader, String ap
 
     static ReleaseTarget read(Properties options) throws IOException {
         String target = options.getProperty("minebot.target", "");
-        Path output = switch (target) {
-            case "26.4" -> Path.of("build");
-            case "26.4.1", "1.21.11", "26.3" -> Path.of("targets", target, "build");
+        var groups = switch (target) {
+            case "26.4", "26.4.1" -> List.of("modern", "current");
+            case "26.3", "26.2" -> List.of("modern", "classic", "26.3");
+            case "1.21.11" -> List.of("classic", "legacy");
             default -> throw new IllegalStateException("Unsupported release target " + target);
         };
+        Path output = target.equals("26.4") ? Path.of("build") : Path.of("targets", target, "build");
         output = output.toAbsolutePath();
         Path mod = output.resolve("libs/minebot.jar");
         boolean legacy = target.equals("1.21.11");
@@ -62,10 +64,7 @@ record ReleaseTarget(String minecraft, int javaVersion, String loader, String ap
         }
         var sources = new java.util.ArrayList<Path>();
         sources.add(Path.of("src/main/java"));
-        if (!legacy) sources.add(Path.of("src/targets/modern/java"));
-        if (legacy || target.equals("26.3")) sources.add(Path.of("src/targets/classic/java"));
-        String variant = legacy ? "legacy" : target.equals("26.3") ? "26.3" : "current";
-        sources.add(Path.of("src/targets", variant, "java"));
+        groups.forEach(group -> sources.add(Path.of("src/targets", group, "java")));
         return new ReleaseTarget(target, javaVersion, lock.getProperty("loader"), lock.getProperty("api"),
                 lock.getProperty("carpet"), output, mod, List.copyOf(sources), remap);
     }

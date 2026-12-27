@@ -17,7 +17,14 @@ plugins {
 
 def targetVersion = providers.gradleProperty('target').getOrElse('26.4')
 def legacy = targetVersion == '1.21.11'
-if (!legacy && !(targetVersion in ['26.4', '26.4.1', '26.3'])) {
+def groups = [
+    '26.4': ['modern', 'current'],
+    '26.4.1': ['modern', 'current'],
+    '26.3': ['modern', 'classic', '26.3'],
+    '26.2': ['modern', 'classic', '26.3'],
+    '1.21.11': ['classic', 'legacy']
+][targetVersion]
+if (groups == null) {
     throw new GradleException("Unsupported Minecraft target: ${targetVersion}")
 }
 def projectPath = layout.projectDirectory.asFile.toPath()
@@ -44,7 +51,8 @@ def pins = new Properties()
 Files.newBufferedReader(lockFile).withCloseable { pins.load(it) }
 def carpetPrefix = legacy ? "fabric-carpet-${targetVersion}" : 'fabric-carpet'
 def carpetTagPrefix = legacy ? '' : 'v'
-def validCarpet = targetVersion == '26.3' ? pins.carpet == '26.3+v260915' : pins.carpet ==~ /\d+\.\d+\.\d+\+v\d+/
+def twoPartCarpet = ['26.3': '26.3+v260915', '26.2': '26.2+v260616'][targetVersion]
+def validCarpet = twoPartCarpet != null ? pins.carpet == twoPartCarpet : pins.carpet ==~ /\d+\.\d+\.\d+\+v\d+/
 if (pins.minecraft != targetVersion || pins.java != (legacy ? '21' : '25') || !(pins.loader ==~ /\d+\.\d+\.\d+/)
         || !(pins.api ==~ /\d+\.\d+\.\d+\+\d+(\.\d+)+/) || !pins.api.endsWith("+${targetVersion}")
         || !validCarpet || pins.carpetTag != "${carpetTagPrefix}${pins.carpet.tokenize('+').first()}"
@@ -202,8 +210,6 @@ if (legacy) {
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(25)
 // Select whole source roots. The same relative source must never shadow a different variant.
-def groups = legacy ? ['classic', 'legacy']
-        : targetVersion == '26.3' ? ['modern', 'classic', '26.3'] : ['modern', 'current']
 def targetSources = { String kind -> groups.collect { "src/targets/${it}/${kind}" } }
 sourceSets.main.java.srcDir(rootProject.file('shared/src/main/java'))
 sourceSets.main.java.srcDirs(targetSources('java'))

@@ -43,6 +43,23 @@ class DistributionTest {
         }
     }
 
+    @Test void release262SharesSourcesWith263ButKeepsItsOwnDependenciesAndOutput() throws IOException {
+        Path output = Path.of("targets/26.2/build").toAbsolutePath();
+        var options = new Properties();
+        options.setProperty("minebot.target", "26.2");
+        options.setProperty("minebot.output", output.toString());
+        options.setProperty("minebot.mod", output.resolve("libs/minebot.jar").toString());
+        options.setProperty("minebot.devMod", options.getProperty("minebot.mod"));
+        var target = ReleaseTarget.read(options);
+        assertEquals(output, target.output());
+        assertEquals(25, target.javaVersion());
+        assertNull(target.remap());
+        assertEquals("0.161.2+26.2", target.api());
+        assertEquals("26.2+v260616", target.carpet());
+        assertEquals(List.of(Path.of("src/main/java"), Path.of("src/targets/modern/java"),
+                Path.of("src/targets/classic/java"), Path.of("src/targets/26.3/java")), target.sourceRoots());
+    }
+
     @Test void legacyRequiresDistinctDevelopmentAndReferenceOutputs() throws IOException {
         Path output = Path.of("targets/1.21.11/build").toAbsolutePath();
         var options = new Properties();
@@ -63,7 +80,7 @@ class DistributionTest {
         if (!TARGET.equals("1.21.11")) {
             var roots = switch (TARGET) {
                 case "26.4", "26.4.1" -> List.of("modern", "current");
-                case "26.3" -> List.of("modern", "classic", "26.3");
+                case "26.3", "26.2" -> List.of("modern", "classic", "26.3");
                 default -> throw new AssertionError("Missing release roots for " + TARGET);
             };
             var expected = new java.util.ArrayList<>(List.of(Path.of("src/main/java")));
