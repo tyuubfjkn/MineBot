@@ -32,6 +32,7 @@ public final class TaskSlot {
     private Ticket candidate;
     private Ticket pending;
     private boolean pendingEffects;
+    private boolean pendingWork;
     private Runnable onDiscard;
     private String requestFailure = "";
     private Ticket executing;
@@ -98,15 +99,28 @@ public final class TaskSlot {
         candidateTarget = null;
         pending = ticket;
         pendingEffects = hasEffects(steps);
+        pendingWork = steps.isEmpty() || hasWork(steps); // begin() has no allowlist yet.
         pendingOrder = stats.order();
         if (executing != null && !(outcome.state() == State.RUNNING && plan.size() == 1
                 && "follow".equals(plan.getFirst().action()))) retirePlan(State.CANCELLED, "interrupted");
         return ticket.equals(pending);
     }
 
+    /** Invalidate even a later construction step, without stopping an independent walk or handoff. */
+    public void revokeWork() {
+        requireThread();
+        clearCandidate();
+        if (pendingWork || pendingTarget != null) discardPending();
+        if (hasWork(plan)) retirePlan(State.CANCELLED, "work area closed");
+    }
+
     private static boolean hasEffects(List<Step> steps) {
+        return hasWork(steps) || steps.stream().anyMatch(step -> "deliver".equals(step.action()));
+    }
+
+    private static boolean hasWork(List<Step> steps) {
         return steps.stream().anyMatch(step -> switch (step.action()) {
-            case "mine_iron", "bridge", "bridge_preview", "deliver" -> true;
+            case "mine_iron", "bridge", "bridge_preview" -> true;
             default -> false;
         });
     }
@@ -161,6 +175,7 @@ public final class TaskSlot {
     private Runnable clearRequest() {
         pending = null;
         pendingEffects = false;
+        pendingWork = false;
         requestFailure = "";
         var action = onDiscard;
         onDiscard = null;

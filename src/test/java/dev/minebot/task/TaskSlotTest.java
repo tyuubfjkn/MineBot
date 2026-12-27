@@ -16,6 +16,67 @@ class TaskSlotTest {
     private final List<Step> bridge = List.of(new Step("bridge", "pointed", 3));
     private final TaskSlot slot = new TaskSlot(id, () -> {});
 
+    @Test void revokeWorkCancelsBridgeConfirmationSupplyPauseAndFutureConstruction() {
+        var waiting = slot.begin(UUID.randomUUID());
+        assertTrue(slot.accept(waiting, bridge));
+        assertTrue(slot.awaitConfirmation(waiting));
+        slot.revokeWork();
+        assertFalse(slot.confirmBridge(waiting));
+        var owner = UUID.randomUUID();
+        var blocked = slot.begin(UUID.randomUUID());
+        assertTrue(slot.accept(blocked, bridge));
+        assertTrue(slot.pauseForSupplies(blocked, owner, 1, left -> Needs.bridge(left, 0), () -> true));
+        var pause = slot.pause().orElseThrow();
+        slot.revokeWork();
+        assertFalse(pause.recheck());
+        assertTrue(slot.active().isEmpty());
+        var trip = slot.begin(UUID.randomUUID());
+        assertTrue(slot.accept(trip, List.of(new Step("return_to_owner", "owner", 0),
+                new Step("mine_iron", "pointed", 1))));
+        slot.revokeWork();
+        assertTrue(slot.plan().isEmpty());
+        assertFalse(slot.isCurrent(trip));
+    }
+
+    @Test void revokeWorkDropsTargetAndDelayedReplyButKeepsFollow() {
+        var active = slot.begin(UUID.randomUUID());
+        assertTrue(slot.accept(active, follow));
+        var pending = slot.prepare(UUID.randomUUID());
+        var retired = new ArrayList<String>();
+        assertTrue(slot.trackTarget(pending, () -> retired.add("target")));
+        assertTrue(slot.promote(pending, List.of(new Step("bridge_preview", "pointed", 3))));
+        assertTrue(slot.onDiscard(pending, () -> retired.add("request")));
+        var candidate = slot.prepare(UUID.randomUUID());
+        assertTrue(slot.trackTarget(candidate, () -> retired.add("candidate")));
+        slot.revokeWork();
+        slot.revokeWork();
+        assertEquals(3, retired.size());
+        assertTrue(retired.containsAll(List.of("request", "target", "candidate")));
+        assertFalse(slot.promote(candidate, bridge));
+        assertFalse(slot.accept(pending, bridge));
+        assertTrue(slot.isCurrent(active));
+    }
+
+    @Test void revokeWorkKeepsDeliveryEvenAfterMining() {
+        var mine = new Step("mine_iron", "pointed", 1);
+        var interrupted = slot.prepare(UUID.randomUUID());
+        assertTrue(slot.promote(interrupted, List.of(mine)));
+        slot.revokeWork();
+        assertFalse(slot.accept(interrupted, List.of(mine)));
+        var ticket = slot.begin(UUID.randomUUID());
+        assertTrue(slot.trackTarget(ticket, () -> {}));
+        var give = new Step("deliver", "owner", 0);
+        assertTrue(slot.accept(ticket, List.of(mine, give)));
+        assertTrue(slot.finish(ticket, Outcome.State.DONE, "mined"));
+        var delivery = slot.active().orElseThrow();
+        slot.revokeWork();
+        assertTrue(slot.isCurrent(delivery));
+        var pending = slot.prepare(UUID.randomUUID());
+        assertTrue(slot.promote(pending, List.of(give)));
+        slot.revokeWork();
+        assertTrue(slot.accept(pending, List.of(give)));
+    }
+
     @Test void onlyAnActualInitialCancellationReportsItsReasonOnce() {
         var ticket = slot.begin(UUID.randomUUID());
         var owner = UUID.randomUUID();

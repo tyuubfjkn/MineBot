@@ -1,7 +1,11 @@
 package dev.minebot.world;
 
+import dev.minebot.MineBot;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
+import dev.minebot.task.TaskSlot;
+import java.util.LinkedHashMap;
+import java.util.function.Consumer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.GameType;
@@ -11,10 +15,53 @@ import net.minecraft.world.phys.AABB;
 public final class WorkZone {
     private final SessionManager sessions;
     private final WorkPolicy policy;
+    private final LocalWorkArea<ServerPlayer> area;
 
     public WorkZone(SessionManager sessions, WorkPolicy policy) {
+        this(sessions, policy, id -> sessions.task(id).ifPresent(TaskSlot::revokeWork));
+    }
+
+    public WorkZone(SessionManager sessions, WorkPolicy policy, Consumer<BotId> cancel) {
         this.sessions = sessions;
         this.policy = policy;
+        area = new LocalWorkArea<>(System::nanoTime, cancel);
+    }
+
+    private boolean localOwner(ServerPlayer owner) {
+        return MineBot.localOwner(owner) && MineBot.sessions(owner.level().getServer()).orElse(null) == sessions;
+    }
+
+    private void requireOwner(ServerPlayer owner) {
+        if (!localOwner(owner)) throw new IllegalArgumentException("Local owner required.");
+    }
+
+    public String preview(ServerPlayer owner) {
+        requireOwner(owner);
+        var dimension = owner.level().dimension().identifier().toString();
+        var members = new LinkedHashMap<BotId, String>();
+        var registry = sessions.registry();
+        for (var id : registry.resolve(owner.getUUID(), "all")) {
+            String name = registry.displayName(owner.getUUID(), id);
+            if (name.codePointCount(0, name.length()) > 24)
+                name = name.substring(0, name.offsetByCodePoints(0, 24)) + "…";
+            members.put(id, name);
+        }
+        return area.preview(owner, owner.getUUID(), dimension, owner.blockPosition().below(), members);
+    }
+
+    public void confirm(ServerPlayer owner) {
+        requireOwner(owner);
+        area.confirm(owner, owner.getUUID(), owner.level().dimension().identifier().toString());
+    }
+
+    public void revoke() { area.revoke(); }
+
+    public void tick() { area.tick(this::localOwner); }
+
+    public String status(ServerPlayer owner) {
+        requireOwner(owner);
+        tick();
+        return area.status();
     }
 
     public boolean permits(BotId bot, BlockPos pos) {
@@ -23,15 +70,21 @@ public final class WorkZone {
         var owner = sessions.owner(bot).orElse(null);
         if (body == null || owner == null || !WorldWatch.together(body, owner)) return false;
         var level = body.level();
-        return policy.contains(level.dimension().identifier().toString(), pos.getX(), pos.getY(), pos.getZ())
-                && WorldWatch.loaded(level, new AABB(pos)) && allowed(owner, pos) && allowed(body, pos)
-                && !level.getBlockState(pos).hasBlockEntity();
+        var server = level.getServer();
+        var dimension = level.dimension().identifier().toString();
+        boolean local = !server.isDedicatedServer() && server.getSingleplayerProfile() != null;
+        if (local) {
+            if (!localOwner(owner)) return false;
+        } else if (!policy.contains(dimension, pos.getX(), pos.getY(), pos.getZ())) return false;
+        return WorldWatch.loaded(level, new AABB(pos)) && allowed(owner, pos, local) && allowed(body, pos, false)
+                && !level.getBlockState(pos).hasBlockEntity()
+                && (!local || area.permits(owner, owner.getUUID(), dimension, bot, pos));
     }
 
-    private static boolean allowed(ServerPlayer player, BlockPos pos) {
+    private static boolean allowed(ServerPlayer player, BlockPos pos, boolean verifiedLocalOwner) {
         var level = player.level();
         return player.gameMode() == GameType.SURVIVAL && player.mayBuild()
-                && !level.getServer().getPlayerList().isOp(player.nameAndId())
+                && (verifiedLocalOwner || !level.getServer().getPlayerList().isOp(player.nameAndId()))
                 && player.mayInteract(level, pos);
     }
 }
