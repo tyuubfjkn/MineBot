@@ -40,11 +40,11 @@ public final class WorldApi {
     }
 
     public static boolean hasProblems(ProblemReporter.Collector problems) {
-        return !problems.isEmpty();
+        return PlayerApi.hasProblems(problems);
     }
 
     public static CommonListenerCookie cookie(GameProfile profile, ClientInformation options) {
-        return new CommonListenerCookie(profile, 0, options, false);
+        return PlayerApi.cookie(profile, options);
     }
 
     public static boolean isBed(Block block) { return block instanceof BedBlock; }

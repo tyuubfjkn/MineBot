@@ -5,7 +5,6 @@ import java.util.Optional;
 import java.util.UUID;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.network.ClientDebugInfo;
 import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.util.Prediction;
 import net.minecraft.util.ProblemReporter;
@@ -21,7 +20,7 @@ import net.minecraft.world.level.block.SpeleothemBlock;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.level.storage.WorldData;
 
-/** Minecraft 26.4 world and player operations. */
+/** World and player operations shared by modern Minecraft targets. */
 public final class WorldApi {
     private WorldApi() {}
 
@@ -33,11 +32,11 @@ public final class WorldApi {
     }
 
     public static boolean hasProblems(ProblemReporter.Collector problems) {
-        return problems.hasAnyProblems();
+        return PlayerApi.hasProblems(problems);
     }
 
     public static CommonListenerCookie cookie(GameProfile profile, ClientInformation options) {
-        return new CommonListenerCookie(profile, 0, options, false, new ClientDebugInfo());
+        return PlayerApi.cookie(profile, options);
     }
 
     public static boolean isBed(Block block) { return block instanceof AbstractBedBlock; }
