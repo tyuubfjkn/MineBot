@@ -17,7 +17,7 @@ plugins {
 
 def targetVersion = providers.gradleProperty('target').getOrElse('26.4')
 def legacy = targetVersion == '1.21.11'
-if (!legacy && !(targetVersion in ['26.4', '26.4.1'])) {
+if (!legacy && !(targetVersion in ['26.4', '26.4.1', '26.3'])) {
     throw new GradleException("Unsupported Minecraft target: ${targetVersion}")
 }
 def projectPath = layout.projectDirectory.asFile.toPath()
@@ -44,9 +44,10 @@ def pins = new Properties()
 Files.newBufferedReader(lockFile).withCloseable { pins.load(it) }
 def carpetPrefix = legacy ? "fabric-carpet-${targetVersion}" : 'fabric-carpet'
 def carpetTagPrefix = legacy ? '' : 'v'
+def validCarpet = targetVersion == '26.3' ? pins.carpet == '26.3+v260915' : pins.carpet ==~ /\d+\.\d+\.\d+\+v\d+/
 if (pins.minecraft != targetVersion || pins.java != (legacy ? '21' : '25') || !(pins.loader ==~ /\d+\.\d+\.\d+/)
         || !(pins.api ==~ /\d+\.\d+\.\d+\+\d+(\.\d+)+/) || !pins.api.endsWith("+${targetVersion}")
-        || !(pins.carpet ==~ /\d+\.\d+\.\d+\+v\d+/) || pins.carpetTag != "${carpetTagPrefix}${pins.carpet.tokenize('+').first()}"
+        || !validCarpet || pins.carpetTag != "${carpetTagPrefix}${pins.carpet.tokenize('+').first()}"
         || pins.carpetFile != "${carpetPrefix}-${pins.carpet}"
         || !['api', 'loader', 'carpet'].every { pins[it + 'Sha256'] ==~ /[a-f0-9]{64}/ }
         || (legacy && (!(pins.intermediarySha256 ==~ /[a-f0-9]{64}/)

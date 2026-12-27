@@ -20,7 +20,7 @@ record ReleaseTarget(String minecraft, int javaVersion, String loader, String ap
         String target = options.getProperty("minebot.target", "");
         Path output = switch (target) {
             case "26.4" -> Path.of("build");
-            case "26.4.1", "1.21.11" -> Path.of("targets", target, "build");
+            case "26.4.1", "1.21.11", "26.3" -> Path.of("targets", target, "build");
             default -> throw new IllegalStateException("Unsupported release target " + target);
         };
         output = output.toAbsolutePath();
