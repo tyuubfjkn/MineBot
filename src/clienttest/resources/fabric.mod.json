@@ -1,14 +1,16 @@
 {
   "schemaVersion": 1,
   "id": "minebot-preview-probe",
-  "version": "1.0.0",
+  "version": "${version}",
   "name": "MineBot isolated client acceptance probe",
   "environment": "client",
   "entrypoints": {
     "client": ["dev.minebot.preview.PreviewProbe", "dev.minebot.preview.SurvivalProbe"]
   },
   "depends": {
-    "minecraft": "26.4",
-    "fabric-api": "*"
+    "java": ">=${java}",
+    "minecraft": "=${minecraft}",
+    "fabricloader": "=${loader}",
+    "fabric-api": "=${api}"
   }
 }

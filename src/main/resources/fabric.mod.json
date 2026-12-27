@@ -11,10 +11,10 @@
     "client": ["dev.minebot.client.MineBotClient"]
   },
   "depends": {
-    "java": ">=25",
-    "minecraft": "=26.4",
-    "fabricloader": "=0.20.1",
-    "fabric-api": "=0.169.4+26.4",
-    "carpet": "=26.4.1+v261219"
+    "java": ">=${java}",
+    "minecraft": "=${minecraft}",
+    "fabricloader": "=${loader}",
+    "fabric-api": "=${api}",
+    "carpet": "=${carpet}"
   }
 }
