@@ -75,16 +75,32 @@ class PanelProtocolTest {
     }
 
     @Test
-    void rejectsUnboundedOrMalformedUpdatesAndUnknownVersions() {
+    void rejectsUnboundedOrMalformedUpdates() {
         assertNotNull(decode(entry("a".repeat(64), "x".repeat(256))));
         assertNull(decode(entry("a".repeat(65), "ok")));
         assertNull(decode(entry("Nova", "x".repeat(257))));
-        assertNull(decode(entry("Nova", "ok").setByte(0, 2)));
         assertNull(decode(entry("Nova", "ok").writeByte(1)));
         assertNull(decode(buffer().writeByte(1).writeByte(1)));
         assertNull(decode(buffer().writeByte(1).writeByte(255)));
         var tooMany = java.util.Collections.nCopies(65, ONE);
         assertNull(PanelProtocol.Update.from(new PanelState(false, false, tooMany, "", "", List.of())).state());
+    }
+
+    @Test
+    void rejectsInvalidOnlineFlagAndDrainsMalformedPayloads() {
+        var invalidFlag = entry("Nova", "ok");
+        invalidFlag.setByte(invalidFlag.writerIndex() - 1, 2);
+        assertNull(decode(invalidFlag));
+        assertEquals(0, invalidFlag.readableBytes());
+
+        var unsupported = entry("Nova", "ok").setByte(0, 2);
+        assertNull(decode(unsupported));
+        assertEquals(0, unsupported.readableBytes());
+
+        // The declared name length exceeds the remaining bytes, so readUtf throws.
+        var truncated = entry("Nova", "ok").setByte(2, 32);
+        assertNull(decode(truncated));
+        assertEquals(0, truncated.readableBytes());
     }
 
     private static FriendlyByteBuf buffer() {
