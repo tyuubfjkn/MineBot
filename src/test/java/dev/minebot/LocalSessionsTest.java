@@ -1,0 +1,99 @@
+package dev.minebot;
+
+import dev.minebot.bot.LocalRegistration;
+import dev.minebot.bot.ProfileStore;
+import dev.minebot.bot.SessionManager;
+import dev.minebot.command.Envelope;
+import dev.minebot.model.ModelClient;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import net.minecraft.SharedConstants;
+import net.minecraft.server.players.NameAndId;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import static org.junit.jupiter.api.Assertions.*;
+
+class LocalSessionsTest {
+    @Test void onlyOneNamedJoinStartsPreparation() {
+        for (String tail : List.of("MineBot {status}", "MineBot {leave}", "MineBot {join now}",
+                "ALL {join}", "Ａｌｌ {join}", "MineBot,MineBot {join}", "One，Two {join}"))
+            assertNull(LocalSessions.joinName(Envelope.parse(tail)), tail);
+        assertEquals("MineBot", LocalSessions.joinName(Envelope.parse("MineBot {join}")));
+        assertEquals("小星", LocalSessions.joinName(Envelope.parse("小星 {join}")));
+    }
+
+    @Test void requiresExactSessionProfileAndTheOriginalWorldOwnerIfPresent() {
+        var owner = new NameAndId(UUID.randomUUID(), "Host");
+        var other = new NameAndId(UUID.randomUUID(), "Host");
+        assertTrue(LocalSessions.matches(owner, null, owner));
+        assertTrue(LocalSessions.matches(owner, owner.id(), owner));
+        assertFalse(LocalSessions.matches(owner, other.id(), owner));
+        assertFalse(LocalSessions.matches(owner, null, other));
+        assertFalse(LocalSessions.matches(owner, owner.id(), new NameAndId(owner.id(), "Guest")));
+    }
+
+    @Test void immediatelyReopenedWorldWaitsForUnlockButAnotherWorldDoesNot(@TempDir Path root) {
+        var close = new CompletableFuture<Void>();
+        var first = new WorldLease(root.resolve("A"));
+        assertTrue(first.ready());
+        first.releaseAfter(close);
+        var reopened = new WorldLease(root.resolve("A/."));
+        assertFalse(reopened.ready());
+        var other = new WorldLease(root.resolve("B"));
+        assertTrue(other.ready());
+        other.releaseAfter(CompletableFuture.completedFuture(null));
+        close.complete(null);
+        assertTrue(reopened.ready());
+        reopened.releaseAfter(CompletableFuture.completedFuture(null));
+    }
+
+    @Test void cancelledWaitCannotReleaseAPredecessorsClaim(@TempDir Path world) {
+        var closing = new CompletableFuture<Void>();
+        new WorldLease(world).releaseAfter(closing);
+        var cancelled = new WorldLease(world);
+        assertFalse(cancelled.ready());
+        cancelled.releaseAfter(CompletableFuture.completedFuture(null));
+        var next = new WorldLease(world);
+        assertFalse(next.ready());
+        closing.complete(null);
+        assertTrue(next.ready());
+        var unboundPreparation = new CompletableFuture<Void>();
+        next.releaseAfter(unboundPreparation);
+        var retry = new WorldLease(world);
+        assertFalse(retry.ready());
+        unboundPreparation.complete(null);
+        assertTrue(retry.ready());
+        retry.releaseAfter(CompletableFuture.completedFuture(null));
+    }
+
+    @Test void latePreparationAfterCancelActuallyUnlocksTheSave(@TempDir Path world) throws Exception {
+        SharedConstants.tryDetectVersion();
+        Path registration = LocalRegistration.open(world, UUID.randomUUID(), "MineBot");
+        var loading = new CompletableFuture<SessionManager.Prepared>();
+        var closing = LocalSessions.discard(loading);
+        assertFalse(closing.isDone());
+        try (var prepared = SessionManager.prepareLocal(registration, world)) {
+            assertThrows(IOException.class, () -> ProfileStore.open(world));
+            loading.complete(prepared);
+            closing.get(5, TimeUnit.SECONDS);
+            try (var reopened = ProfileStore.open(world)) {
+                assertNotNull(reopened);
+            }
+        }
+    }
+
+    @Test void localModelNeverAcceptsRequests() {
+        var owner = UUID.randomUUID();
+        try (var model = ModelClient.disabled()) {
+            assertFalse(model.allowed(owner));
+            assertTrue(model.status(owner).isEmpty());
+            var failure = model.submit(owner, UUID.randomUUID(), null)
+                    .handle((ignored, error) -> error).toCompletableFuture().join();
+            assertEquals(ModelClient.Kind.DISABLED, assertInstanceOf(ModelClient.Failure.class, failure).kind());
+        }
+    }
+}

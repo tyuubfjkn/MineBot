@@ -22,6 +22,9 @@ public final class WorkPolicy {
     }
 
     private static final WorkPolicy CLOSED = new WorkPolicy(List.of(), List.of());
+
+    public static WorkPolicy closed() { return CLOSED; }
+
     private final List<Region> allow, deny;
 
     private WorkPolicy(List<Region> allow, List<Region> deny) {

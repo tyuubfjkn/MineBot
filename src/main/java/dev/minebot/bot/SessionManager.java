@@ -1,5 +1,6 @@
 package dev.minebot.bot;
 
+import dev.minebot.MineBot;
 import dev.minebot.bot.BotRegistry.Binding;
 import dev.minebot.carpet.ActionDriver;
 import dev.minebot.carpet.CarpetBody;
@@ -47,18 +48,20 @@ public final class SessionManager {
         private final WorkPolicy policy;
         private final SkinCatalog catalog;
         private final ModelClient model;
+        private final boolean local;
         private boolean bound;
 
-        private Prepared(Path config, Path world, Path data) throws IOException {
+        private Prepared(Path config, Path world, Path data, boolean local) throws IOException {
             this.world = world;
+            this.local = local;
             identity = new BodyIdentity(world);
             profiles = ProfileStore.open(world);
             try {
                 var key = world.getFileName().toString();
                 registry = BotRegistry.load(config, key, profiles, identity);
-                policy = WorkPolicy.load(config.resolveSibling("policy.json"), key);
-                catalog = SkinCatalog.load(config.resolveSibling("skins.json"));
-                model = ModelClient.open(config.resolveSibling("policy.json"), data);
+                policy = local ? WorkPolicy.closed() : WorkPolicy.load(config.resolveSibling("policy.json"), key);
+                catalog = local ? SkinCatalog.empty() : SkinCatalog.load(config.resolveSibling("skins.json"));
+                model = local ? ModelClient.disabled() : ModelClient.open(config.resolveSibling("policy.json"), data);
             } catch (IOException | RuntimeException ex) {
                 profiles.close();
                 throw ex;
@@ -87,7 +90,14 @@ public final class SessionManager {
     }
 
     public static Prepared prepare(Path config, Path world, Path data) throws IOException {
-        return new Prepared(config, world.toAbsolutePath().normalize(), data);
+        return new Prepared(config, world.toAbsolutePath().normalize(), data, false);
+    }
+
+    public static Prepared prepareLocal(Path config, Path world) throws IOException {
+        Path root = world.toAbsolutePath().normalize();
+        if (!config.toAbsolutePath().normalize().equals(root.resolve("minebot").resolve(LocalRegistration.FILE)))
+            throw new IllegalArgumentException("Wrong local registration");
+        return new Prepared(config, root, null, true);
     }
 
     private final class Session {
@@ -134,6 +144,7 @@ public final class SessionManager {
     private final ActionGuard guard = new ActionGuard(this);
     private final OverheadStatus overhead = new OverheadStatus(this);
     private boolean stopped;
+    private final CompletableFuture<Void> closed = new CompletableFuture<>();
 
     private SessionManager(MinecraftServer server, Prepared data, Executor io) {
         this.server = server;
@@ -295,6 +306,10 @@ public final class SessionManager {
         overhead.stopTracking(null, player);
         for (var session : List.copyOf(sessions.values())) {
             if (session.state == State.LEAVING || session.owner != player && session.player != player) continue;
+            if (data.local && session.owner == player) {
+                leave(session.binding.id());
+                continue;
+            }
             if (session.player == player) overhead.remove(session.binding.id());
             watch.forget(session.binding.id());
             session.work.forgetDrops();
@@ -304,7 +319,8 @@ public final class SessionManager {
 
     private boolean ownerPresent(Session session) {
         return !stopped && server.getPlayerList().getPlayer(session.binding.owner()) == session.owner
-                && !session.owner.hasDisconnected() && !session.owner.isRemoved();
+                && !session.owner.hasDisconnected() && !session.owner.isRemoved()
+                && (!data.local || MineBot.localOwner(session.owner));
     }
 
     private boolean authorized(Session session) {
@@ -340,8 +356,9 @@ public final class SessionManager {
             session.state = State.LEAVING;
             session.attempt.disconnect();
             finish(session);
-            if (notify) session.owner.sendSystemMessage(Component.literal(
-                    "Companion could not join. Check the camp, identity and saved data."));
+            if (notify) session.owner.sendSystemMessage(Component.literal(data.local
+                    ? "Companion could not join. Try open ground or clear the last logout area. Check the world backup if it persists."
+                    : "Companion could not join. Check the camp, identity and saved data."));
         }, server);
     }
 
@@ -440,27 +457,41 @@ public final class SessionManager {
     }
 
     public void stop() {
+        stopAsync();
+    }
+
+    /** The returned stage settles only after logout verification, profile writes and unlock. */
+    public CompletableFuture<Void> stopAsync() {
         requireThread();
-        if (stopped) return;
+        if (stopped) return closed;
         stopped = true;
         skins.close();
         data.model.close();
         for (Session session : List.copyOf(sessions.values())) {
             // A crash also calls stopServer, but without halt() clearing the running flag.
-            if (server.isStopped() && server.isRunning()) finish(session);
+            if (server.isStopped() && server.isRunning()) {
+                finish(session);
+                continue;
+            }
             leave(session.binding.id());
+            // Placement may have completed just before shutdown, with the admission callback still queued.
+            if (data.local && session.player == null && session.attempt.present()) session.attempt.disconnect();
             finish(session);
         }
         var drained = CompletableFuture.allOf(pending.values().toArray(CompletableFuture[]::new));
         Thread.ofPlatform().daemon(false).name("minebot-profile-close").start(() -> {
             // Each failed settlement already reports its own cause. Still drain every claim before unlocking.
-            drained.handle((ignored, failure) -> null).join();
             try {
+                var verification = drained.handle((ignored, failure) -> failure).join();
                 data.close();
+                if (verification == null) closed.complete(null);
+                else closed.completeExceptionally(verification);
             } catch (RuntimeException failure) {
+                closed.completeExceptionally(failure);
                 if (!data.profiles.reportedWriteFailure(failure))
                     LoggerFactory.getLogger(SessionManager.class).error("Could not close MineBot profiles");
             }
         });
+        return closed;
     }
 }

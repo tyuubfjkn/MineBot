@@ -16,6 +16,8 @@ public final class SkinCatalog {
 
     private SkinCatalog() {}
 
+    public static SkinCatalog empty() { return new SkinCatalog(); }
+
     public static boolean valid(String name) {
         return name != null && name.length() <= 16 && name.matches("[A-Za-z0-9_]+");
     }

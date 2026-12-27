@@ -22,6 +22,7 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLevelEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.networking.v1.EntityTrackingEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -31,12 +32,17 @@ import org.slf4j.LoggerFactory;
 public final class MineBot implements ModInitializer {
     private static volatile boolean ready;
     private static final Map<MinecraftServer, SessionManager> ACTIVE = new ConcurrentHashMap<>();
+    private static final Map<MinecraftServer, LocalSessions> LOCAL = new ConcurrentHashMap<>();
     private static final Map<MinecraftServer, CompletableFuture<SessionManager.Prepared>> LOADING = new ConcurrentHashMap<>();
 
     @Override
     public void onInitialize() {
         CommandRegistrationCallback.EVENT.register((dispatcher, context, selection) -> AiCommand.register(dispatcher));
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
+            if (!server.isDedicatedServer() && server.getSingleplayerProfile() != null) {
+                LOCAL.put(server, new LocalSessions(server));
+                return;
+            }
             Path config = FabricLoader.getInstance().getConfigDir().resolve("minebot/bots.json");
             Path data = FabricLoader.getInstance().getGameDir().resolve("minebot-data");
             Path world = server.getWorldPath(LevelResource.ROOT);
@@ -50,6 +56,10 @@ public final class MineBot implements ModInitializer {
                 LoggerFactory.getLogger(MineBot.class).error("MineBot disabled. Check bots.json and world profiles.");
                 return null;
             }));
+        });
+        ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
+            var local = LOCAL.get(server);
+            if (local != null) local.connected(handler.player);
         });
         ServerTickEvents.START_SERVER_TICK.register(MineBot::onServerTick);
         ServerTickEvents.END_SERVER_TICK.register(server -> sessions(server).ifPresent(SessionManager::endTick));
@@ -74,16 +84,20 @@ public final class MineBot implements ModInitializer {
         ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> {
             if (entity instanceof ServerPlayer player) {
                 SurvivalRestore.onDeath(player);
-                sessions(player.level().getServer()).ifPresent(manager -> manager.onTransition(player, "death"));
+                transition(player, "death");
             }
         });
         ServerEntityLevelChangeEvents.AFTER_PLAYER_CHANGE_LEVEL.register((player, from, to) ->
-                sessions(to.getServer()).ifPresent(manager -> manager.onTransition(player, "changed dimension")));
+                transition(player, "changed dimension"));
         ServerPlayerEvents.LEAVE.register(player -> {
             SurvivalRestore.onRemoving(player);
+            var local = LOCAL.get(player.level().getServer());
+            if (local != null) local.transition(player);
             sessions(player.level().getServer()).ifPresent(manager -> manager.onLeave(player));
         });
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            var local = LOCAL.remove(server);
+            if (local != null) local.close();
             var loading = LOADING.remove(server);
             if (loading != null) loading.thenAcceptAsync(data -> {
                 if (data != null) data.close();
@@ -93,9 +107,34 @@ public final class MineBot implements ModInitializer {
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> ready = false);
     }
 
+    private static void transition(ServerPlayer player, String reason) {
+        var server = player.level().getServer();
+        var local = LOCAL.get(server);
+        if (local != null) local.transition(player);
+        sessions(server).ifPresent(manager -> manager.onTransition(player, reason));
+    }
+
+    public static boolean localOwner(ServerPlayer source) {
+        if (source == null) return false;
+        var local = LOCAL.get(source.level().getServer());
+        return local != null && local.owner(source);
+    }
+
+    public static boolean handleLocal(ServerPlayer source, String tail) {
+        var local = LOCAL.get(source.level().getServer());
+        return local == null || local.handle(source, tail);
+    }
+
+    public static void beforeLan(MinecraftServer server) {
+        var local = LOCAL.get(server);
+        if (local != null) local.beforeLan();
+    }
+
     static void onServerTick(MinecraftServer server) {
         if (!server.isSameThread()) throw new IllegalStateException("Server thread required");
         onServerTick();
+        var local = LOCAL.get(server);
+        if (local != null) local.tick();
         var loading = LOADING.get(server);
         if (loading != null && loading.isDone()) {
             LOADING.remove(server);
@@ -113,10 +152,10 @@ public final class MineBot implements ModInitializer {
         return manager;
     }
 
-    static void deactivate(MinecraftServer server) {
+    static CompletableFuture<Void> deactivate(MinecraftServer server) {
         if (!server.isSameThread()) throw new IllegalStateException("Server thread required");
         var manager = ACTIVE.remove(server);
-        if (manager != null) manager.stop();
+        return manager == null ? CompletableFuture.completedFuture(null) : manager.stopAsync();
     }
 
     public static Optional<SessionManager> sessions(MinecraftServer server) {

@@ -1,0 +1,186 @@
+package dev.minebot;
+
+import dev.minebot.bot.LocalRegistration;
+import dev.minebot.bot.SessionManager;
+import dev.minebot.carpet.CarpetBody;
+import dev.minebot.command.Envelope;
+import dev.minebot.mixin.ListenerConnection;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Path;
+import java.text.Normalizer;
+import java.util.Locale;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import net.minecraft.network.Connection;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.players.NameAndId;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.storage.LevelResource;
+import org.slf4j.LoggerFactory;
+
+/** One integrated server instance. Only the publish veto crosses threads. */
+final class LocalSessions {
+    private final MinecraftServer server;
+    private final Path world;
+    private final NameAndId host;
+    private final UUID originalOwner;
+    private Connection connection;
+    private volatile boolean disabled;
+    private WorldLease lease;
+    private ServerPlayer requester;
+    private String selector;
+    private CompletableFuture<SessionManager.Prepared> loading;
+
+    LocalSessions(MinecraftServer server) {
+        this.server = server;
+        world = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
+        host = new NameAndId(server.getSingleplayerProfile());
+        originalOwner = server.getWorldData().getSinglePlayerUUID();
+    }
+
+    static boolean matches(NameAndId host, UUID originalOwner, NameAndId player) {
+        return host.equals(player) && (originalOwner == null || host.id().equals(originalOwner));
+    }
+
+    // Respawn replaces the player entity, never the original local transport.
+    void connected(ServerPlayer player) {
+        if (connection != null || CarpetBody.fake(player) || !matches(host, originalOwner, player.nameAndId())) return;
+        var link = ((ListenerConnection) player.connection).minebot$connection();
+        if (link.isMemoryConnection() && !CarpetBody.fakeConnection(link)) connection = link;
+    }
+
+    boolean owner(ServerPlayer player) {
+        if (!server.isSameThread() || disabled || server.isPublished() || !server.isRunning() || server.isStopped()
+                || connection == null || CarpetBody.fake(player) || player.level() != server.overworld()
+                || !player.isAlive() || player.isRemoved() || player.gameMode() != GameType.SURVIVAL
+                || player.connection == null || player.connection.player != player || player.hasDisconnected()
+                || !player.connection.isAcceptingMessages() || connection.getPacketListener() != player.connection
+                || ((ListenerConnection) player.connection).minebot$connection() != connection
+                || !connection.isConnected() || !server.getConnection().getConnections().contains(connection)
+                || server.getSingleplayerProfile() == null) return false;
+        return host.equals(new NameAndId(server.getSingleplayerProfile()))
+                && matches(host, originalOwner, player.nameAndId()) && host.id().equals(player.getUUID())
+                && server.getPlayerList().getPlayer(host.id()) == player;
+    }
+
+    static String joinName(Envelope command) {
+        if (!command.message().equals("join")) return null;
+        var name = Normalizer.normalize(command.selector(), Normalizer.Form.NFKC);
+        return name.contains(",") || name.equalsIgnoreCase("all") ? null : command.selector();
+    }
+
+    private static String key(String name) {
+        return Normalizer.normalize(name, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+    }
+
+    boolean handle(ServerPlayer source, String tail) {
+        if (!owner(source)) return true;
+        if (MineBot.sessions(server).isPresent()) return false;
+        var command = Envelope.parse(tail);
+        if (requester != null) {
+            if (requester == source && (command.message().equals("leave") || command.message().equals("stop"))
+                    && (key(command.selector()).equals(key(selector)) || key(command.selector()).equals("all"))) {
+                cancel();
+                source.sendSystemMessage(Component.literal("Companion join cancelled."));
+            } else {
+                source.sendSystemMessage(Component.literal("A companion join is already pending."));
+            }
+        } else if (joinName(command) == null) {
+            source.sendSystemMessage(Component.literal("Use /ai MineBot {join} or the saved companion name."));
+        } else {
+            lease = new WorldLease(world);
+            requester = source;
+            selector = command.selector();
+            source.sendSystemMessage(Component.literal(lease.ready() ? "Preparing companion…"
+                    : "Saving companion from the previous session. Waiting to join…"));
+        }
+        return true;
+    }
+
+    /** Poll on the server thread. A cancelled request never leaves a callback queued on a stopped server. */
+    void tick() {
+        if (server.isPublished() || disabled) {
+            close();
+            return;
+        }
+        if (requester == null) return;
+        if (!owner(requester)) {
+            cancel();
+            return;
+        }
+        if (!lease.ready()) return;
+        if (loading == null) {
+            loading = prepare(world, host.id(), selector);
+            return;
+        }
+        if (!loading.isDone()) return;
+        var source = requester;
+        try {
+            var manager = MineBot.activate(server, loading.join());
+            loading = null; // The manager now owns the lock.
+            requester = null;
+            var id = manager.registry().resolve(host.id(), selector).getFirst();
+            manager.join(host.id(), id);
+            source.sendSystemMessage(Component.literal(selector + " is joining."));
+        } catch (RuntimeException unavailable) {
+            cancel();
+            deactivate();
+            if (owner(source)) source.sendSystemMessage(Component.literal(
+                    "Companion unavailable. Check the name, owner and matching world backup."));
+        }
+    }
+
+    private static CompletableFuture<SessionManager.Prepared> prepare(Path world, UUID owner, String name) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return SessionManager.prepareLocal(LocalRegistration.open(world, owner, name), world);
+            } catch (IOException failure) {
+                throw new UncheckedIOException(failure);
+            }
+        }, task -> Thread.ofPlatform().daemon(false).name("minebot-local-open").start(task));
+    }
+
+    void transition(ServerPlayer player) {
+        if (requester == player) cancel();
+    }
+
+    private void cancel() {
+        if (requester == null) return;
+        requester = null;
+        lease.releaseAfter(loading == null ? CompletableFuture.completedFuture(null) : discard(loading));
+        loading = null;
+        lease = null;
+    }
+
+    static CompletableFuture<Void> discard(CompletableFuture<SessionManager.Prepared> loading) {
+        return loading.thenAcceptAsync(prepared -> {
+            try {
+                prepared.close();
+            } catch (RuntimeException failure) {
+                LoggerFactory.getLogger(LocalSessions.class).error("Could not close local companion profiles");
+                throw failure;
+            }
+        }, task -> Thread.ofPlatform().daemon(false).name("minebot-local-close").start(task));
+    }
+
+    private void deactivate() {
+        if (lease == null) return;
+        lease.releaseAfter(MineBot.deactivate(server));
+        lease = null;
+    }
+
+    void beforeLan() {
+        disabled = true;
+        // Like vanilla halt(), wait for removal on the server thread, never for disk I/O.
+        if (server.isRunning() && !server.isStopped()) server.executeBlocking(this::close);
+    }
+
+    void close() {
+        disabled = true;
+        cancel();
+        deactivate();
+    }
+}

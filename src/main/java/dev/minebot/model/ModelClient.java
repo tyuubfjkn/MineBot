@@ -61,6 +61,12 @@ public final class ModelClient implements AutoCloseable {
         }
     }
 
+    /** Local play has no provider, administrator policy, network client or quota store. */
+    public static ModelClient disabled() {
+        var policy = new ProviderConfig.Policy(Set.of(), Set.of(), 0, 0, 0, 5000, 60000);
+        return new ModelClient(policy, null, null, null, () -> System.nanoTime() / 1_000_000);
+    }
+
     /** Worker-only startup. Restart to adopt a new policy, endpoint or credential pair. */
     public static ModelClient open(Path policyFile, Path dataDir) {
         return open(policyFile, dataDir, () -> Path.of(System.getProperty("minebot.providerDir", "/etc/minebot")),
