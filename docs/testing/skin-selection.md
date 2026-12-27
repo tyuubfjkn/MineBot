@@ -5,7 +5,7 @@
 ### 不需要账号或密钥的复验
 
 ```powershell
-.\gradlew.bat test --tests "*SkinServiceTest" --tests "*EnvelopeTest" --tests "*BotRegistryTest" --rerun-tasks
+.\gradlew.bat :test --tests "*SkinServiceTest" --tests "*EnvelopeTest" --tests "*BotRegistryTest" --rerun-tasks
 .\gradlew.bat build :admin:test :admin:distZip runGameTest --rerun-tasks
 ```
 

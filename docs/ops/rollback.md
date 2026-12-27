@@ -41,7 +41,7 @@ Linux 可在同一目录运行 `sha256sum "world/players/data/$body.dat"`，先�
 
 - 整个世界目录，保留原目录名、区块、玩家数据、统计、进度和 `world/minebot` 下的所有文件，包括 `profiles.json` 和每个 `.state`。看到 `profiles.lock` 文件是正常的。
 - `config/minebot` 下的绑定、策略和外观文件，服务配置、白名单及原模组清单。另存 `minebot-data/usage.json`（若存在），避免重启或迁移时丢失模型用量。
-- 如用过 Linux 设置工具，由管理员在独立受限位置成对保管 `/etc/minebot/provider.json` 和 `/etc/minebot/api-key`，维持属主和权限。多个实例可能共用它们。此次停用无需触碰它们或卸载工具。
+- 如用过 Linux 设置工具，由管理员在独立受限位置成对保管 `/etc/minebot/provider.json` 和 `/etc/minebot/api-key`，保留属主、所属组和权限。多个实例可能共用这对文件。此次停用无需更改它们或卸载工具。日后若恢复这对文件，重启前先[核对权限和硬链接数](setup.md#核对默认配置的权限)。
 
 先把 `mods/minebot.jar` 移出测试服，放进单独的保留目录。对照安装前的清单恢复本次改过的配置。其他模组仍需的 Fabric API、Carpet 等共用依赖要保留。只有本次新增且确认无人使用的组件才可一起移出。**若仍保留 Carpet，MineBot 的命令保护已随模组移除。不要对伙伴的保留名或 UUID 使用 `/player`。**
 

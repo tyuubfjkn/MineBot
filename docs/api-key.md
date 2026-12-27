@@ -6,7 +6,7 @@
 
 ## 第一次设置
 
-**先确认测试机上有没有别的 MineBot 实例。** 下面的管理员命令会更新 Linux 系统的 `/etc/minebot`。同一系统上使用这套默认配置的实例下次启动都会读到新设置。仅仅换一个测试服目录无法隔离密钥。只想练习时，请保持 `enableAI=false`，先用[无特权演练](ops/setup.md#无特权演练)和假密钥，跳过联网测试。向导的临时目录不会改变游戏默认读取的位置。
+**先确认测试机上有没有别的 MineBot 实例。** 下面的管理员命令会更新 Linux 系统的 `/etc/minebot`。同一系统上使用默认配置的实例，只要有读取权限且配置通过校验，下次启动时就会读到新设置。仅仅换一个测试服目录无法隔离密钥。只想练习时，请保持 `enableAI=false`，先用[无特权演练](ops/setup.md#无特权演练)和假密钥，跳过联网测试。向导的临时目录不会改变游戏默认读取的位置。
 
 1. 在模型服务商那里创建一把 MineBot 专用密钥。服务商如果提供额度上限，建议先设一个小额度。准备好完整的 Chat Completions 兼容 HTTPS 地址和模型名。
 2. 在服主的 Linux 终端运行以下命令。
@@ -82,7 +82,7 @@ sudo minebot setup
 
 | 看到的状态 | 含义 |
 | --- | --- |
-| `Not configured` | 未配置、AI 未启用、额度等配置缺失，或密钥与服务配置不匹配 |
+| `Not configured` | 未配置、AI 未启用、额度等配置缺失，或密钥与服务配置不匹配。恢复备份后若仍看到此提示，请[核对默认目录和文件权限](ops/setup.md#核对默认配置的权限) |
 | `Configured, unverified` | 已保存，尚未验证 |
 | `Last request succeeded` | 最近一次调用成功。刚启动时可能来自向导测试，不能据此确认游戏已用过新密钥 |
 | `Authentication failed` | 检查服务商、密钥和模型权限 |
@@ -91,6 +91,6 @@ sudo minebot setup
 
 ## 文件在哪里
 
-向导将地址、模型和配置编号写进 `/etc/minebot/provider.json`，把相同编号和密钥写进 `/etc/minebot/api-key`。请勿分开替换。目录归 `root:minebot`，权限为 `0750`，两个文件为 `0640`。密钥文件是受文件权限保护的明文。同一服务组和同一游戏进程中的其他模组也可能读到它。只添加可信成员和模组，备份同样需要保护。
+向导将地址、模型和配置编号写进 `/etc/minebot/provider.json`，把相同编号和密钥写进 `/etc/minebot/api-key`。请勿分开替换。目录和两个文件都归 `root:minebot`，目录权限为 `0750`，两个普通文件各为 `0640`，硬链接数都应为 1。密钥文件是受文件权限保护的明文。同一服务组和同一游戏进程中的其他模组也可能读到它。只添加可信成员和模组，备份同样需要保护。
 
 向导使用 [Java 25 的隐藏输入](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/io/Console.html)。关于最小权限和轮换，参见 [OWASP 密钥管理指南](https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html)。

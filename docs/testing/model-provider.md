@@ -7,11 +7,11 @@
 使用 Java 25，在项目根目录运行下列命令。第一个任务会在临时目录生成证书并只在回环地址提供测试接口。测试过程不需要真实密钥。
 
 ```powershell
-.\gradlew.bat test --tests "*ModelClientTest" --rerun-tasks
+.\gradlew.bat :test --tests "*ModelClientTest" --rerun-tasks
 .\gradlew.bat build :admin:test :admin:distZip runGameTest --rerun-tasks
 ```
 
-[ModelClientTest](../../src/test/java/dev/minebot/model/ModelClientTest.java) 覆盖 18 个场景，包括 UTC 换日、时钟回退、重启、损坏的用量文件、并发争抢最后一次额度和关闭时撤回预约。全量运行读取测试报告，服务端 JUnit 87 项、设置工具 10 项、MineBot GameTest 18 项和额外游戏测试 1 项均通过。
+[ModelClientTest](../../src/test/java/dev/minebot/model/ModelClientTest.java) 在当时的版本覆盖 18 个场景，包括 UTC 换日、时钟回退、重启、损坏的用量文件、并发争抢最后一次额度和关闭时撤回预约。全量运行读取测试报告，服务端 JUnit 87 项、设置工具 10 项、MineBot GameTest 18 项和额外游戏测试 1 项均通过。`a606cd7` 的构建报告中，`ModelClientTest` 已增至 27 项，最新全量结果见[发布检查表](../ops/release-checklist.md)。
 
 ## 用打包后的文件再测
 

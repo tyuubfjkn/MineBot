@@ -29,7 +29,25 @@ sudo minebot setup
 4. 连接上限 5 秒，完整回复等待上限 60 秒，正文最多 64 KiB。测试通过才保存并显示 `Last request succeeded`。401/403 显示 `Authentication failed`，429 显示 `Rate limited`，其他失败显示 `Connection failed`。测试失败保留原文件。没有文件时初始提示为 `Not configured`。
 5. 再次运行同一命令即可轮换。确认服务已加载并成功使用新配置后，在服务商处撤销旧密钥。向导不会自动重载游戏服务或撤销密钥。若怀疑泄露，先在服务商处撤销。
 
-查看权限位和属主可用 `sudo stat -c '%a %U:%G %n' /etc/minebot /etc/minebot/provider.json /etc/minebot/api-key`。不要打印密钥内容。权限位无法排除额外的访问控制条目。系统若有 `getfacl`，可用 `sudo getfacl -p /etc/minebot /etc/minebot/provider.json /etc/minebot/api-key` 复核。首次设置前只检查目录。
+## 核对默认配置的权限
+
+游戏启动时若从 `/etc/minebot` 读取配置，会核对目录的真实路径以及下表中的信息。目录和两个文件都不能是符号链接。系统无法提供所需的 Unix 文件信息，或检查不通过时，游戏会拒绝加载这套模型配置。
+
+用下面的命令查看权限、属主、所属组、硬链接数和路径，无需显示密钥内容。
+
+```sh
+sudo stat -c '%a %U:%G %h %n' /etc/minebot /etc/minebot/provider.json /etc/minebot/api-key
+```
+
+| 路径 | 权限 | 属主和组 | 硬链接数 |
+| --- | --- | --- | --- |
+| `/etc/minebot` | `0750` | `root:minebot` | 不限 |
+| `/etc/minebot/provider.json` | `0640` | `root:minebot` | 1 |
+| `/etc/minebot/api-key` | `0640` | `root:minebot` | 1 |
+
+两个文件都必须是普通文件。恢复备份时，请把它们成对复制回来，别用硬链接。
+
+游戏启动时不复查额外的访问控制列表（ACL）。仅看权限位仍可能漏掉额外授权。系统若有 `getfacl`，可用 `sudo getfacl -p /etc/minebot /etc/minebot/provider.json /etc/minebot/api-key` 复核。首次设置前只检查目录。
 
 向导要求 64 位 Linux、本地支持 POSIX 权限与扩展属性的文件系统，以及支持原生调用的 Java 25。启动脚本给独立管理进程启用原生访问。向导通过只读的 `llistxattr` 检查目录、已有配置和临时文件，拒绝带额外访问 ACL 或默认 ACL 的对象。无法完成检查时停止设置。两个入口采用相同检查，不依赖 `getfacl`。不要在操作期间修改目录权限或内容。
 
@@ -59,7 +77,7 @@ stage=$(mktemp -d)
 stat -c '%a %U:%G %n' "$stage" "$stage/provider.json" "$stage/api-key"
 ```
 
-传入绝对路径，首次使用空白的 `0700` 目录，成功后变为 `0750`，文件为 `0640`。重复演练可使用同一专用目录，只允许存在配对文件。用户的主组也会获得读取权限，因此不要用真实密钥演练。此模式不修改系统目录。
+传入绝对路径，首次建议使用空白的 `0700` 目录（也接受专用的空白 `0750` 目录），成功后变为 `0750`，文件为 `0640`。重复演练可使用同一专用目录，只允许存在配对文件。用户的主组也会获得读取权限，因此不要用真实密钥演练。此模式不修改系统目录。
 
 **游戏不会自动读取这个临时目录。** 如果只想熟悉向导，到这里就完成了。如果已备好本机模拟 HTTPS 服务，要联调空白测试服，先核对向导保存的地址确实指向本机，使用假密钥。保持同一用户和终端，切到[测试服目录](install.md)，在启动时明确指定刚才的目录。
 

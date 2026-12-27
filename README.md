@@ -13,7 +13,7 @@ MineBot 是 Minecraft Java 版 26.4 的 Fabric 服务端模组。你可以用英
 /ai MineBot {leave}
 ```
 
-伙伴会在低血量、缺食物、工具快坏或背包已满时私聊主人。附近玩家能收到头顶状态，工具与背包详情只发给主人。用 `/ai MineBot {return}` 叫它走回来，`/ai MineBot {retreat}` 让它放弃当前任务并跟着你撤离。
+伙伴会在低血量、缺食物、工具快坏或背包已满时私聊主人。附近玩家可以看头顶状态。要挖的矿石底面挂着朝下的滴水石锥时，伙伴会停手，并提醒视线内、相距不超过 8 格且受威胁的旁人。等待补给时，如果复查发现矿石或桥位已不安全，主人会收到一次停工原因和进度。工具与背包详情仅给主人。用 `/ai MineBot {return}` 叫它走回来，`/ai MineBot {retreat}` 让它放弃当前任务并跟着你撤离。
 
 **以上口令不需要 API Key。** 普通聊天不会给伙伴派任务。只有服主[配置模型并授予权限](docs/api-key.md)后，你才可以试用一句话指挥。比如，先让 [MineBot 和 Nova 一起上线](docs/testing/team.md)，给 MineBot 一把能挖铁的镐，对准[允许开采的区域](docs/testing/work-zone.md)内的铁矿输入下面这句。
 
