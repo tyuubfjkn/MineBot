@@ -75,15 +75,17 @@
 
 `natural` 在出生点周围 32 格内寻找两块同高、相邻、无人占用的实心草方块。测试先把房主送到该处上方 48 格，确认仍在空中且周围四格内没有可站立的地面，再尝试召唤。收到 `Try open ground` 后移到地面。内置服和客户端都检查脚下方块与上方净空，确认落地才重新召唤。找不到合适草地时测试报错，不搭平台、不改地形。
 
+`full` 在第 9 轮和第 10 轮进入 B 档后，等客户端看到 `Following`，分别从内置服线程和客户端线程调用已装载的[发布前处理程序](../../src/main/java/dev/minebot/mixin/IntegratedServerHook.java)，全程不开放端口。处理程序返回前必须收到该伙伴的离开事件。再次召唤后须收到完整的私人单人世界限制提示，至少观察 40 个游戏刻且每次采样均无伙伴。等该角色的存档凭证写成 `LEFT` 后退出，下一次以私人方式打开 B 档时，核对同一伙伴能重新召唤且不会继续跟随。第 10 轮后额外重开一次 B 档完成此检查。
+
 每次都核实进程退出码为 0，日志含对应的 `C1_PROBE_PASS` 且没有 `C1_PROBE_FAIL`。没有标记文件或指定模式时，测试驱动不会操作游戏。退出后核实进程已停，只清理本轮独有的临时目录。测试不依赖真实 API 或正在使用的服务端。
 
 ## 2026-12-27 验收记录
 
-生产代码到 [a697c77](https://github.com/tyuubfjkn/MineBot/commit/a697c779090588ddde41ee4e057a7656a09212fa)，含测试与构建入口的源码见 [6543c3a](https://github.com/tyuubfjkn/MineBot/commit/6543c3a8f58d1da7f04ace92cd1667fea0df1b7c)。Windows、Java 25、Gradle 9.9.4、Loom 1.20.2。普通构建与清空构建目录后重新执行全部任务得到相同的成品摘要。
+生产代码到 [b9e120e](https://github.com/tyuubfjkn/MineBot/commit/b9e120e9aeb5af744a8540d73216237b837dee7d)。天然草地筛选与局域网拒绝提示核验见 [6ba99e7](https://github.com/tyuubfjkn/MineBot/commit/6ba99e7fe11fc2a32067d6821ed0637ab93553f0)。复测发布前的跨线程下线流程时，使用当前版本的[单机会话逻辑](../../src/main/java/dev/minebot/LocalSessions.java)与[客户端测试驱动](../../src/clienttest/java/dev/minebot/preview/PreviewProbe.java)。Windows、Java 25、Gradle 9.9.4、Loom 1.20.2。普通构建与清空构建目录后重新执行全部任务得到相同的成品摘要。
 
 | 文件 | SHA-256 |
 | --- | --- |
-| `minebot.jar`，387,305 字节 | `2443000c08a56551c1e3e3522b57d58de9192b97281da9f0680b396d52135431` |
+| `minebot.jar`，387,298 字节 | `fa1bf4e90409babc9aedc1004bc0d138e8438651a017dbe21fe5419b4a2b0325` |
 | `fabric-carpet-26.4.1+v261219.jar` | `52e418c67dbc2170f9775cb9ca1a2570177f45876b3e53a54485f26fdcdadfbc` |
 | `fabric-api-0.169.4+26.4.jar` | `789eaeb483dc47eb26946550e3df675c44051d92f7c5d1658a585e9c5fcc29a7` |
 | 仅供服主使用的 `minebot-admin.zip` | `6f4e632bf960d87c0b4083c157a7e05294cf4ca1bdfc129a7a83d36be21cd4ae` |
@@ -94,4 +96,5 @@
 - **回归测试的掉落波动**　在一项独立服矿位交接测试中，粗铁会随机弹到拾取范围外。两组控制实验复现了差异。该用例只固定首次掉落的水平速度，仍要求真实掉落实体、归属记录、延迟、正常拾取和交货。自然散落另有用例，游戏内的掉落逻辑保持原样。
 - **实际客户端**　基础依赖组合通过 `smoke` 和 `natural`。搭配九种已核对的模组通过 `full` 和中文界面的 `natural`，包括 Fabric API、Dynamic FPS、EntityCulling、FerriteCore、ImmediatelyFast、Iris、Lithium、Sodium 与 Simple Voice Chat。验证错名及首次查询不创建角色、真实位移、改名、立即重进、开关作弊、拒绝代执行、取消及重复加入。两档之间连续切换 10 轮，A 档保留 7 颗钻石，B 档死亡后背包清空，地面仍为 3 颗，重生后生命和饥饿回满。
 - **急停**　客户端收到 `stopped` 回执后首次采样时，伙伴已无水平移动输入，惯性消退后位置保持稳定。客户端采样可能跨过多个游戏刻。[服务端 StopTest](../../src/gametest/java/dev/minebot/StopTest.java) 在调用 `manager.stop` 后的下一游戏刻检查前进、横移和跳跃输入，三项均已清除。
+- **局域网发布前的存档保护**　在测试世界让客户端发起切换，并在同一游戏刻先后读取两次权限。旧版在这两次检查之间撤权，可能打断正在执行的步骤。修复后该刻保持一致，内置服随后统一撤权和下线。确认同一伙伴的退出凭证为 `LEFT`，新指令收到明确拒绝。
 - **证据边界**　测试玩家为本机临时身份，使用新世界和独立的游戏目录。客户端检查玩家实体、收到的回复和渲染用的两行文字组件。局域网一项只调用实际装载的发布前处理程序，确认跟随中下线且再次召唤被拒，未对外开放。真人画面、实际双人联机、加入第三方服务器和其他游戏版本均未列为本轮通过项。未使用真实模型或在用服务器。
