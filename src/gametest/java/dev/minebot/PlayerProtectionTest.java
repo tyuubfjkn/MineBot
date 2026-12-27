@@ -137,8 +137,7 @@ public final class PlayerProtectionTest {
     }
 
     private static void hit(GameTestHelper test, ServerPlayer player) {
-        player.setInvulnerableTime(0);
-        player.damageCooldownTime = 0;
+        GameTestApi.resetDamageTimers(player);
         float hp = player.getHealth();
         player.hurtServer(player.level(), player.damageSources().generic(), 1);
         test.assertTrue(player.getHealth() < hp, "Damage fixture failed");

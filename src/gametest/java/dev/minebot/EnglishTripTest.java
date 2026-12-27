@@ -16,7 +16,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.gametest.framework.GameTestSequence;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
@@ -147,7 +146,7 @@ public final class EnglishTripTest {
             for (int i = 1; i <= 5; i++) {
                 int step = i;
                 seq.thenExecuteAfter(40, () -> {
-                    var mob = test.spawnWithNoFreeWill(EntityTypes.ZOMBIE, test.relativePos(ore.east(6).south(step)));
+                    var mob = test.spawnWithNoFreeWill(GameTestApi.zombie(), test.relativePos(ore.east(6).south(step)));
                     owner.fixture.defer(mob::discard);
                     owner.player.snapTo(Vec3.atBottomCenterOf(ore.north(3 + step).west(2)), 0, 0);
                     int before = owner.messages;

@@ -11,6 +11,7 @@ import dev.minebot.bot.BotId;
 import dev.minebot.bot.ProfileStore;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.carpet.ActionDriver;
+import dev.minebot.compat.WorldApi;
 import dev.minebot.task.Step;
 import java.io.IOException;
 import java.nio.channels.OverlappingFileLockException;
@@ -22,7 +23,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.commands.CommandSourceStack;
-import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.DisconnectionDetails;
@@ -101,7 +101,7 @@ public final class SessionTest {
         var unrelated = connect(server, id, "OtherSynthetic", test.absolutePos(new BlockPos(1, 1, 1)));
         disconnect(unrelated);
         var dispatcher = new CommandDispatcher<CommandSourceStack>();
-        PlayerCommand.register(dispatcher, Commands.createValidationContext());
+        PlayerCommand.register(dispatcher, GameTestApi.validationContext(test));
         // Stop at Carpet's real preflight. Executing spawn would start a network profile lookup.
         var preflight = PlayerCommand.class.getDeclaredMethod("cantSpawn", CommandContext.class);
         preflight.setAccessible(true);
@@ -124,7 +124,7 @@ public final class SessionTest {
         server.getPlayerList().placeNewPlayer(new FakeClientConnection(PacketFlow.SERVERBOUND), unrelated,
                 CommonListenerCookie.createInitial(profile, false));
         var dispatcher = new CommandDispatcher<CommandSourceStack>();
-        PlayerCommand.register(dispatcher, Commands.createValidationContext());
+        PlayerCommand.register(dispatcher, GameTestApi.validationContext(test));
         try {
             test.assertValueEqual(dispatcher.execute("player MB-Other stop", server.createCommandSourceStack()),
                     1, "Unrelated Carpet fake must remain controllable");
@@ -308,7 +308,7 @@ public final class SessionTest {
     private static SessionManager.Prepared prepare(Path world, BlockPos camp) {
         try {
             var existing = UUID.fromString("00000000-0000-8000-8000-000000000013");
-            Files.createFile(world.resolve(LevelResource.PLAYER_DATA_DIR.id()).resolve(existing + ".dat"));
+            Files.createFile(world.resolve(WorldApi.directory(LevelResource.PLAYER_DATA_DIR)).resolve(existing + ".dat"));
             var config = Files.writeString(world.resolve("session-test.json"), """
                     {"bots":[%s,%s,%s,%s,%s,%s]}
                     """.formatted(row(world, FIRST, FIRST_BODY, "MB-First", camp),
@@ -344,7 +344,7 @@ public final class SessionTest {
 
     private static void assertCarpetDenied(GameTestHelper test, ServerPlayer guest) {
         var dispatcher = new CommandDispatcher<CommandSourceStack>();
-        PlayerCommand.register(dispatcher, Commands.createValidationContext());
+        PlayerCommand.register(dispatcher, GameTestApi.validationContext(test));
         try {
             var source = guest.createCommandSourceStack();
             if (dispatcher.getRoot().getChild("player").canUse(source)) {
@@ -361,7 +361,7 @@ public final class SessionTest {
 
     private static void assertOfflineDenied(GameTestHelper test, MinecraftServer server) {
         var dispatcher = new CommandDispatcher<CommandSourceStack>();
-        PlayerCommand.register(dispatcher, Commands.createValidationContext());
+        PlayerCommand.register(dispatcher, GameTestApi.validationContext(test));
         try {
             var console = server.createCommandSourceStack();
             test.assertValueEqual(dispatcher.execute("player MB-FIRST spawn", console), 0, "Offline name");

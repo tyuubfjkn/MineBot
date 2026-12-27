@@ -10,7 +10,6 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerChunkEvents;
-import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLevelEvents;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTestHelper;
@@ -166,7 +165,7 @@ public final class TargetLockTest {
         sessions.resume(owner.getUUID(), ID);
         test.assertTrue(!last.valid(pending, pointed) && last.valid(slot.active().orElseThrow(), pointed),
                 "Resume lost original or restored stale ticket");
-        ServerLevelEvents.UNLOAD.invoker().onLevelUnload(level.getServer(), level);
+        GameTestApi.fireUnload(level);
         test.assertTrue(!last.valid(pointed), "Level unload retained targets");
         test.succeed();
     }

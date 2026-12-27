@@ -5,6 +5,7 @@ import com.mojang.authlib.GameProfile;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.command.AiCommand;
+import dev.minebot.compat.WorldApi;
 import dev.minebot.task.Step;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -37,7 +38,6 @@ import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.CommonListenerCookie;
-import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameType;
@@ -79,7 +79,7 @@ public final class OverheadTest {
         @Override public void send(Packet<?> packet, ChannelFutureListener listener, boolean flush) {
             if (packet instanceof ClientboundPlayerInfoUpdatePacket update) {
                 additions.addAll(update.newEntries());
-            } else if (packet instanceof ClientboundAddEntityPacket add && add.getType() == EntityTypes.TEXT_DISPLAY) {
+            } else if (packet instanceof ClientboundAddEntityPacket add && add.getType() == WorldApi.textDisplay()) {
                 labels.add(add.getId());
                 spawns++;
                 position = new Vec3(add.getX(), add.getY(), add.getZ());
@@ -90,9 +90,9 @@ public final class OverheadTest {
                     updates++;
                 }
             } else if (packet instanceof ClientboundEntityPositionSyncPacket move && labels.contains(move.id())) {
-                position = move.position().endPosition();
+                position = GameTestApi.position(move);
             } else if (packet instanceof ClientboundRemoveEntitiesPacket remove) {
-                labels.removeAll(remove.entityIds());
+                labels.removeAll(GameTestApi.removedIds(remove));
             } else if (packet instanceof ClientboundSystemChatPacket chat) {
                 messages++;
                 message = chat.content().getString();
@@ -190,7 +190,7 @@ public final class OverheadTest {
             test.assertValueEqual(owner.labels.size(), 1, "Wrong count after rejoin");
             test.assertTrue(!owner.labels.contains(original), "Old display reused across sessions");
             var next = manager.body(ID).orElseThrow();
-            next.setInvulnerableTime(0);
+            GameTestApi.clearInvulnerability(next);
             // Carpet's die() restores health before scheduling the disconnect.
             test.assertTrue(next.hurtServer(next.level(), next.damageSources().genericKill(), Float.MAX_VALUE),
                     "Lethal damage rejected");

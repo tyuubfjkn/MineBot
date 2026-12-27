@@ -29,8 +29,8 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
-import net.minecraft.world.level.block.SpeleothemBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
@@ -113,7 +113,7 @@ public final class MineIronTest {
             inventory.clearContent();
             inventory.setItem(14, pick);
             start.run();
-        }).thenWaitUntil(() -> test.assertTrue(bot.isSwinging(), slot.status()))
+        }).thenWaitUntil(() -> test.assertTrue(GameTestApi.isSwinging(bot), slot.status()))
                 .thenExecute(() -> AiCommand.dispatch(owner.player, "MB-Dig {stop}"))
                 .thenExecuteAfter(30, () -> {
                     test.assertValueEqual(breaks, 0, "Stopped dig completed later");
@@ -246,7 +246,7 @@ public final class MineIronTest {
         var bot = manager.body(ID).orElseThrow();
         var pick = new ItemStack(Items.STONE_PICKAXE);
         var spike = Blocks.POINTED_DRIPSTONE.defaultBlockState()
-                .setValue(SpeleothemBlock.TIP_DIRECTION, Direction.DOWN);
+                .setValue(BlockStateProperties.VERTICAL_DIRECTION, Direction.DOWN);
         var home = bot.position();
         var visitorHome = other.player.position();
         var failures = new ArrayList<String>();
@@ -333,7 +333,7 @@ public final class MineIronTest {
                 check.accept(shaft.name(), shaft.warn());
                 test.assertTrue(cleared ? level.getBlockState(ore.below()).isAir()
                         : level.getBlockState(ore.below()).equals(spike), shaft.name() + " changed spike");
-                if (bot.isSwinging()) failures.add(shaft.name() + " started digging");
+                if (GameTestApi.isSwinging(bot)) failures.add(shaft.name() + " started digging");
                 manager.stop(owner.player.getUUID(), ID);
                 if (cleared) level.setBlockAndUpdate(ore.below(), spike);
                 if (shaft.barrier() != null) level.removeBlock(shaft.barrier(), false);
@@ -443,7 +443,7 @@ public final class MineIronTest {
                         || !owner.literals.getFirst().contains(pending ? "stopped checking" : "Mined 0 of 2. Collected 0 items."))
                     failures.add(sample + " owner " + owner.literals);
                 test.assertTrue(slot.pending().isEmpty() && slot.active().isEmpty() && slot.pause().isEmpty()
-                        && !bot.isSwinging() && breaks == 0 && pick.getDamageValue() == 0
+                        && !GameTestApi.isSwinging(bot) && breaks == 0 && pick.getDamageValue() == 0
                         && level.getBlockState(ore).is(Blocks.IRON_ORE) && level.getBlockState(next).is(Blocks.IRON_ORE),
                         sample + " unsafe task survived or changed the world");
                 level.removeBlock(firstHazard, false);
@@ -569,7 +569,7 @@ public final class MineIronTest {
             test.assertTrue(pause.gaps().containsKey(Needs.Kind.SPACE), "Wrong ore type");
             inventory.setItem(1, new ItemStack(Items.IRON_ORE, 63));
         }).thenExecuteAfter(5, () -> {
-            test.assertTrue(slot.pause().orElseThrow().gaps().isEmpty() && !bot.isSwinging(), "Ready dug early");
+            test.assertTrue(slot.pause().orElseThrow().gaps().isEmpty() && !GameTestApi.isSwinging(bot), "Ready dug early");
             bot.level().removeBlock(root.west(), false);
             bot.level().setBlockAndUpdate(root.west(), Blocks.IRON_ORE.defaultBlockState());
             test.assertValueEqual(AiCommand.dispatch(owner, "MB-Dig {resume}"), 0, "Resumed with a stale vein");

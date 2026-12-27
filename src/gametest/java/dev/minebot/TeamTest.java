@@ -119,7 +119,7 @@ public final class TeamTest {
             command("all {stop}", 1);
         }).thenExecuteAfter(12, () -> {
             command("MB-Team {mine iron 2}", 1);
-        }).thenWaitUntil(() -> test.assertTrue(lead.isSwinging(), first.status()))
+        }).thenWaitUntil(() -> test.assertTrue(GameTestApi.isSwinging(lead), first.status()))
                 .thenExecute(() -> {
                     owner.literals.clear();
                     guest.literals.clear();

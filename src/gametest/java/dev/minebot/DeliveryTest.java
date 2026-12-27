@@ -299,7 +299,7 @@ public final class DeliveryTest {
                 inv.setItem(i, new ItemStack(Items.DIRT, 64));
             level.setBlockAndUpdate(root.west(), Blocks.IRON_ORE.defaultBlockState());
             // Pin only the vanilla iron-ore loot sequence in this disposable world to rolls of 1 and 2.
-            level.getServer().getRandomSequence(Identifier.withDefaultNamespace("blocks/iron_ore")).setSeed(17);
+            GameTestApi.randomSequence(level, Identifier.withDefaultNamespace("blocks/iron_ore")).setSeed(17);
             test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {mine iron 2}"), 1, owner.message);
         }).thenWaitUntil(() -> test.assertTrue(level.getBlockState(root.west()).isAir(), slot.status()))
                 .thenExecute(() -> {

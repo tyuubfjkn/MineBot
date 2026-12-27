@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Map;
 import java.util.UUID;
@@ -78,14 +79,20 @@ final class SessionFixture implements GameTestListener {
                 owner.connection.onDisconnect(new DisconnectionDetails(Component.literal("Test logout")));
         };
         // 26.4 runBeforeTestEnd schedules a tick just before timeout, not a teardown callback.
-        var field = GameTestHelper.class.getDeclaredField("testInfo");
-        field.setAccessible(true);
-        info = (GameTestInfo) field.get(test);
-        var active = GameTestTicker.class.getDeclaredField("testInfos");
-        active.setAccessible(true);
-        activeTests = (Collection<?>) active.get(GameTestTicker.SINGLETON);
+        info = uniqueField(GameTestHelper.class, test, GameTestInfo.class);
+        activeTests = uniqueField(GameTestTicker.class, GameTestTicker.SINGLETON, Collection.class);
         info.addListener(this);
         defer(this::resume);
+    }
+
+    // Minecraft's field names change on remapping. Fail if the type no longer identifies one field.
+    private static <T> T uniqueField(Class<?> owner, Object instance, Class<T> type)
+            throws ReflectiveOperationException {
+        var fields = Arrays.stream(owner.getDeclaredFields()).filter(f -> f.getType() == type).toList();
+        if (fields.size() != 1) throw new NoSuchFieldException(owner.getName() + " expected one " + type.getName());
+        var field = fields.getFirst();
+        field.setAccessible(true);
+        return type.cast(field.get(instance));
     }
 
     void whenReady(GameTestHelper test, CompletableFuture<SessionManager.Prepared> loading,

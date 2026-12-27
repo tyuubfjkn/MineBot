@@ -23,7 +23,6 @@ import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.CommonListenerCookie;
-import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.storage.LevelResource;
@@ -87,8 +86,7 @@ public final class GuardTest {
     }
 
     private static void hurt(GameTestHelper test, ServerPlayer player) {
-        player.setInvulnerableTime(0);
-        player.damageCooldownTime = 0;
+        GameTestApi.resetDamageTimers(player);
         float before = player.getHealth();
         player.hurtServer(player.level(), player.damageSources().generic(), 1);
         test.assertTrue(player.getHealth() < before, "Fixture damage did not land");
@@ -110,7 +108,7 @@ public final class GuardTest {
         var follow = start(test, task, FOLLOW);
         test.assertTrue(!guard.allow(follow, camp, "move"), "Renewed movement on a reached waypoint");
         var pending = task.begin(UUID.randomUUID());
-        var mob = test.spawnWithNoFreeWill(EntityTypes.ZOMBIE, 12, 1, 1);
+        var mob = test.spawnWithNoFreeWill(GameTestApi.zombie(), 12, 1, 1);
         mob.hurtServer(bot.level(), mob.damageSources().generic(), 1);
         mob.discard();
         owner.snapTo(Vec3.atBottomCenterOf(camp.west().south()), 90, 0);

@@ -364,8 +364,7 @@ public final class TripTest {
                     visitor.literals.clear();
                     if (damage) {
                         var player = owner.player;
-                        player.setInvulnerableTime(0);
-                        player.damageCooldownTime = 0;
+                        GameTestApi.resetDamageTimers(player);
                         float before = player.getHealth();
                         player.hurtServer(player.level(), player.damageSources().generic(), 1);
                         test.assertTrue(player.getHealth() < before, "Damage did not land");

@@ -149,7 +149,7 @@ public final class StopTest {
                     inventory.setItem(1, new ItemStack(Items.IRON_PICKAXE));
                     pack.lookAt(Vec3.atCenterOf(target)).start(ActionType.ATTACK, Action.continuous());
                 }).thenExecuteAfter(2, () -> {
-                    test.assertTrue(bot.isSwinging(), "Pick swing");
+                    test.assertTrue(GameTestApi.isSwinging(bot), "Pick swing");
                     manager.stop(id, ID);
                 }).thenExecuteAfter(15, () -> {
                     test.assertTrue(level.getBlockState(target).is(Blocks.COBBLESTONE), "Attack persisted");

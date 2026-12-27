@@ -23,7 +23,6 @@ import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.world.damagesource.DamageSource;
-import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -78,14 +77,9 @@ public final class ThornsTest {
         });
     }
 
-    private static void ready(ServerPlayer player) {
-        player.setInvulnerableTime(0);
-        player.damageCooldownTime = 0;
-    }
-
     private static boolean reflected(GameTestHelper test, ServerPlayer attacker, ServerPlayer wearer) {
-        ready(attacker);
-        ready(wearer);
+        GameTestApi.resetDamageTimers(attacker);
+        GameTestApi.resetDamageTimers(wearer);
         var chest = new ItemStack(Items.IRON_CHESTPLATE);
         // Test only. 7 * 15% guarantees the post-attack effect, including two extra durability loss.
         chest.enchant(wearer.registryAccess().lookupOrThrow(Registries.ENCHANTMENT)
@@ -100,7 +94,7 @@ public final class ThornsTest {
     }
 
     private static boolean hurt(GameTestHelper test, ServerPlayer victim, DamageSource source) {
-        ready(victim);
+        GameTestApi.resetDamageTimers(victim);
         float hp = victim.getHealth();
         boolean applied = victim.hurtServer(victim.level(), source, 2);
         test.assertTrue(applied == (victim.getHealth() < hp), "Unexpected damage result");
@@ -140,7 +134,7 @@ public final class ThornsTest {
         var detached = EntityPlayerMPFake.respawnFake(test.getLevel().getServer(), test.getLevel(),
                 bot.getGameProfile(), ClientInformation.createDefault());
         test.assertTrue(hurt(test, visitor, bot.damageSources().thorns(detached)), "Matched a stale body by UUID");
-        var mob = test.spawnWithNoFreeWill(EntityTypes.COW, 2, 1, 3);
+        var mob = test.spawnWithNoFreeWill(GameTestApi.cow(), 2, 1, 3);
         float hp = mob.getHealth();
         mob.hurtServer(bot.level(), thorns, 2);
         test.assertTrue(mob.getHealth() < hp, "Mob victim protected");

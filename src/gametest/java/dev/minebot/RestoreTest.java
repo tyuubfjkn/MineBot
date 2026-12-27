@@ -24,10 +24,10 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.GameType;
-import net.minecraft.world.level.block.AbstractBedBlock;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.properties.BedPart;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.storage.LevelData;
 import net.minecraft.world.level.storage.LevelResource;
@@ -352,11 +352,11 @@ public final class RestoreTest {
         int east = x + 1;
         var neighbour = new ChunkPos(east, z);
         BlockPos head = new BlockPos((x << 4) + 15, 120, (z << 4) + 8);
-        var bed = Blocks.BED.red().defaultBlockState().setValue(AbstractBedBlock.FACING, Direction.NORTH);
+        var bed = GameTestApi.redBed().defaultBlockState().setValue(BlockStateProperties.HORIZONTAL_FACING, Direction.NORTH);
         // Write both bed halves only in the isolated fixture chunk, without notifying neighbours.
         for (var pos : new BlockPos[]{head, head.south()}) {
             edge.setBlockState(pos.below(), Blocks.STONE.defaultBlockState(), Block.UPDATE_KNOWN_SHAPE);
-            edge.setBlockState(pos, bed.setValue(AbstractBedBlock.PART,
+            edge.setBlockState(pos, bed.setValue(BlockStateProperties.BED_PART,
                     pos.equals(head) ? BedPart.HEAD : BedPart.FOOT), Block.UPDATE_KNOWN_SHAPE);
         }
         var bot = manager.body(BED_ID).orElseThrow();
