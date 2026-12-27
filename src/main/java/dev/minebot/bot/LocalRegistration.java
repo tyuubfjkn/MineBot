@@ -4,6 +4,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import dev.minebot.bot.BotRegistry.Binding;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -19,6 +20,7 @@ import static java.nio.file.StandardOpenOption.CREATE_NEW;
 public final class LocalRegistration {
     static final String DEFAULT_NAME = "MineBot";
     static final String FILE = "local.json";
+    private static final int MAX_DOCUMENT_BYTES = 64 * 1024;
     // Deliberately not a valid dimension identifier in an operator's bots.json.
     static final BotRegistry.Camp CAMP = new BotRegistry.Camp("@owner", 0, 0, 0);
 
@@ -39,7 +41,7 @@ public final class LocalRegistration {
         UUID id = create ? UUID.randomUUID() : readId(document);
         var binding = binding(id, owner);
         var expected = document(world.getFileName().toString(), binding);
-        checkPlayerDirectories(world, create ? null : binding.body());
+        checkPlayerDirectories(world, create ? null : binding);
         if (create) {
             if (!BodyIdentity.unused(world, binding)) throw invalid();
             // Exclusive directory creation is the claim. A partial write stays quarantined.
@@ -70,7 +72,7 @@ public final class LocalRegistration {
     }
 
     private static JsonObject read(Path file) throws IOException {
-        if (!Files.isRegularFile(file, NOFOLLOW_LINKS) || Files.size(file) > 64 * 1024) throw invalid();
+        if (!Files.isRegularFile(file, NOFOLLOW_LINKS) || Files.size(file) > MAX_DOCUMENT_BYTES) throw invalid();
         return ProfileStore.readObject(file);
     }
 
@@ -121,6 +123,12 @@ public final class LocalRegistration {
         return doc;
     }
 
+    /** Match the normalized, JSON-escaped UTF-8 bytes that ProfileStore will persist. */
+    static boolean fitsProfile(BotId id, String alias) {
+        return alias.length() <= MAX_DOCUMENT_BYTES
+                && profile(id.value(), alias).toString().getBytes(StandardCharsets.UTF_8).length <= MAX_DOCUMENT_BYTES;
+    }
+
     private static void checkAlias(JsonObject doc, UUID id, String selector) throws IOException {
         var rows = doc.get("profiles");
         if (rows == null || !rows.isJsonArray() || rows.getAsJsonArray().size() != 1
@@ -136,7 +144,7 @@ public final class LocalRegistration {
     }
 
     // Losing the whole minebot directory must not allow a second body beside an orphaned v8 save.
-    private static void checkPlayerDirectories(Path world, UUID knownBody) throws IOException {
+    private static void checkPlayerDirectories(Path world, Binding known) throws IOException {
         for (String directory : List.of(LevelResource.PLAYER_OLD_DATA_DIR.id(), LevelResource.PLAYER_DATA_DIR.id(),
                 LevelResource.PLAYER_STATS_DIR.id(), LevelResource.PLAYER_ADVANCEMENTS_DIR.id(), "playerdata")) {
             Path dir = world.resolve(directory);
@@ -148,7 +156,14 @@ public final class LocalRegistration {
                     int dot = name.indexOf('.');
                     if (dot < 0) continue;
                     UUID id = BotRegistry.parseUuid(name.substring(0, dot));
-                    if (id != null && id.version() == 8 && !id.equals(knownBody)) throw invalid();
+                    // A logout receipt covers the current .dat only. Vanilla may also open the
+                    // backup, stats (including legacy name-based stats) and advancements.
+                    if (id != null && id.version() == 8) {
+                        if (known == null || !id.equals(known.body()) || !Files.isRegularFile(path, NOFOLLOW_LINKS))
+                            throw invalid();
+                    } else if (known != null && directory.equals(LevelResource.PLAYER_STATS_DIR.id())
+                            && name.equalsIgnoreCase(known.name() + ".json")
+                            && !Files.isRegularFile(path, NOFOLLOW_LINKS)) throw invalid();
                 }
             }
         }

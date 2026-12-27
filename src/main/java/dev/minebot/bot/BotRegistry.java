@@ -177,6 +177,8 @@ public final class BotRegistry {
 
     private CompletionStage<Void> save(Binding b, String alias, String skin) {
         String current = alias == null ? defaultName(b) : alias(alias);
+        if (local(b) && alias != null && !LocalRegistration.fitsProfile(b.id(), current))
+            throw new IllegalArgumentException("Companion alias too long");
         if (!available(b, current)) throw unavailable();
         return profiles.saveAsync(b.id(), alias, skin);
     }

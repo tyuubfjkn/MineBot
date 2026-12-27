@@ -1,16 +1,24 @@
 package dev.minebot.bot;
 
 import java.io.IOException;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import net.minecraft.SharedConstants;
+import net.minecraft.core.UUIDUtil;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.NbtIo;
 import net.minecraft.world.level.storage.LevelResource;
+import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.*;
 
 class LocalRegistrationTest {
@@ -161,6 +169,95 @@ class LocalRegistrationTest {
         byte[] original = Files.readAllBytes(file);
         assertThrows(IOException.class, () -> open("MineBot"));
         assertArrayEquals(original, Files.readAllBytes(file));
+    }
+
+    private BotRegistry.Binding loggedOut(Path file) throws IOException {
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(file, profiles);
+            var binding = registry.binding(owner, registry.resolve(owner, "MineBot").getFirst());
+            var save = new BodySave(world, binding);
+            save.claim();
+            var tag = new CompoundTag();
+            tag.store("UUID", UUIDUtil.CODEC, binding.body());
+            tag.putInt("DataVersion", SharedConstants.getCurrentVersion().dataVersion().version());
+            tag.putString("Dimension", "minecraft:overworld");
+            tag.putInt("playerGameType", 0);
+            tag.store("Pos", Vec3.CODEC, new Vec3(3.5, 64, 4.5));
+            tag.putFloat("Health", 7);
+            tag.putInt("foodLevel", 9);
+            tag.put("Inventory", new ListTag());
+            save.stamp(tag, false);
+            Path data = Files.createDirectories(world.resolve(LevelResource.PLAYER_DATA_DIR.id()));
+            NbtIo.writeCompressed(tag, data.resolve(binding.body() + ".dat"));
+            save.confirm(tag, false);
+            return binding;
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"stats", "legacy", "advancements", "backup"})
+    void restoredBodyRejectsRedirectedFiles(String kind) throws IOException {
+        Path file = open("MineBot");
+        var binding = loggedOut(file);
+        String folder = switch (kind) {
+            case "advancements" -> LevelResource.PLAYER_ADVANCEMENTS_DIR.id();
+            case "backup" -> LevelResource.PLAYER_DATA_DIR.id();
+            default -> LevelResource.PLAYER_STATS_DIR.id();
+        };
+        String name = kind.equals("legacy") ? binding.name() : binding.body().toString();
+        var dir = Files.createDirectories(world.resolve(folder));
+        var path = dir.resolve(name + (kind.equals("backup") ? ".dat_old" : ".json"));
+        var target = Files.writeString(dir.resolve(owner + ".json"), "owner data");
+        assertEquals(file, open("MineBot"));
+        try {
+            Files.createSymbolicLink(path, target.toAbsolutePath());
+        } catch (UnsupportedOperationException | FileSystemException noLinkPrivilege) {
+            // Windows without symlink privileges still exercises the non-regular-file check.
+            Files.createDirectory(path);
+            target = Files.writeString(path.resolve("preserve"), "owner data");
+        }
+        byte[] before = Files.readAllBytes(file);
+        assertThrows(IOException.class, () -> open("MineBot"));
+        assertEquals("owner data", Files.readString(target));
+        assertArrayEquals(before, Files.readAllBytes(file));
+        if (Files.isSymbolicLink(path)) Files.delete(path);
+        else {
+            Files.delete(target);
+            Files.delete(path);
+        }
+        Files.writeString(path, "{}");
+        assertEquals(file, open("MineBot"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"players", "players/stats", "players/advancements"})
+    void invalidPlayerDirectoryChainCannotInitialize(String directory) throws IOException {
+        var path = world.resolve(directory);
+        Files.createDirectories(path.getParent());
+        var target = Files.createDirectory(world.resolve("foreign"));
+        var marker = Files.writeString(target.resolve("preserve"), "owner data");
+        try {
+            Files.createSymbolicLink(path, target.toAbsolutePath());
+        } catch (UnsupportedOperationException | FileSystemException noLinkPrivilege) {
+            marker = Files.writeString(path, "owner data");
+        }
+        assertThrows(IOException.class, () -> open("MineBot"));
+        assertEquals("owner data", Files.readString(marker));
+        assertTrue(Files.notExists(world.resolve("minebot")));
+    }
+
+    @Test void oversizedNicknameCannotDisableTheNextJoin() throws IOException {
+        Path file = open("MineBot");
+        Path profile = file.resolveSibling("profiles.json");
+        byte[] original = Files.readAllBytes(profile);
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(file, profiles);
+            var id = registry.resolve(owner, "MineBot").getFirst();
+            assertThrows(IllegalArgumentException.class, () -> registry.rename(owner, id, "星".repeat(22_000)));
+            assertEquals("MineBot", registry.displayName(owner, id));
+        }
+        assertArrayEquals(original, Files.readAllBytes(profile));
+        assertEquals(file, open("MineBot"));
     }
 
     private void rejectUnchanged(Path file, String content) throws IOException {
