@@ -19,7 +19,7 @@
 
 ## 自动化复验
 
-项目使用 JDK 25。运行 `.\gradlew.bat --offline --console=plain :test --tests "*BodySaveTest" runGameTest --rerun-tasks`。检查 JUnit 与 GameTest 结果中的 `BodySaveTest`、`RestoreTest` 和 `SessionTest`。用例覆盖受伤后立即重登、致死伤害、物品总数、身份冲突、存档改动、保存未完成和中断后的拒绝。
+用 JDK 25 运行 `.\gradlew.bat --offline --console=plain :test --tests "*BodySaveTest" runGameTest --rerun-tasks`，默认复测 26.4。其他版本请按[本地复测](baseline.md#本地复测)选择目标。1.21.11 的 GameTest 需要用 Java 21 运行，请确保 Gradle 也能找到 Java 21 工具链。检查 JUnit 与 GameTest 结果中的 `BodySaveTest`、`RestoreTest` 和 `SessionTest`。用例覆盖受伤后立即重登、致死伤害、物品总数、身份冲突、存档改动、保存未完成和中断后的拒绝。下表仅记录 T04 当时的实测数据。
 
 独立专用服使用同一个新建测试世界，正常停服后启动第二个 JVM。服务端检查与原版数据核对结果如下。
 

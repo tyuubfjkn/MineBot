@@ -337,7 +337,7 @@ def clearGameTestReport = tasks.register('clearGameTestReport') {
         }
     }
 }
-// Even a failed dependency check must not leave a previous passing report behind.
+// When scheduled, report cleanup precedes these two task-time checks. Legacy configuration can fail earlier.
 verifyCarpet.configure { mustRunAfter clearGameTestReport }
 verifyFabric.configure { mustRunAfter clearGameTestReport }
 loom.runs.gameTest {
