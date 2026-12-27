@@ -252,6 +252,25 @@ class LocalRegistrationTest {
         assertEquals(file, open("Nova"));
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void appendCallbackCanCloseAndDrainLaterWrites(boolean edit) throws Exception {
+        Path file = open("MineBot");
+        var profiles = ProfileStore.open(world);
+        var registry = registry(file, profiles);
+        var gate = pauseWriter(profiles);
+        var added = registry.addLocal(owner);
+        var ready = edit ? added.thenAccept(id -> profiles.save(id, "Luna", null)) : added;
+        var closing = ready.thenRun(profiles::close).toCompletableFuture();
+        gate.complete(null);
+        closing.get(5, java.util.concurrent.TimeUnit.SECONDS);
+        String name = edit ? "Luna" : "Nova";
+        assertEquals(file, open(name));
+        try (var reopened = ProfileStore.open(world)) {
+            assertEquals(List.of(added.toCompletableFuture().join()), registry(file, reopened).resolve(owner, name));
+        }
+    }
+
     @Test void queuedAddCannotCreateCompanionAfterCloseStarts() throws Exception {
         Path file = open("MineBot");
         byte[] original = Files.readAllBytes(file);

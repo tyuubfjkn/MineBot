@@ -144,7 +144,9 @@ public final class ProfileStore implements AutoCloseable {
             if (writeFailed()) throw writeFailure;
             return null;
         });
-        return commit.minimalCompletionStage();
+        // A synchronous continuation may enqueue another save and immediately close the store.
+        // Publish only after the drain marker completes, off the writer that must run that save.
+        return tail.thenComposeAsync(ignored -> commit).minimalCompletionStage();
     }
 
     static JsonArray readRows(Path file, String field) throws IOException {
