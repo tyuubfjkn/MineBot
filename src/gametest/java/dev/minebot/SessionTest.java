@@ -100,7 +100,7 @@ public final class SessionTest {
         var unrelated = connect(server, id, "OtherSynthetic", test.absolutePos(new BlockPos(1, 1, 1)));
         disconnect(unrelated);
         var dispatcher = new CommandDispatcher<CommandSourceStack>();
-        PlayerCommand.register(dispatcher, GameTestApi.validationContext(test));
+        PlayerCommand.register(dispatcher, GameTestCommands.validationContext(test));
         // Stop at Carpet's real preflight. Executing spawn would start a network profile lookup.
         var preflight = PlayerCommand.class.getDeclaredMethod("cantSpawn", CommandContext.class);
         preflight.setAccessible(true);
@@ -123,7 +123,7 @@ public final class SessionTest {
         server.getPlayerList().placeNewPlayer(new FakeClientConnection(PacketFlow.SERVERBOUND), unrelated,
                 CommonListenerCookie.createInitial(profile, false));
         var dispatcher = new CommandDispatcher<CommandSourceStack>();
-        PlayerCommand.register(dispatcher, GameTestApi.validationContext(test));
+        PlayerCommand.register(dispatcher, GameTestCommands.validationContext(test));
         try {
             test.assertValueEqual(dispatcher.execute("player MB-Other stop", server.createCommandSourceStack()),
                     1, "Unrelated Carpet fake must remain controllable");
@@ -344,7 +344,7 @@ public final class SessionTest {
 
     private static void assertCarpetDenied(GameTestHelper test, ServerPlayer guest) {
         var dispatcher = new CommandDispatcher<CommandSourceStack>();
-        PlayerCommand.register(dispatcher, GameTestApi.validationContext(test));
+        PlayerCommand.register(dispatcher, GameTestCommands.validationContext(test));
         try {
             var source = guest.createCommandSourceStack();
             if (dispatcher.getRoot().getChild("player").canUse(source)) {
@@ -361,7 +361,7 @@ public final class SessionTest {
 
     private static void assertOfflineDenied(GameTestHelper test, MinecraftServer server) {
         var dispatcher = new CommandDispatcher<CommandSourceStack>();
-        PlayerCommand.register(dispatcher, GameTestApi.validationContext(test));
+        PlayerCommand.register(dispatcher, GameTestCommands.validationContext(test));
         try {
             var console = server.createCommandSourceStack();
             test.assertValueEqual(dispatcher.execute("player MB-FIRST spawn", console), 0, "Offline name");

@@ -4,7 +4,6 @@ import java.util.Optional;
 import java.util.UUID;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.util.ProblemReporter;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -27,12 +26,5 @@ class LegacyWorldApiTest {
         int[] words = UUIDUtil.uuidToIntArray(host);
         saved.putIntArray("UUID", new int[]{words[0], words[1], words[2], words[3], 1});
         assertTrue(WorldApi.loadedOwner(saved, host).isEmpty());
-    }
-
-    @Test void aReportedInventoryProblemBlocksRestoreAndLogout() {
-        var problems = new ProblemReporter.Collector();
-        assertFalse(WorldApi.hasProblems(problems));
-        problems.forChild(() -> "Inventory").report(() -> "unknown item");
-        assertTrue(WorldApi.hasProblems(problems));
     }
 }

@@ -54,14 +54,21 @@ class DistributionTest {
         options.setProperty("minebot.referenceSha256", "a".repeat(64));
         var target = assertDoesNotThrow(() -> ReleaseTarget.read(options));
         assertEquals(21, target.javaVersion());
-        assertEquals(List.of(Path.of("src/main/java"), Path.of("src/targets/legacy/java")), target.sourceRoots());
+        assertEquals(List.of(Path.of("src/main/java"), Path.of("src/targets/classic/java"),
+                Path.of("src/targets/legacy/java")), target.sourceRoots());
         String legacy = Files.readString(target.mixinConfig());
         String current = Files.readString(Path.of("src/main/resources/minebot.mixins.json"));
         assertEquals(4, DistributionVerifier.checkMixins(target, legacy).getAsJsonArray("client").size());
         assertThrows(IllegalStateException.class, () -> DistributionVerifier.checkMixins(target, current));
         if (!TARGET.equals("1.21.11")) {
-            assertEquals(List.of(Path.of("src/main/java"), Path.of("src/targets/current/java")),
-                    ReleaseTarget.current().sourceRoots());
+            var roots = switch (TARGET) {
+                case "26.4", "26.4.1" -> List.of("modern", "current");
+                case "26.3" -> List.of("modern", "classic", "26.3");
+                default -> throw new AssertionError("Missing release roots for " + TARGET);
+            };
+            var expected = new java.util.ArrayList<>(List.of(Path.of("src/main/java")));
+            roots.forEach(group -> expected.add(Path.of("src/targets", group, "java")));
+            assertEquals(expected, ReleaseTarget.current().sourceRoots());
             assertThrows(IllegalStateException.class, () -> DistributionVerifier.checkMixins(ReleaseTarget.current(), legacy));
         }
         for (String key : List.of("minebot.devMod", "minebot.reference", "minebot.referenceSha256")) {

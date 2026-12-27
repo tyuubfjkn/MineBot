@@ -60,10 +60,14 @@ record ReleaseTarget(String minecraft, int javaVersion, String loader, String ap
             }
             require(lock.getProperty("intermediarySha256", "").matches("[0-9a-f]{64}"), "Invalid intermediary digest");
         }
-        Path main = Path.of("src/main/java");
-        Path variant = Path.of("src/targets", legacy ? "legacy" : "current", "java");
+        var sources = new java.util.ArrayList<Path>();
+        sources.add(Path.of("src/main/java"));
+        if (!legacy) sources.add(Path.of("src/targets/modern/java"));
+        if (legacy || target.equals("26.3")) sources.add(Path.of("src/targets/classic/java"));
+        String variant = legacy ? "legacy" : target.equals("26.3") ? "26.3" : "current";
+        sources.add(Path.of("src/targets", variant, "java"));
         return new ReleaseTarget(target, javaVersion, lock.getProperty("loader"), lock.getProperty("api"),
-                lock.getProperty("carpet"), output, mod, List.of(main, variant), remap);
+                lock.getProperty("carpet"), output, mod, List.copyOf(sources), remap);
     }
 
     Path mixinConfig() {

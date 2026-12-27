@@ -259,7 +259,7 @@ public final class SurvivalProbe implements ClientModInitializer {
     private static boolean enabled(Screen page, String key) {
         var label = Component.translatable("minebot." + key).getString();
         for (var child : page.children())
-            if (child instanceof Button b && b.getMessage().getString().equals(label)) return ProbeApi.visible(b) && b.active;
+            if (child instanceof Button b && b.getMessage().getString().equals(label)) return ProbeWidget.visible(b) && b.active;
         throw new IllegalStateException("missing button " + key + " among " + page.children().stream()
                 .filter(Button.class::isInstance).map(b -> ((Button) b).getMessage().getString()).toList());
     }

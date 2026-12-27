@@ -2,9 +2,6 @@ package dev.minebot;
 
 import it.unimi.dsi.fastutil.ints.IntList;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLevelEvents;
-import net.minecraft.commands.CommandBuildContext;
-import net.minecraft.commands.Commands;
-import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.resources.Identifier;
@@ -19,7 +16,7 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
 
-/** 26.4 test fixtures and observations, separate from the behavior under test. */
+/** Modern test fixtures and observations, separate from the behavior under test. */
 final class GameTestApi {
     private GameTestApi() {}
 
@@ -44,10 +41,6 @@ final class GameTestApi {
 
     static IntList removedIds(ClientboundRemoveEntitiesPacket packet) {
         return packet.entityIds();
-    }
-
-    static CommandBuildContext validationContext(GameTestHelper test) {
-        return Commands.createValidationContext();
     }
 
     static RandomSource randomSequence(ServerLevel level, Identifier id) {

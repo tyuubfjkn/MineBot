@@ -2,7 +2,6 @@ package dev.minebot.preview;
 
 import java.lang.reflect.Method;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.server.MinecraftServer;
@@ -26,7 +25,6 @@ final class ProbeApi {
 
     static Screen screen(Minecraft mc) { return mc.gui.screen(); }
     static boolean hasOverlay(Minecraft mc) { return mc.gui.overlay() != null; }
-    static boolean visible(Button button) { return button.isVisible(); }
     static GameRules rules(MinecraftServer server) { return server.getGameRules(); }
 
     static void beforePublish(Method handler, IntegratedServer server) throws ReflectiveOperationException {

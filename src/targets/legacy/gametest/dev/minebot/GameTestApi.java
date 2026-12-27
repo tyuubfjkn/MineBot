@@ -2,9 +2,6 @@ package dev.minebot;
 
 import it.unimi.dsi.fastutil.ints.IntList;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerWorldEvents;
-import net.minecraft.commands.CommandBuildContext;
-import net.minecraft.commands.Commands;
-import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.resources.Identifier;
@@ -43,10 +40,6 @@ final class GameTestApi {
 
     static IntList removedIds(ClientboundRemoveEntitiesPacket packet) {
         return packet.getEntityIds();
-    }
-
-    static CommandBuildContext validationContext(GameTestHelper test) {
-        return Commands.createValidationContext(test.getLevel().registryAccess());
     }
 
     static RandomSource randomSequence(ServerLevel level, Identifier id) {
