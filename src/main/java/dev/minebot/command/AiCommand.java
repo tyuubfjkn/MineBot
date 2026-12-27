@@ -33,7 +33,6 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
-import net.minecraft.commands.arguments.StringArgument;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 
@@ -45,15 +44,15 @@ public final class AiCommand {
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
         dispatcher.register(Commands.literal("ai")
                 .executes(ctx -> command(ctx, ""))
-                .then(Commands.argument("tail", StringArgument.greedyString())
-                        .executes(ctx -> command(ctx, StringArgument.getString(ctx, "tail")))));
+                .then(Commands.argument("tail", CommandArguments.tail())
+                        .executes(ctx -> command(ctx, ctx.getArgument("tail", String.class)))));
     }
 
     private static int command(CommandContext<CommandSourceStack> context, String tail) {
         var stack = context.getSource();
         var player = stack.getPlayer();
         // withEntity (including execute as) can change the caller entity without changing the sender.
-        // In 26.4 withSource returns the original stack only for the identical underlying CommandSource.
+        // withSource returns the original stack only for the identical underlying CommandSource.
         if (player == null || stack.withSource(player.commandSource()) != stack
                 || !(context.getInput().equals("ai") || context.getInput().startsWith("ai "))) return 0;
         return dispatch(player, tail);

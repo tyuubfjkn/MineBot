@@ -7,7 +7,6 @@ import dev.minebot.carpet.CarpetBody;
 import java.util.Locale;
 import java.util.UUID;
 import net.minecraft.commands.CommandSourceStack;
-import net.minecraft.commands.arguments.StringArgument;
 import net.minecraft.server.MinecraftServer;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -16,18 +15,20 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(value = PlayerCommand.class, remap = false)
 abstract class PlayerCommandGuard {
-    @Inject(method = "cantManipulate", at = @At("HEAD"), cancellable = true)
+    @Inject(method = "cantManipulate(Lcom/mojang/brigadier/context/CommandContext;)Z",
+            at = @At("HEAD"), cancellable = true)
     private static void minebot$protect(CommandContext<CommandSourceStack> context, CallbackInfoReturnable<Boolean> result) {
         var server = context.getSource().getServer();
-        var target = server.getPlayerList().getPlayerByName(StringArgument.getString(context, "player"));
+        var target = server.getPlayerList().getPlayerByName(context.getArgument("player", String.class));
         if (CarpetBody.fake(target) && target.getUUID().version() == 8 && CarpetBody.reserved(target.nameAndId().name()))
             result.setReturnValue(true);
     }
 
-    @Inject(method = "cantSpawn", at = @At("HEAD"), cancellable = true)
+    @Inject(method = "cantSpawn(Lcom/mojang/brigadier/context/CommandContext;)Z",
+            at = @At("HEAD"), cancellable = true)
     private static void minebot$protectOffline(CommandContext<CommandSourceStack> context, CallbackInfoReturnable<Boolean> result) {
         var server = context.getSource().getServer();
-        String name = StringArgument.getString(context, "player");
+        String name = context.getArgument("player", String.class);
         // OldUsersConverter treats inputs longer than a login name as UUIDs.
         if (name.length() > 16) {
             try {
