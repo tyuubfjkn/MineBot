@@ -2,13 +2,18 @@ package dev.minebot.bot;
 
 import dev.minebot.compat.WorldApi;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.DoubleTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.world.level.storage.LevelResource;
@@ -16,6 +21,8 @@ import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.*;
 
 class BodySaveTest {
@@ -109,6 +116,44 @@ class BodySaveTest {
         NbtIo.writeCompressed(tag, data);
         assertThrows(IOException.class, () -> session.confirm(tag, false));
         assertFalse(new BodySave(world, binding).available());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"extra", "short", "missing", "wrong type", "infinite", "NaN"})
+    void malformedPositionCannotProduceALogoutReceipt(String kind) throws IOException {
+        var session = new BodySave(world, binding);
+        session.claim();
+        var tag = player();
+        var pos = tag.getList("Pos").orElseThrow();
+        switch (kind) {
+            case "extra" -> pos.add(DoubleTag.valueOf(1));
+            case "short" -> pos.remove(2);
+            case "missing" -> tag.remove("Pos");
+            case "wrong type" -> tag.putString("Pos", "3.5 64 4.5");
+            case "infinite" -> pos.set(0, DoubleTag.valueOf(Double.POSITIVE_INFINITY));
+            case "NaN" -> pos.set(1, DoubleTag.valueOf(Double.NaN));
+            default -> fail(kind);
+        }
+        session.stamp(tag, false);
+        NbtIo.writeCompressed(tag, data);
+        assertThrows(IOException.class, () -> session.confirm(tag, false));
+        assertFalse(new BodySave(world, binding).available());
+    }
+
+    @Test void matchingOldReceiptCannotAdmitAFourthCoordinateForRestore() throws Exception {
+        var tag = logout();
+        tag.getList("Pos").orElseThrow().add(DoubleTag.valueOf(1));
+        NbtIo.writeCompressed(tag, data);
+        // Simulate an older writer that accepted four coordinates and signed off those exact bytes.
+        var state = world.resolve("minebot").resolve(binding.body() + ".state");
+        String receipt = Files.readString(state);
+        byte[] digest = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(data));
+        String old = receipt.substring(0, receipt.lastIndexOf(' ') + 1) + HexFormat.of().formatHex(digest);
+        Files.writeString(state, old);
+        var restore = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), Runnable::run);
+        var failure = assertThrows(CompletionException.class, () -> restore.admission().join());
+        assertInstanceOf(UncheckedIOException.class, failure.getCause());
+        assertEquals(old, Files.readString(state));
     }
 
     @Test void saveAllAndPartialOrForeignLogoutAreNotClean() throws IOException {

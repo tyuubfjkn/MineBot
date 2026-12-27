@@ -17,7 +17,6 @@ import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.storage.TagValueInput;
-import net.minecraft.world.phys.Vec3;
 import org.slf4j.LoggerFactory;
 
 /** One session. Hook dispatch uses object identity, never an actor-supplied UUID or name. */
@@ -64,7 +63,7 @@ public final class SurvivalRestore {
                 || bot.gameMode() != GameType.SURVIVAL || !bot.isAlive()
                 || bot.getHealth() != tag.getFloatOr("Health", -1)
                 || bot.getFoodData().getFoodLevel() != tag.getIntOr("foodLevel", -1)
-                || !bot.position().equals(tag.read("Pos", Vec3.CODEC).orElseThrow()))
+                || BodySave.position(tag).filter(bot.position()::equals).isEmpty())
             throw new IllegalStateException("Cannot restore player");
         return data.respawn();
     }

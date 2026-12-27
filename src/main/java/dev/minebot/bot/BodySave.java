@@ -11,6 +11,7 @@ import java.nio.file.*;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.Optional;
 import java.util.UUID;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.UUIDUtil;
@@ -23,7 +24,7 @@ import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
 
-/** Worker-only. The world's ProfileStore lock covers these per-body, single-use receipts too. */
+/** File access is worker-only. The world's ProfileStore lock covers these per-body, single-use receipts too. */
 final class BodySave {
     private static final String STAMP = "minebot:logout";
     private final Path world;
@@ -103,17 +104,23 @@ final class BodySave {
 
     private CompoundTag decode(byte[] bytes) throws IOException {
         var tag = NbtIo.readCompressed(new ByteArrayInputStream(bytes), NbtAccounter.create(16L << 20));
-        // Never accept a partial UUID decode as evidence of a clean logout.
+        // Never accept partial codec results as evidence of a clean logout.
         if (!(tag.get("UUID") instanceof IntArrayTag id)
                 || UUIDUtil.CODEC.parse(NbtOps.INSTANCE, id).result().filter(binding.body()::equals).isEmpty()
                 || tag.getIntOr("DataVersion", -1) != SharedConstants.getCurrentVersion().dataVersion().version()
                 || !tag.getStringOr("Dimension", "").equals("minecraft:overworld")
                 || tag.getIntOr("playerGameType", -1) != GameType.SURVIVAL.getId()
-                || tag.read("Pos", Vec3.CODEC).isEmpty() || tag.getList("Inventory").isEmpty()
+                || position(tag).isEmpty() || tag.getList("Inventory").isEmpty()
                 || !(tag.getFloatOr("Health", 0) > 0) || tag.getIntOr("foodLevel", -1) < 0
                 || tag.contains("RootVehicle") || !tag.getListOrEmpty("ender_pearls").isEmpty())
             throw new IOException("Unsupported player data");
         return tag;
+    }
+
+    static Optional<Vec3> position(CompoundTag tag) {
+        return tag.getList("Pos").filter(pos -> pos.size() == 3)
+                .flatMap(pos -> Vec3.CODEC.parse(NbtOps.INSTANCE, pos).result())
+                .filter(Vec3::isFinite);
     }
 
     private static String digest(byte[] bytes) {
