@@ -7,7 +7,7 @@
 **每次输入 `/ai [BotName] {message}`**。把 `[BotName]` 换成当前名字，不输入方括号。保留英文花括号，里面填写英文口令或一句话。即使只有一个伙伴也要点名。
 
 - **单机或局域网房主**　首次用 `/ai MineBot {join}`，重进存档后用已保存的名字召唤。采铁和搭桥前先在 [Esc 面板的工作区域](testing/singleplayer.md#采铁交货和搭桥)确认施工权限。
-- **独立服**　从[示例配置](testing/first-join.md)开始时，第一条可以输入 `/ai MB-Scout {rename MineBot}`。采铁和搭桥前请服主[划定施工区](testing/work-zone.md)。[三场试玩记录](testing/acceptance.md)列出了测试过的情况和限制。
+- **独立服**　从[示例配置](testing/first-join.md)开始时，第一条可以输入 `/ai MB-Scout {rename MineBot}`。采铁和搭桥前请服主[划定施工区](testing/work-zone.md)。施工时主人和伙伴都要处于生存模式，双方都不能有 OP 权限。[三场试玩记录](testing/acceptance.md)列出了测试过的情况和限制。
 
 普通聊天和固定口令都不会送给模型。名字不存在、没有权限、缺少花括号或内容为空时，服务器拒绝这条请求。只有通过检查的自然语言请求才需要推理。
 
@@ -73,7 +73,9 @@
 
 ## 英文自然语言
 
-单机房主先在[模型设置](testing/singleplayer.md#可选模型与费用)启用连接，独立服请服主[配置模型和用量](api-key.md)。等 `/ai MineBot {status}` 显示 `online` 后，`/ai MineBot {Please follow me.}` 会请求模型并尝试跟随。遇到符合条件的临时故障且任务仍有效、额度足够时，最多自动补试一次。**每次发送都会占用额度，可能产生费用。** 只想跟随就用 `/ai MineBot {follow}`，这条固定口令不调用模型。
+单机或局域网房主先在[模型设置](testing/singleplayer.md#可选模型与费用)启用连接。独立服请服主[配置模型和用量](api-key.md)，在 `policy.json` 中开启 `enableAI`，把发令主人的 UUID 加入 `allowedPlayers`。只列入 `administrators` 的主人能查看模型连接状态，不能调用模型。
+
+等 `/ai MineBot {status}` 显示 `online` 后，`/ai MineBot {Please follow me.}` 会请求模型并尝试跟随。遇到符合条件的临时故障且任务仍有效、额度足够时，最多自动补试一次。**每次发送都会占用额度，可能产生费用。** 只想跟随就用 `/ai MineBot {follow}`，这条固定口令不调用模型。
 
 **英文说法有范围。** 服务器会独立核对每名伙伴的动作、顺序和数量。即使模型理解了某种新说法，服务器无法核实时也不会执行。先用下面的例句或[可识别说法](testing/intent.md)，每人最多三步。遇到拒绝时可以拆成表中的固定口令。不要在指令正文里写密钥或隐私信息。
 
