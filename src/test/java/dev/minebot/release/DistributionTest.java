@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
@@ -30,6 +31,7 @@ import static org.junit.jupiter.api.DynamicTest.dynamicTest;
 class DistributionTest {
     private static final Path MOD = Path.of(System.getProperty("minebot.mod"));
     private static final String TARGET = System.getProperty("minebot.target");
+    private static final List<String> MODERN = List.of("26.4", "26.4.1", "26.3", "26.2", "26.1.2");
     private static final Path ADMIN = Path.of("admin/build/distributions/minebot-admin.zip");
     @TempDir Path temp;
 
@@ -60,20 +62,40 @@ class DistributionTest {
         checkTargetMixins(target);
     }
 
+    @Test void selectsSourcesAndMixinsForEveryModernRelease() throws IOException {
+        for (String version : MODERN) {
+            var target = readUnmappedTarget(version);
+            assertSourceRoots(target);
+            checkTargetMixins(target);
+        }
+    }
+
+    @Test void onlyDefaultReleaseUsesRootBuildDirectory() {
+        assertThrows(IllegalStateException.class,
+                () -> readUnmappedTarget("26.4", Path.of("targets/26.4/build")));
+        assertThrows(IllegalStateException.class,
+                () -> readUnmappedTarget("26.4.1", Path.of("build")));
+    }
+
     private static void assertSourceRoots(ReleaseTarget target) {
-        var expected = new java.util.ArrayList<>(List.of(Path.of("src/main/java")));
-        var groups = switch (target.minecraft()) {
-            case "26.4", "26.4.1" -> List.of("modern", "since-26.2", "since-26.3", "current");
-            case "26.3" -> List.of("modern", "since-26.2", "since-26.3", "classic", "mouse-panel");
-            case "26.2" -> List.of("modern", "since-26.2", "through-26.2", "classic", "mouse-panel",
-                    "26.1-26.2", "26.2");
-            case "26.1.2" -> List.of("modern", "through-26.1.2", "through-26.2", "classic", "mouse-panel",
-                    "26.1-26.2");
-            case "1.21.11" -> List.of("classic", "through-26.2", "through-26.1.2", "legacy");
-            default -> throw new AssertionError("Missing release roots for " + target.minecraft());
-        };
+        String version = target.minecraft();
+        String worldTypes = Set.of("1.21.11", "26.1.2").contains(version) ? "through-26.1.2" : "since-26.2";
+        String playerActions = Set.of("1.21.11", "26.1.2", "26.2").contains(version)
+                ? "through-26.2" : "since-26.3";
+        var groups = new ArrayList<String>();
+        if (version.equals("1.21.11")) {
+            groups.addAll(List.of("classic", playerActions, worldTypes, "legacy"));
+        } else {
+            assertTrue(MODERN.contains(version), version);
+            groups.addAll(List.of("modern", worldTypes, playerActions));
+            if (Set.of("26.4", "26.4.1").contains(version)) groups.add("current");
+            else groups.addAll(List.of("classic", "mouse-panel"));
+            if (Set.of("26.1.2", "26.2").contains(version)) groups.add("26.1-26.2");
+            if (version.equals("26.2")) groups.add("26.2");
+        }
+        var expected = new ArrayList<>(List.of(Path.of("src/main/java")));
         groups.forEach(group -> expected.add(Path.of("src/targets", group, "java")));
-        assertEquals(expected, target.sourceRoots());
+        assertEquals(expected, target.sourceRoots(), version);
     }
 
     @Test void activeReleaseUsesOnlyItsExpectedSourcesAndMixins() throws IOException {
@@ -83,7 +105,12 @@ class DistributionTest {
     }
 
     private static ReleaseTarget readUnmappedTarget(String version) throws IOException {
-        Path output = Path.of("targets", version, "build").toAbsolutePath();
+        Path build = version.equals("26.4") ? Path.of("build") : Path.of("targets", version, "build");
+        return readUnmappedTarget(version, build);
+    }
+
+    private static ReleaseTarget readUnmappedTarget(String version, Path build) throws IOException {
+        Path output = build.toAbsolutePath();
         var options = new Properties();
         options.setProperty("minebot.target", version);
         options.setProperty("minebot.output", output.toString());
