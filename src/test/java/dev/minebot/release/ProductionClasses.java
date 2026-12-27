@@ -4,6 +4,7 @@ import java.io.File;
 import java.io.IOException;
 import java.lang.classfile.Attributes;
 import java.lang.classfile.ClassFile;
+import java.lang.classfile.ClassModel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
@@ -66,15 +67,26 @@ final class ProductionClasses {
     }
 
     static void checkClass(String name, byte[] bytes, int javaVersion, Set<String> sources) {
-        var model = ClassFile.of().parse(bytes);
+        var model = checkIdentity(name, bytes, javaVersion);
+        require(sources.contains(model.thisClass().asInternalName().split("\\$", 2)[0]), "Unexpected source for " + name);
+    }
+
+    static ClassModel checkIdentity(String name, byte[] bytes, int javaVersion) {
+        ClassModel model;
+        try {
+            model = ClassFile.of().parse(bytes);
+        } catch (IllegalArgumentException malformed) {
+            throw new IllegalStateException("Invalid class " + name, malformed);
+        }
         require(model.majorVersion() == javaVersion + 44 && model.minorVersion() == 0,
                 "Wrong Java version or preview class " + name);
         String type = model.thisClass().asInternalName();
         String source = type.split("\\$", 2)[0];
         String file = source.substring(source.lastIndexOf('/') + 1) + ".java";
-        require(name.equals(type + ".class") && sources.contains(source)
+        require(name.equals(type + ".class")
                 && model.findAttribute(Attributes.sourceFile()).map(a -> a.sourceFile().equalsString(file)).orElse(false),
                 "Unexpected compiled class " + name);
+        return model;
     }
 
     private static String relative(Path root, Path file) {

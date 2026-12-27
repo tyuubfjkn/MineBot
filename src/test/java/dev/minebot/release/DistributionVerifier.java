@@ -42,6 +42,17 @@ final class DistributionVerifier {
 
     static void verifyMod(Path mod, Path resources) throws IOException {
         ReleaseTarget target = ReleaseTarget.current();
+        Map<String, byte[]> production = production(target, resources);
+        if (target.remap() == null) {
+            Map<String, byte[]> archive = readArchive(mod, production, MANIFEST);
+            checkManifest(new String(archive.remove(MANIFEST), UTF_8), target);
+            compare(production, archive);
+        } else {
+            verifyRemap(mod, target, target.remap(), production);
+        }
+    }
+
+    static Map<String, byte[]> production(ReleaseTarget target, Path resources) throws IOException {
         Map<String, byte[]> production = ProductionClasses.mod(target);
         String metadata = target.expand(Files.readString(resources.resolve("fabric.mod.json")));
         JsonObject descriptor = parse(metadata);
@@ -56,18 +67,8 @@ final class DistributionVerifier {
                         target.carpet())).equals(descriptor), "Unexpected universal mod descriptor");
         production.put("fabric.mod.json", metadata.getBytes(UTF_8));
 
-        String mixins = Files.readString(resources.resolve("minebot.mixins.json"));
-        JsonObject hooks = parse(mixins);
-        require(JsonParser.parseString("""
-                {
-                  "required":true, "package":"dev.minebot.mixin", "injectors":{"defaultRequire":1},
-                  "mixins":["CachedProfiles","CachedIdentity","ListenerConnection","PlayerCommandGuard",
-                            "PlayerSaveHook","PlayerRemovalHook","WorldSpawnHook","DigCancellationHook","LootHook",
-                            "PickupHook","MovementHook","EquipmentBlockHook","DisplaySettings","DisplayText",
-                            "BlockWriteHook","BlockUseHook","PlacementHook"],
-                  "client":["HostPacketHook","IntegratedServerHook"]
-                }
-                """).equals(hooks), "Unexpected Mixin configuration");
+        String mixins = Files.readString(target.mixinConfig());
+        JsonObject hooks = checkMixins(target, mixins);
         for (String group : List.of("mixins", "client")) {
             for (var hook : hooks.getAsJsonArray(group)) {
                 require(production.containsKey("dev/minebot/mixin/" + hook.getAsString() + ".class"), "Missing " + hook);
@@ -84,7 +85,50 @@ final class DistributionVerifier {
             require(sha256(bytes).equals(EXAMPLES.get(file)), "Unreviewed example " + file);
             production.put(file, bytes);
         }
-        checkArchive(mod, production, MANIFEST, target);
+        return production;
+    }
+
+    static JsonObject checkMixins(ReleaseTarget target, String mixins) {
+        JsonObject hooks = parse(mixins);
+        JsonObject expected = JsonParser.parseString("""
+                {
+                  "required":true, "package":"dev.minebot.mixin", "injectors":{"defaultRequire":1},
+                  "mixins":["CachedProfiles","CachedIdentity","ListenerConnection","PlayerCommandGuard",
+                            "PlayerSaveHook","PlayerRemovalHook","WorldSpawnHook","DigCancellationHook","LootHook",
+                            "PickupHook","MovementHook","EquipmentBlockHook","DisplaySettings","DisplayText",
+                            "BlockWriteHook","BlockUseHook","PlacementHook"],
+                  "client":["HostPacketHook","IntegratedServerHook"]
+                }
+                """).getAsJsonObject();
+        if (target.remap() != null) {
+            expected.getAsJsonArray("client").add("IntegratedPermissionsHook");
+            expected.getAsJsonArray("client").add("LanCommandGrantHook");
+        }
+        require(expected.equals(hooks), "Unexpected Mixin configuration");
+        return hooks;
+    }
+
+    static void verifyRemap(Path mod, ReleaseTarget target, ReleaseTarget.Remap input,
+                            Map<String, byte[]> production) throws IOException {
+        Path dev = input.dev();
+        Path reference = input.reference();
+        require(!Files.isSameFile(dev, reference) && !Files.isSameFile(dev, mod) && !Files.isSameFile(reference, mod),
+                "Remap needs three separate files");
+        checkPlainJar(dev, production);
+        // The build records this immediately after remapping the dev jar again, independently of the release.
+        require(sha256(Files.readAllBytes(reference)).equals(input.sha256()), "Reference SHA-256 mismatch");
+        Map<String, byte[]> remapped = readArchive(reference, production, MANIFEST);
+        checkManifest(new String(remapped.get(MANIFEST), UTF_8), target);
+        for (String name : production.keySet()) {
+            byte[] bytes = remapped.get(name);
+            if (name.endsWith(".class")) {
+                RemappedClasses.check(name, bytes, target.javaVersion());
+            } else {
+                require(Arrays.equals(bytes, production.get(name)), "Altered remap resource " + name);
+            }
+        }
+        // Compare every class, resource and manifest byte, irrespective of ZIP order and timestamps.
+        compare(remapped, readArchive(mod, production, MANIFEST));
     }
 
     private static JsonObject parse(String json) {
@@ -98,18 +142,34 @@ final class DistributionVerifier {
     private static void verifyAdmin(Path admin) throws IOException {
         // Check the nested program, then require those same bytes at the install path.
         Path program = Path.of("admin/build/libs/admin-" + VERSION + ".jar");
-        checkArchive(program, ProductionClasses.admin(), MANIFEST, null);
+        checkPlainJar(program, ProductionClasses.admin());
         Map<String, byte[]> tools = new HashMap<>();
         tools.put("minebot-admin/lib/" + program.getFileName(), Files.readAllBytes(program));
         tools.put("minebot-admin/LICENSE", Files.readAllBytes(Path.of("LICENSE")));
         for (String file : List.of("bin/minebot", "licenses/gson-LICENSE.txt")) {
             tools.put("minebot-admin/" + file, Files.readAllBytes(Path.of("admin", file)));
         }
-        checkArchive(admin, tools, GSON, null);
+        Map<String, byte[]> archive = readArchive(admin, tools, GSON);
+        require(sha256(archive.remove(GSON)).equals(GSON_SHA256), "Gson SHA-256 mismatch");
+        compare(tools, archive);
     }
 
-    private static void checkArchive(Path path, Map<String, byte[]> expected, String dependency,
-                                     ReleaseTarget target) throws IOException {
+    private static void checkPlainJar(Path path, Map<String, byte[]> expected) throws IOException {
+        Map<String, byte[]> archive = readArchive(path, expected, MANIFEST);
+        require("Manifest-Version: 1.0\r\n\r\n".equals(new String(archive.remove(MANIFEST), UTF_8)),
+                "Unexpected manifest in " + path);
+        compare(expected, archive);
+    }
+
+    private static void compare(Map<String, byte[]> expected, Map<String, byte[]> archive) {
+        for (String name : expected.keySet()) {
+            require(Arrays.equals(expected.get(name), archive.get(name)), "Altered file " + name);
+        }
+    }
+
+    private static Map<String, byte[]> readArchive(Path path, Map<String, byte[]> expected, String dependency)
+            throws IOException {
+        Map<String, byte[]> archive = new HashMap<>();
         Set<String> missing = new HashSet<>(expected.keySet());
         missing.add(dependency);
         Set<String> dirs = new HashSet<>();
@@ -125,40 +185,36 @@ final class DistributionVerifier {
                 }
                 require(missing.remove(name), "Unexpected or duplicate file " + name);
                 try (var input = zip.getInputStream(entry)) {
-                    byte[] bytes = input.readAllBytes();
-                    if (name.equals(MANIFEST)) {
-                        checkManifest(new String(bytes, UTF_8), target);
-                    } else if (name.equals(GSON)) {
-                        require(sha256(bytes).equals(GSON_SHA256), "Gson SHA-256 mismatch");
-                    } else {
-                        require(Arrays.equals(bytes, expected.get(name)), "Altered file " + name);
-                    }
+                    archive.put(name, input.readAllBytes());
                 }
             }
         }
         require(missing.isEmpty(), "Missing required files " + missing);
+        return archive;
     }
 
     private static void checkManifest(String manifest, ReleaseTarget target) {
         String header = "Manifest-Version: 1.0\r\n";
-        if (target == null) {
-            require(manifest.equals(header + "\r\n"), "Unexpected admin manifest");
-            return;
-        }
         require(manifest.startsWith(header) && manifest.endsWith("\r\n\r\n"), "Unexpected manifest");
         Map<String, String> attributes = new HashMap<>();
         for (String line : manifest.substring(header.length(), manifest.length() - 2).lines().toList()) {
-            require(allowedMetadata(line), "Unexpected manifest entry");
+            require(allowedMetadata(line, target.remap() != null), "Unexpected manifest entry");
             String[] pair = line.split(": ", 2);
             require(attributes.put(pair[0], pair[1]) == null, "Duplicate manifest key " + pair[0]);
         }
-        require("official".equals(attributes.get("Fabric-Mapping-Namespace"))
+        if (target.remap() != null) {
+            require("classes".equals(attributes.get("Fabric-Jar-Type"))
+                    && "static".equals(attributes.get("Fabric-Loom-Mixin-Remap-Type")), "Wrong remap manifest");
+        }
+        String namespace = target.remap() == null ? "official" : "intermediary";
+        require(namespace.equals(attributes.get("Fabric-Mapping-Namespace"))
                 && target.minecraft().equals(attributes.get("Fabric-Minecraft-Version"))
                 && target.loader().equals(attributes.get("Fabric-Loader-Version")), "Wrong runtime manifest");
     }
 
-    private static boolean allowedMetadata(String line) {
-        return line.equals("Fabric-Mapping-Namespace: official")
+    private static boolean allowedMetadata(String line, boolean remap) {
+        return line.equals("Fabric-Mapping-Namespace: " + (remap ? "intermediary" : "official"))
+                || remap && (line.equals("Fabric-Jar-Type: classes") || line.equals("Fabric-Loom-Mixin-Remap-Type: static"))
                 || line.equals("Fabric-Mixin-Group: net.fabricmc")
                 || line.matches("Fabric-(Gradle|Loom|Minecraft|Tiny-Remapper|Loader|Mixin|Mixin-Compile-Extensions)"
                         + "-Version: [0-9.]+(\\+mixin\\.[0-9.]+)?");

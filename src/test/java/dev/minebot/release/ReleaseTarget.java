@@ -9,7 +9,8 @@ import static dev.minebot.release.DistributionVerifier.require;
 
 /** Derive expectations separately from Gradle's resource generation and output selection. */
 record ReleaseTarget(String minecraft, int javaVersion, String loader, String api, String carpet,
-                     Path output, Path mod, List<Path> sourceRoots) {
+                     Path output, Path mod, List<Path> sourceRoots, Remap remap) {
+    record Remap(Path dev, Path reference, String sha256) {}
 
     static ReleaseTarget current() throws IOException {
         return read(System.getProperties());
@@ -19,29 +20,60 @@ record ReleaseTarget(String minecraft, int javaVersion, String loader, String ap
         String target = options.getProperty("minebot.target", "");
         Path output = switch (target) {
             case "26.4" -> Path.of("build");
-            case "26.4.1" -> Path.of("targets", target, "build");
+            case "26.4.1", "1.21.11" -> Path.of("targets", target, "build");
             default -> throw new IllegalStateException("Unsupported release target " + target);
         };
         output = output.toAbsolutePath();
         Path mod = output.resolve("libs/minebot.jar");
-        for (String property : List.of("output", "mod", "devMod")) {
-            Path actual = Path.of(options.getProperty("minebot." + property, ""));
-            require(actual.equals(property.equals("output") ? output : mod), "Unexpected " + property + " for " + target);
+        boolean legacy = target.equals("1.21.11");
+        int javaVersion = legacy ? 21 : 25;
+        checkPath(options, "output", output);
+        checkPath(options, "mod", mod);
+        Remap remap = null;
+        if (legacy) {
+            Path dev = output.resolve("devlibs/minebot-dev.jar");
+            Path reference = output.resolve("reference/minebot-reference.jar");
+            checkPath(options, "devMod", dev);
+            checkPath(options, "reference", reference);
+            String sha256 = options.getProperty("minebot.referenceSha256", "");
+            require(sha256.matches("[0-9a-f]{64}"), "Missing or invalid reference SHA-256");
+            remap = new Remap(dev, reference, sha256);
+        } else {
+            checkPath(options, "devMod", mod);
+            require(!options.containsKey("minebot.reference") && !options.containsKey("minebot.referenceSha256"),
+                    "Unexpected remap for " + target);
         }
-        require(!options.containsKey("minebot.reference"), "Unexpected remap for " + target);
         var lock = new Properties();
         try (var reader = Files.newBufferedReader(Path.of("gradle/targets", target + ".properties"))) {
             lock.load(reader);
         }
-        require(target.equals(lock.getProperty("minecraft")) && "25".equals(lock.getProperty("java")),
+        require(target.equals(lock.getProperty("minecraft")) && Integer.toString(javaVersion).equals(lock.getProperty("java")),
                 "Wrong game or Java version in lock for " + target);
         require(lock.getProperty("api", "").endsWith("+" + target), "Wrong API version for " + target);
         for (String key : List.of("loader", "api", "carpet")) {
             require(lock.getProperty(key, "").matches("[0-9][0-9a-zA-Z.+-]*"), "Invalid dependency " + key);
             require(lock.getProperty(key + "Sha256", "").matches("[0-9a-f]{64}"), "Invalid digest for " + key);
         }
-        return new ReleaseTarget(target, 25, lock.getProperty("loader"), lock.getProperty("api"),
-                lock.getProperty("carpet"), output, mod, List.of(Path.of("src/main/java")));
+        if (legacy) {
+            for (String key : List.of("clientSha1", "serverSha1", "clientMappingsSha1", "serverMappingsSha1")) {
+                require(lock.getProperty(key, "").matches("[0-9a-f]{40}"), "Invalid digest for " + key);
+            }
+            require(lock.getProperty("intermediarySha256", "").matches("[0-9a-f]{64}"), "Invalid intermediary digest");
+        }
+        Path main = Path.of("src/main/java");
+        Path variant = Path.of("src/targets", legacy ? "legacy" : "current", "java");
+        return new ReleaseTarget(target, javaVersion, lock.getProperty("loader"), lock.getProperty("api"),
+                lock.getProperty("carpet"), output, mod,
+                legacy || Files.exists(variant) ? List.of(main, variant) : List.of(main), remap);
+    }
+
+    Path mixinConfig() {
+        return Path.of(remap == null ? "src/main/resources" : "src/targets/legacy/resources", "minebot.mixins.json");
+    }
+
+    private static void checkPath(Properties options, String property, Path expected) {
+        require(expected.equals(Path.of(options.getProperty("minebot." + property, ""))),
+                "Unexpected " + property + " for " + options.getProperty("minebot.target"));
     }
 
     String expand(String template) {

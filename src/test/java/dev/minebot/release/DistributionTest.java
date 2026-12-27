@@ -8,17 +8,24 @@ import java.nio.file.FileSystem;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.zip.ZipFile;
+import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestFactory;
 import org.junit.jupiter.api.io.TempDir;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.DynamicTest.dynamicTest;
 
 class DistributionTest {
     private static final Path MOD = Path.of(System.getProperty("minebot.mod"));
@@ -26,15 +33,155 @@ class DistributionTest {
     private static final Path ADMIN = Path.of("admin/build/distributions/minebot-admin.zip");
     @TempDir Path temp;
 
-    @Test void rejectsUnknownTargetsAndMismatchedOutputPaths() {
-        for (String key : List.of("minebot.target", "minebot.output", "minebot.mod", "minebot.devMod", "minebot.reference")) {
-            var options = new Properties();
-            for (String name : List.of("minebot.target", "minebot.output", "minebot.mod", "minebot.devMod")) {
-                options.setProperty(name, System.getProperty(name));
-            }
+    @Test void rejectsUnknownTargetsAndMismatchedOutputPaths() throws IOException {
+        for (String key : List.of("minebot.target", "minebot.output", "minebot.mod", "minebot.devMod",
+                "minebot.reference", "minebot.referenceSha256")) {
+            var options = (Properties) System.getProperties().clone();
+            ReleaseTarget.read(options);
             options.setProperty(key, key.equals("minebot.target") ? "../26.4" : temp.resolve("other").toString());
             assertThrows(IllegalStateException.class, () -> ReleaseTarget.read(options), key);
         }
+    }
+
+    @Test void legacyRequiresDistinctDevelopmentAndReferenceOutputs() throws IOException {
+        Path output = Path.of("targets/1.21.11/build").toAbsolutePath();
+        var options = new Properties();
+        options.setProperty("minebot.target", "1.21.11");
+        options.setProperty("minebot.output", output.toString());
+        options.setProperty("minebot.mod", output.resolve("libs/minebot.jar").toString());
+        options.setProperty("minebot.devMod", output.resolve("devlibs/minebot-dev.jar").toString());
+        options.setProperty("minebot.reference", output.resolve("reference/minebot-reference.jar").toString());
+        options.setProperty("minebot.referenceSha256", "a".repeat(64));
+        var target = assertDoesNotThrow(() -> ReleaseTarget.read(options));
+        assertEquals(21, target.javaVersion());
+        assertEquals(List.of(Path.of("src/main/java"), Path.of("src/targets/legacy/java")), target.sourceRoots());
+        String legacy = Files.readString(target.mixinConfig());
+        String current = Files.readString(Path.of("src/main/resources/minebot.mixins.json"));
+        assertEquals(4, DistributionVerifier.checkMixins(target, legacy).getAsJsonArray("client").size());
+        assertThrows(IllegalStateException.class, () -> DistributionVerifier.checkMixins(target, current));
+        if (!TARGET.equals("1.21.11")) {
+            assertThrows(IllegalStateException.class, () -> DistributionVerifier.checkMixins(ReleaseTarget.current(), legacy));
+        }
+        for (String key : List.of("minebot.devMod", "minebot.reference", "minebot.referenceSha256")) {
+            String valid = (String) options.remove(key);
+            assertThrows(IllegalStateException.class, () -> ReleaseTarget.read(options), key);
+            options.setProperty(key, options.getProperty("minebot.mod"));
+            assertThrows(IllegalStateException.class, () -> ReleaseTarget.read(options), key);
+            options.setProperty(key, valid);
+        }
+    }
+
+    @TestFactory List<DynamicTest> checksEveryRemapStage() throws IOException {
+        if (!TARGET.equals("1.21.11")) return List.of();
+        var target = ReleaseTarget.current();
+        var remap = target.remap();
+        Path dev = remap.dev();
+        Path reference = remap.reference();
+        Path resources = Path.of("src/main/resources");
+        String manifest = "META-INF/MANIFEST.MF";
+        String main = "dev/minebot/MineBot.class";
+        var production = DistributionVerifier.production(target, resources);
+        return List.of(
+                dynamicTest("dev classes and metadata must match the compiler", () -> {
+                    for (String name : List.of(main, manifest, "minebot.mixins.json", "fabric.mod.json")) {
+                        Path edited = Files.copy(dev, temp.resolve("edited-dev.jar"), REPLACE_EXISTING);
+                        put(edited, name, "altered");
+                        var input = new ReleaseTarget.Remap(edited, reference, remap.sha256());
+                        assertThrows(IllegalStateException.class,
+                                () -> DistributionVerifier.verifyRemap(MOD, target, input, production), name);
+                    }
+                }),
+                dynamicTest("dev bytes are not interchangeable with remapped bytes", () -> {
+                    Path named = Files.copy(dev, temp.resolve("named.jar"));
+                    assertThrows(IllegalStateException.class, () -> DistributionVerifier.verifyMod(named, resources));
+                    try (var source = FileSystems.newFileSystem(MOD); var destination = FileSystems.newFileSystem(named)) {
+                        Files.copy(source.getPath(manifest), destination.getPath(manifest), REPLACE_EXISTING);
+                    }
+                    assertThrows(IllegalStateException.class, () -> DistributionVerifier.verifyMod(named, resources));
+                    rejectMatchingEdits(named, target, production);
+                }),
+                dynamicTest("identical resource or metadata edits in both jars", () -> {
+                    for (String name : List.of("fabric.mod.json", "minebot.mixins.json", "LICENSE-minebot",
+                            "assets/minebot/lang/en_us.json", "examples/bots.json")) {
+                        Path edited = Files.copy(reference, temp.resolve("edited-reference.jar"), REPLACE_EXISTING);
+                        put(edited, name, "altered");
+                        rejectMatchingEdits(edited, target, production);
+                    }
+                    String original;
+                    try (var fs = FileSystems.newFileSystem(reference)) {
+                        original = Files.readString(fs.getPath(manifest));
+                    }
+                    for (String field : List.of("Fabric-Jar-Type: classes", "Fabric-Loom-Mixin-Remap-Type: static",
+                            "Fabric-Mapping-Namespace: intermediary", "Fabric-Minecraft-Version: 1.21.11")) {
+                        assertTrue(original.contains(field), field);
+                        Path edited = Files.copy(reference, temp.resolve("edited-reference.jar"), REPLACE_EXISTING);
+                        put(edited, manifest, original.replace(field + "\r\n", ""));
+                        rejectMatchingEdits(edited, target, production);
+                    }
+                }),
+                dynamicTest("shared edits cannot mask a missing client or server hook", () -> {
+                    for (String hook : List.of("HostPacketHook", "IntegratedServerHook", "IntegratedPermissionsHook",
+                            "LanCommandGrantHook", "MovementHook")) {
+                        Path edited = Files.copy(reference, temp.resolve("missing-hook.jar"), REPLACE_EXISTING);
+                        try (var fs = FileSystems.newFileSystem(edited)) {
+                            Files.delete(fs.getPath("dev/minebot/mixin/" + hook + ".class"));
+                        }
+                        rejectMatchingEdits(edited, target, production);
+                    }
+                }),
+                dynamicTest("duplicates in either remap input", () -> {
+                    Path edited = duplicate(dev, main, "dev/minebot/MineBot.clone");
+                    var input = new ReleaseTarget.Remap(edited, reference, remap.sha256());
+                    assertThrows(IllegalStateException.class,
+                            () -> DistributionVerifier.verifyRemap(MOD, target, input, production));
+                    rejectMatchingEdits(duplicate(reference, main, "dev/minebot/MineBot.clone"), target, production);
+                }),
+                dynamicTest("wrong Carpet override in both remaps", () -> {
+                    for (String selector : List.of("method_61275", "method_5773")) {
+                        Path edited = Files.copy(reference, temp.resolve("wrong-override.jar"), REPLACE_EXISTING);
+                        try (var fs = FileSystems.newFileSystem(edited)) {
+                            Path file = fs.getPath("dev/minebot/mixin/MovementHook.class");
+                            String code = new String(Files.readAllBytes(file), ISO_8859_1);
+                            assertTrue(code.contains(selector), selector);
+                            String changed = selector.substring(0, selector.length() - 1) + "0";
+                            Files.write(file, code.replace(selector, changed).getBytes(ISO_8859_1));
+                        }
+                        rejectMatchingEdits(edited, target, production);
+                    }
+                }),
+                dynamicTest("preview classes in both jars", () -> {
+                    Path edited = Files.copy(reference, temp.resolve("preview.jar"));
+                    try (var fs = FileSystems.newFileSystem(edited)) {
+                        Path file = fs.getPath(main);
+                        byte[] bytes = Files.readAllBytes(file);
+                        bytes[4] = bytes[5] = -1;
+                        Files.write(file, bytes);
+                    }
+                    rejectMatchingEdits(edited, target, production);
+                }),
+                dynamicTest("fresh reference digest detects shared class tampering", () -> {
+                    Path edited = Files.copy(reference, temp.resolve("edited-code.jar"));
+                    try (var fs = FileSystems.newFileSystem(edited)) {
+                        Path file = fs.getPath(main);
+                        byte[] bytes = Files.readAllBytes(file);
+                        bytes[bytes.length - 1] ^= 1;
+                        Files.write(file, bytes);
+                    }
+                    Path copy = Files.copy(edited, temp.resolve("edited-release.jar"));
+                    var input = new ReleaseTarget.Remap(dev, edited, remap.sha256());
+                    var failure = assertThrows(IllegalStateException.class,
+                            () -> DistributionVerifier.verifyRemap(copy, target, input, production));
+                    assertTrue(failure.getMessage().contains("SHA-256"), failure.getMessage());
+                }));
+    }
+
+    private void rejectMatchingEdits(Path reference, ReleaseTarget target, Map<String, byte[]> production)
+            throws IOException, NoSuchAlgorithmException {
+        Path release = Files.copy(reference, temp.resolve("same-content.jar"), REPLACE_EXISTING);
+        // Exercise the independent structural checks even if a broken remapper emitted the same bad bytes twice.
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(reference)));
+        var input = new ReleaseTarget.Remap(target.remap().dev(), reference, digest);
+        assertThrows(IllegalStateException.class, () -> DistributionVerifier.verifyRemap(release, target, input, production));
     }
 
     @Test void rejectsDuplicateAndMisplacedSources() throws IOException {
@@ -80,11 +227,13 @@ class DistributionTest {
             manifest = new String(zip.getInputStream(zip.getEntry(name)).readAllBytes(), UTF_8);
         }
         String adjacent = TARGET.equals("26.4") ? "26.4.1" : "26.4";
+        String namespace = TARGET.equals("1.21.11") ? "intermediary" : "official";
+        String mapping = "Fabric-Mapping-Namespace: " + namespace;
         for (String invalid : new String[]{
                 manifest.replace("Fabric-Minecraft-Version: " + TARGET, "Fabric-Minecraft-Version: " + adjacent),
-                manifest.replace("Fabric-Mapping-Namespace: official\r\n", ""),
-                manifest.replace("Namespace: official", "Namespace: intermediary"),
-                manifest.replace("Namespace: official", "Namespace: official\r\nFabric-Mapping-Namespace: official"),
+                manifest.replace(mapping + "\r\n", ""),
+                manifest.replace(mapping, "Fabric-Mapping-Namespace: " + (namespace.equals("official") ? "intermediary" : "official")),
+                manifest.replace(mapping, mapping + "\r\n" + mapping),
                 manifest.replace("Fabric-Loader-Version: 0.20.1", "Fabric-Loader-Version: 0.20.0")}) {
             assertNotEquals(manifest, invalid);
             Files.copy(MOD, jar, REPLACE_EXISTING);
@@ -97,7 +246,8 @@ class DistributionTest {
         Path resources = copyResources();
         DistributionVerifier.verifyMod(MOD, resources);
         String name = "minebot.mixins.json";
-        String mixins = Files.readString(resources.resolve(name));
+        var target = ReleaseTarget.current();
+        String mixins = Files.readString(target.mixinConfig());
         Path jar = Files.copy(MOD, temp.resolve("altered-mixins.jar"));
         for (String invalid : new String[]{
                 mixins.replace("PlacementHook", "LootHook"),
@@ -105,7 +255,7 @@ class DistributionTest {
                 mixins.replace("true", "false"),
                 mixins.replace("defaultRequire\": 1", "defaultRequire\": 0")}) {
             assertNotEquals(mixins, invalid);
-            Files.writeString(resources.resolve(name), invalid);
+            assertThrows(IllegalStateException.class, () -> DistributionVerifier.checkMixins(target, invalid));
             put(jar, name, invalid);
             assertThrows(IllegalStateException.class, () -> DistributionVerifier.verifyMod(jar, resources), invalid);
         }
@@ -156,7 +306,10 @@ class DistributionTest {
             assertTrue(jar.stream().noneMatch(e -> e.getName().contains("ClientProbe")));
             var hooks = StrictJson.readObject(new InputStreamReader(
                     jar.getInputStream(jar.getEntry("minebot.mixins.json")), UTF_8));
-            assertEquals(JsonParser.parseString("[\"HostPacketHook\",\"IntegratedServerHook\"]"), hooks.get("client"));
+            String client = TARGET.equals("1.21.11")
+                    ? "[\"HostPacketHook\",\"IntegratedServerHook\",\"IntegratedPermissionsHook\",\"LanCommandGrantHook\"]"
+                    : "[\"HostPacketHook\",\"IntegratedServerHook\"]";
+            assertEquals(JsonParser.parseString(client), hooks.get("client"));
             for (var hook : hooks.getAsJsonArray("client")) {
                 assertFalse(hooks.getAsJsonArray("mixins").contains(hook));
                 assertNotNull(jar.getEntry("dev/minebot/mixin/" + hook.getAsString() + ".class"));
@@ -211,7 +364,12 @@ class DistributionTest {
     }
 
     private void rejectDuplicate(String name, String alias) throws IOException {
-        Path jar = Files.copy(MOD, temp.resolve("duplicate.jar"), REPLACE_EXISTING);
+        Path jar = duplicate(MOD, name, alias);
+        assertThrows(IllegalStateException.class, () -> DistributionVerifier.verify(jar, ADMIN));
+    }
+
+    private Path duplicate(Path source, String name, String alias) throws IOException {
+        Path jar = Files.copy(source, temp.resolve("duplicate.jar"), REPLACE_EXISTING);
         try (var fs = FileSystems.newFileSystem(jar)) {
             Files.copy(fs.getPath(name), fs.getPath(alias));
         }
@@ -221,7 +379,7 @@ class DistributionTest {
         try (var zip = new ZipFile(jar.toFile())) {
             assertEquals(2, zip.stream().filter(e -> e.getName().equals(name)).count());
         }
-        assertThrows(IllegalStateException.class, () -> DistributionVerifier.verify(jar, ADMIN));
+        return jar;
     }
 
     @Test void excludeTestAndSecretFiles() throws IOException {
