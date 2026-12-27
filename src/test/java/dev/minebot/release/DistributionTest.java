@@ -31,6 +31,14 @@ class DistributionTest {
             assertEquals(JsonParser.parseString("{\"main\":[\"dev.minebot.MineBot\"]}"), descriptor.get("entrypoints"));
             assertEquals(1, jar.stream().filter(e -> e.getName().equals("dev/minebot/MineBot.class")).count());
             assertTrue(descriptor.get("version").getAsString().contains("-c1-preview"));
+            var hooks = StrictJson.readObject(new InputStreamReader(
+                    jar.getInputStream(jar.getEntry("minebot.mixins.json")), UTF_8));
+            assertEquals(JsonParser.parseString("[\"HostPacketHook\",\"IntegratedServerHook\"]"), hooks.get("client"));
+            for (var hook : hooks.getAsJsonArray("client")) {
+                assertFalse(hooks.getAsJsonArray("mixins").contains(hook));
+                assertNotNull(jar.getEntry("dev/minebot/mixin/" + hook.getAsString() + ".class"));
+            }
+            assertTrue(jar.stream().noneMatch(e -> e.getName().startsWith("dev/minebot/preview/")));
         }
     }
 

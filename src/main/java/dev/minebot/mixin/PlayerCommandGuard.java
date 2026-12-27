@@ -37,7 +37,9 @@ abstract class PlayerCommandGuard {
             }
             return;
         }
-        if (CarpetBody.reserved(name) && MineBot.sessions(server).map(m -> m.registry().reserves(name)).orElse(false)) {
+        // A singleplayer registration is lazy. Protect the namespace even before the first join.
+        if (CarpetBody.reserved(name) && (server.getSingleplayerProfile() != null
+                || MineBot.sessions(server).map(m -> m.registry().reserves(name)).orElse(false))) {
             result.setReturnValue(true);
             return;
         }
@@ -53,6 +55,7 @@ abstract class PlayerCommandGuard {
 
     private static boolean protectedBody(MinecraftServer server, UUID id) {
         if (id.version() != 8) return false;
+        if (server.getSingleplayerProfile() != null) return true;
         if (MineBot.sessions(server).map(m -> m.registry().reserves(id)).orElse(false)) return true;
         // Only release a v8 selector if its cached identity is known to be outside our namespace.
         return server.services().nameToIdCache().get(id).map(p -> CarpetBody.reserved(p.name())).orElse(true);

@@ -2,11 +2,11 @@ package dev.minebot.carpet;
 
 import carpet.patches.EntityPlayerMPFake;
 import carpet.patches.FakeClientConnection;
+import dev.minebot.MineBot;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.BotRegistry;
 import dev.minebot.bot.BotRegistry.Binding;
 import dev.minebot.bot.SurvivalRestore;
-import dev.minebot.mixin.ListenerConnection;
 import dev.minebot.skin.ProfileTextures;
 import dev.minebot.skin.SkinService;
 import dev.minebot.world.WorldWatch;
@@ -26,6 +26,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ClientDebugInfo;
 import net.minecraft.server.network.CommonListenerCookie;
+import net.minecraft.server.permissions.PermissionLevel;
 import net.minecraft.server.players.NameAndId;
 import net.minecraft.world.entity.player.PlayerModelPart;
 import net.minecraft.world.level.GameType;
@@ -73,7 +74,7 @@ public final class CarpetBody {
             // A reset may have invalidated the earlier verification while the body was loading.
             var profile = ProfileTextures.forJoin(binding, skins);
             if (players.getPlayer(binding.body()) != null || players.getPlayerByName(binding.name()) != null
-                    || level.getEntityInAnyDimension(binding.body()) != null || players.isOp(new NameAndId(profile))
+                    || level.getEntityInAnyDimension(binding.body()) != null || !ordinary(new NameAndId(profile))
                     || !returning && server.services().nameToIdCache().get(binding.body()).isPresent())
                 throw new IllegalStateException("Identity unavailable");
 
@@ -127,18 +128,15 @@ public final class CarpetBody {
     }
 
     private ServerPlayer localOwner(ServerLevel level) {
-        var profile = server.getSingleplayerProfile();
         var owner = server.getPlayerList().getPlayer(binding.owner());
-        if (server.isDedicatedServer() || server.isPublished() || profile == null || owner == null
-                || !owner.nameAndId().equals(new NameAndId(profile)) || owner.level() != level
-                || fake(owner) || !owner.isAlive() || owner.isRemoved() || owner.hasDisconnected()
-                || owner.gameMode() != GameType.SURVIVAL || owner.connection == null
-                || owner.connection.player != owner || !owner.connection.isAcceptingMessages())
+        if (owner == null || owner.level() != level || !MineBot.localOwner(owner))
             throw new IllegalStateException("Local owner unavailable");
-        var connection = ((ListenerConnection) owner.connection).minebot$connection();
-        if (!connection.isMemoryConnection() || fakeConnection(connection))
-            throw new IllegalStateException("Local connection unavailable");
         return owner;
+    }
+
+    private boolean ordinary(NameAndId profile) {
+        return !server.getPlayerList().isOp(profile) && (!BotRegistry.local(binding)
+                || server.getProfilePermissions(profile).level() == PermissionLevel.ALL);
     }
 
     // A fake has no client to enable the skin layers after login. Set them before the initial player info.
@@ -195,7 +193,7 @@ public final class CarpetBody {
     public boolean owns(ServerPlayer player) {
         return player != null && player == placed && present() && matches(player, binding)
                 && !player.hasDisconnected() && !player.isRemoved() && player.gameMode() == GameType.SURVIVAL
-                && !server.getPlayerList().isOp(player.nameAndId());
+                && ordinary(player.nameAndId());
     }
 
     /** Invoke the fake listener directly on the server thread, including during shutdown when queued kills may not run. */

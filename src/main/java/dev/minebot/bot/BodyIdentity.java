@@ -1,5 +1,6 @@
 package dev.minebot.bot;
 
+import dev.minebot.MineBot;
 import dev.minebot.bot.BotRegistry.Binding;
 import dev.minebot.bot.BotRegistry.Verdict;
 import dev.minebot.carpet.CarpetBody;
@@ -52,7 +53,11 @@ final class BodyIdentity implements BotRegistry.IdentityGuard {
     @Override public Verdict check(Binding b, String alias) {
         if (!synthetic(b)) return Verdict.CONFLICT;
         if (server == null) return new BodySave(world, b).available() ? Verdict.VERIFIED : Verdict.UNKNOWN;
-        if (!server.isSameThread() || !server.usesAuthentication() || !server.isUsingWhitelist()) return Verdict.UNKNOWN;
+        if (!server.isSameThread()) return Verdict.UNKNOWN;
+        if (server.getSingleplayerProfile() != null && !server.isDedicatedServer()) {
+            var owner = server.getPlayerList().getPlayer(b.owner());
+            if (owner == null || !MineBot.localOwner(owner)) return Verdict.UNKNOWN;
+        } else if (!server.usesAuthentication() || !server.isUsingWhitelist()) return Verdict.UNKNOWN;
         if (departed.contains(BotRegistry.key(b.name())) || departed.contains(BotRegistry.key(alias))) return Verdict.CONFLICT;
         var players = server.getPlayerList();
         for (var p : players.getPlayers()) {

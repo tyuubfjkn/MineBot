@@ -61,13 +61,23 @@ public final class AiCommand {
 
     public static int dispatch(ServerPlayer source, String tail) {
         var server = source.level().getServer();
-        if (!server.isSameThread() || !server.usesAuthentication() || CarpetBody.fake(source)
+        if (!server.isSameThread() || CarpetBody.fake(source)
                 || server.getPlayerList().getPlayer(source.getUUID()) != source || source.isRemoved()
                 || source.hasDisconnected() || source.connection == null || source.connection.player != source
                 || !source.connection.isAcceptingMessages()) return 0;
         var connection = ((ListenerConnection) source.connection).minebot$connection();
-        if (connection.isMemoryConnection() || CarpetBody.fakeConnection(connection)) return 0;
+        if (CarpetBody.fakeConnection(connection)) return 0;
+        boolean local = server.getSingleplayerProfile() != null && !server.isDedicatedServer();
+        if (!local && (!server.usesAuthentication() || connection.isMemoryConnection())) return 0;
         try {
+            if (local) {
+                if (!connection.isMemoryConnection() || !LocalOrder.consume(source.getUUID(), tail)) return 0;
+                if (!MineBot.localOwner(source))
+                    throw new IllegalArgumentException("Use MineBot in a private singleplayer Survival Overworld.");
+                if (!LocalOrder.enabled(Envelope.parse(tail).message()))
+                    throw new IllegalArgumentException("C1 supports movement, status and naming. Try /ai MineBot {follow}.");
+                if (MineBot.handleLocal(source, tail)) return 1;
+            }
             var manager = MineBot.sessions(server).orElseThrow(() -> new IllegalArgumentException(
                     "Companions are unavailable. Check the server registration."));
             UUID owner = source.getUUID();
@@ -259,7 +269,7 @@ public final class AiCommand {
                 if (words.length != (rename ? 2 : 1)) throw usage(rename ? "rename NewName" : "resetname");
                 // A fast writer failure can disable routing immediately after the edit is accepted.
                 String name = rename ? Normalizer.normalize(words[1], Normalizer.Form.NFKC)
-                        : registry.binding(owner, id).name();
+                        : BotRegistry.defaultName(registry.binding(owner, id));
                 reportFailure(registry.renameAsync(owner, id, rename ? name : null), privateFailure);
                 return "Companion name set to " + name + ". Saving profile.";
             }
