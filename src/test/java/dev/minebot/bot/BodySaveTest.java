@@ -61,6 +61,31 @@ class BodySaveTest {
         return tag;
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"minecraft:the_nether", "minecraft:the_end", "pack:caves/deep"})
+    void rejoinUsesTheVerifiedLogoutDimension(String dimension) throws IOException {
+        var save = new BodySave(world, binding);
+        save.claim();
+        var tag = player();
+        tag.putString("Dimension", dimension);
+        save.stamp(tag, false);
+        NbtIo.writeCompressed(tag, data);
+        save.confirm(tag, false);
+        assertEquals(dimension, new BodySave(world, binding).claim().tag().getStringOr("Dimension", ""));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "overworld", "minecraft:OVERWORLD", "invalid dimension", "minecraft:"})
+    void invalidDimensionCannotProduceALogoutReceipt(String dimension) throws IOException {
+        var save = new BodySave(world, binding);
+        save.claim();
+        var tag = player();
+        tag.putString("Dimension", dimension);
+        save.stamp(tag, false);
+        NbtIo.writeCompressed(tag, data);
+        assertThrows(IOException.class, () -> save.confirm(tag, false));
+    }
+
     @Test void interruptedSessionCannotReopenEvenIfDataIsUnchanged() throws IOException {
         var tag = logout();
         var next = new BodySave(world, binding);
@@ -69,6 +94,48 @@ class BodySaveTest {
         // A swallowed save error left yesterday's file and yesterday's receipt.
         assertThrows(IOException.class, () -> next.confirm(tag, false));
         assertFalse(new BodySave(world, binding).available());
+    }
+
+    private void death(boolean hardcore, boolean keep) throws IOException {
+        var save = new BodySave(world, binding);
+        save.claim();
+        var tag = player();
+        tag.putBoolean("minebot:keep_inventory", keep);
+        tag.putBoolean("minebot:hardcore", hardcore);
+        save.stamp(tag, true);
+        NbtIo.writeCompressed(tag, data);
+        save.confirm(tag, true);
+    }
+
+    @Test void hardcoreDeathRetainsRegistrationButCannotRejoinAfterRestart() throws IOException {
+        death(true, true);
+        var afterRestart = new BodySave(world, binding);
+        assertTrue(afterRestart.available());
+        assertThrows(IOException.class, afterRestart::claim);
+        assertTrue(new BodySave(world, binding).available());
+    }
+
+    @Test void deathWithoutKeepInventoryEvidenceCannotAuthorizeRespawn() throws IOException {
+        var session = new BodySave(world, binding);
+        session.claim();
+        var tag = player();
+        session.stamp(tag, true);
+        NbtIo.writeCompressed(tag, data);
+        assertThrows(IOException.class, () -> session.confirm(tag, true));
+        assertFalse(new BodySave(world, binding).available());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void interruptedRespawnPreservesTheSingleDeathSnapshot(boolean keep) throws IOException {
+        death(false, keep);
+        var session = new BodySave(world, binding);
+        var admission = session.claim();
+        assertTrue(admission.respawn());
+        assertEquals(keep, admission.tag().getBoolean("minebot:keep_inventory").orElseThrow());
+        assertThrows(IOException.class, () -> new BodySave(world, binding).claim());
+        session.cancel(admission);
+        assertEquals(admission, new BodySave(world, binding).claim());
     }
 
     @Test void onlyCurrentUnusedClaimCanReleaseTheBody() throws IOException {

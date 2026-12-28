@@ -174,7 +174,7 @@ public final class RestoreTest {
                 throw new AssertionError(ex);
             }
         });
-        fixture.whenReady(test, loaded, manager -> {
+        fixture.whenActive(test, loaded, manager -> {
             manager.join(owner.getUUID(), actors.id());
             test.startSequence().thenWaitUntil(() -> test.assertTrue(
                     manager.state(actors.id()) != SessionManager.State.JOINING, "Joining"))
@@ -219,32 +219,25 @@ public final class RestoreTest {
                 var bot = manager.body(ID).orElseThrow();
                 test.assertTrue(check.drops().isEmpty(), "Unexpected pickaxe before death");
                 bot.setRespawnPosition(new ServerPlayer.RespawnConfig(
+                        LevelData.RespawnData.of(level.dimension(), camp.east(), 0, 0), true), false);
+                owner.setRespawnPosition(new ServerPlayer.RespawnConfig(
                         LevelData.RespawnData.of(level.dimension(), respawn, 0, 0), true), false);
+                bot.giveExperiencePoints(42 - bot.totalExperience);
                 test.assertTrue(bot.connection.hasClientLoaded(), "Fake client did not finish loading");
                 test.assertTrue(bot.hurtServer(level, level.damageSources().genericKill(), Float.MAX_VALUE),
                         "Lethal damage was rejected");
                 check.onDeath();
                 check.assertInventory(bot);
-            }).thenWaitUntil(() -> {
-                manager.tick();
-                test.assertValueEqual(manager.state(ID), SessionManager.State.OFFLINE, "Death logout");
-            });
-            sequence.thenExecute(() -> {
+                // A later rule change cannot alter this death's inventory or experience settlement.
                 rules.set(GameRules.KEEP_INVENTORY, !keep, level.getServer());
-                manager.join(owner.getUUID(), ID);
-            }).thenWaitUntil(() -> test.assertTrue(manager.state(ID) != SessionManager.State.JOINING, "Changed rule"))
-                    .thenExecute(() -> {
-                        test.assertValueEqual(manager.state(ID), SessionManager.State.OFFLINE, "Changed keep rule");
-                        rules.set(GameRules.KEEP_INVENTORY, keep, level.getServer());
-                    });
-            // Retry after the 40-tick vanilla pickup delay would have expired.
-            sequence.thenExecuteAfter(65, () -> {
-                check.assertDrops();
-                manager.join(owner.getUUID(), ID);
-            }).thenWaitUntil(() -> test.assertValueEqual(manager.state(ID), SessionManager.State.ONLINE, "Respawn"))
+                SurvivalRestore.onDeath(bot);
+                manager.stop(owner.getUUID(), ID);
+            }).thenWaitUntil(() -> test.assertTrue(manager.body(ID).filter(p -> p.blockPosition().equals(respawn))
+                    .isPresent(), "Automatic respawn at owner point"))
                     .thenExecute(() -> {
                         var bot = manager.body(ID).orElseThrow();
-                        test.assertValueEqual(bot.blockPosition(), respawn, "Vanilla respawn point");
+                        test.assertValueEqual(owner.getRespawnConfig().respawnData().pos(), respawn, "Owner point");
+                        test.assertValueEqual(bot.totalExperience, keep ? 42 : 0, "Death experience");
                         test.assertValueEqual(bot.getHealth(), bot.getMaxHealth(), "Respawn health");
                         test.assertValueEqual(bot.getFoodData().getFoodLevel(), 20, "Respawn food");
                         check.assertInventory(bot);
@@ -263,18 +256,11 @@ public final class RestoreTest {
             rules.set(GameRules.RESPAWN_RADIUS, 0, server);
             test.setBlock(3, 1, 2, Blocks.STONE);
             var bot = manager.body(ID).orElseThrow();
-            bot.setRespawnPosition(null, false);
+            owner.setRespawnPosition(null, false);
             bot.hurtServer(level, level.damageSources().genericKill(), Float.MAX_VALUE);
-        }).thenWaitUntil(() -> {
-            manager.tick();
-            test.assertValueEqual(manager.state(ID), SessionManager.State.OFFLINE, "No bed death");
-        }).thenExecute(() -> manager.join(owner.getUUID(), ID))
-                .thenWaitUntil(() -> test.assertTrue(manager.state(ID) != SessionManager.State.JOINING, "World spawn"))
-                .thenExecute(() -> {
-                    var status = manager.state(ID);
-                    test.assertValueEqual(status, SessionManager.State.OFFLINE, "Obstructed world spawn");
+        }).thenExecuteAfter(25, () -> {
+                    test.assertTrue(manager.body(ID).isEmpty(), "Obstructed world spawn");
                     test.setBlock(3, 1, 2, Blocks.AIR);
-                    manager.join(owner.getUUID(), ID);
                 }).thenWaitUntil(() -> test.assertValueEqual(manager.state(ID), SessionManager.State.ONLINE, "No bed"))
                 .thenExecute(() -> {
                     test.assertValueEqual(manager.body(ID).orElseThrow().blockPosition(), camp.east(), "World spawn");
@@ -350,7 +336,6 @@ public final class RestoreTest {
         var chunks = level.getChunkSource();
         var edge = chunks.getChunkNow(x, z);
         int east = x + 1;
-        var neighbour = new ChunkPos(east, z);
         BlockPos head = new BlockPos((x << 4) + 15, 120, (z << 4) + 8);
         var bed = GameTestApi.redBed().defaultBlockState().setValue(BlockStateProperties.HORIZONTAL_FACING, Direction.NORTH);
         // Write both bed halves only in the isolated fixture chunk, without notifying neighbours.
@@ -360,43 +345,17 @@ public final class RestoreTest {
                     pos.equals(head) ? BedPart.HEAD : BedPart.FOOT), Block.UPDATE_KNOWN_SHAPE);
         }
         var bot = manager.body(BED_ID).orElseThrow();
-        bot.setRespawnPosition(new ServerPlayer.RespawnConfig(
+        owner.setRespawnPosition(new ServerPlayer.RespawnConfig(
                 LevelData.RespawnData.of(level.dimension(), head, 0, 0), false), false);
         test.assertTrue(bot.connection.hasClientLoaded(), "Bed client did not finish loading");
         test.assertTrue(bot.hurtServer(level, level.damageSources().genericKill(), Float.MAX_VALUE),
                 "Bed lethal damage was rejected");
-        test.startSequence().thenWaitUntil(() -> {
-            manager.tick();
-            test.assertValueEqual(manager.state(BED_ID), SessionManager.State.OFFLINE, "Bed death");
-        }).thenExecute(() -> {
-            test.assertTrue(chunks.getChunkNow(head.getX() >> 4, z) == edge
-                    && chunks.getChunkNow(east, z) == null, "Fixture must straddle the loaded edge");
-            manager.join(owner.getUUID(), BED_ID);
-        }).thenWaitUntil(() -> test.assertTrue(manager.state(BED_ID) != SessionManager.State.JOINING, "Bed search"))
+        test.assertTrue(chunks.getChunkNow(east, z) == null, "Fixture must straddle the loaded edge");
+        edge.setBlockState(head.west().below(), Blocks.STONE.defaultBlockState(), Block.UPDATE_KNOWN_SHAPE);
+        test.startSequence().thenWaitUntil(() -> test.assertTrue(manager.body(BED_ID).filter(p -> p != bot)
+                        .isPresent(), "Automatic bed retry"))
                 .thenExecute(() -> {
-                    boolean loaded = chunks.getChunkNow(east, z) != null;
-                    boolean spawned = level.getServer().getPlayerList().getPlayer(bot.getUUID()) != null;
-                    test.assertTrue(!loaded, "Bed search loaded the neighbouring chunk");
-                    test.assertTrue(!spawned && manager.state(BED_ID) == SessionManager.State.OFFLINE,
-                            "Bed search admitted a body beside an unloaded chunk");
-                    // Simulate an arriving player's chunk subscription only after observing the refusal.
-                    fixture.loadChunk(neighbour);
-                    retryBed(test, owner, manager, head);
-                });
-    }
-
-    private void retryBed(GameTestHelper test, ServerPlayer owner, SessionManager manager, BlockPos head) {
-        var chunks = owner.level().getChunkSource();
-        int east = head.east().getX() >> 4;
-        int z = head.getZ() >> 4;
-        test.startSequence().thenWaitUntil(() -> test.assertTrue(chunks.getChunkNow(east, z) != null, "Player chunk loading"))
-                .thenExecute(() -> {
-                    chunks.getChunkNow(east, z).setBlockState(head.east().below(),
-                            Blocks.STONE.defaultBlockState(), Block.UPDATE_KNOWN_SHAPE);
-                    manager.join(owner.getUUID(), BED_ID);
-                }).thenWaitUntil(() -> test.assertValueEqual(manager.state(BED_ID), SessionManager.State.ONLINE, "Bed retry"))
-                .thenExecute(() -> {
-                    test.assertValueEqual(manager.body(BED_ID).orElseThrow().blockPosition(), head.east(), "Bedside");
+                    test.assertValueEqual(manager.body(BED_ID).orElseThrow().blockPosition(), head.west(), "Bedside");
                 }).thenSucceed();
     }
 }
