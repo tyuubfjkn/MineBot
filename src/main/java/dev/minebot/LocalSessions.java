@@ -9,7 +9,6 @@ import dev.minebot.mixin.ListenerConnection;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Path;
-import java.text.Normalizer;
 import java.util.HashSet;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -99,12 +98,13 @@ final class LocalSessions {
     }
 
     static boolean firstJoin(Order order) {
-        return order.operation().equals("join") && order.selector().equalsIgnoreCase("MineBot");
+        return order.operation().equals("join") && order.targets("MineBot");
     }
 
     static void checkNewName(Order command, String ownerName) {
+        // Protect the real player's account under both vanilla and companion name rules.
         if ((firstJoin(command) || command.operation().equals("create"))
-                && command.selector().equalsIgnoreCase(Normalizer.normalize(ownerName, Normalizer.Form.NFKC)))
+                && (command.targets(ownerName) || command.selector().equalsIgnoreCase(ownerName)))
             throw new IllegalArgumentException("Companion name conflicts with your player name. "
                     + "Use /minebot create <anotherName>.");
     }
@@ -121,7 +121,7 @@ final class LocalSessions {
         if (MineBot.sessions(server).isPresent()) return false;
         if (requester != null && pending != null) {
             if (requester == source && order.stopping()
-                    && (order.all() || order.selector().equalsIgnoreCase(pending.selector()))) {
+                    && (order.all() || order.targets(pending.selector()))) {
                 cancel();
                 source.sendSystemMessage(Component.literal("Companion request cancelled."));
             } else source.sendSystemMessage(Component.literal("Preparing MineBot. Please try again shortly."));

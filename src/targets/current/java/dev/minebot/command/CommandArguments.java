@@ -10,10 +10,10 @@ import net.minecraft.commands.arguments.StringArgument;
 final class CommandArguments {
     private CommandArguments() {}
 
-    static SuggestionProvider<CommandSourceStack> suggestions(String op) {
+    static SuggestionProvider<CommandSourceStack> suggestions() {
         return SuggestionProviders.serverOnly((server, ctx, builder) ->
                 ctx.getSource().entity() instanceof ServerPlayer player
-                        ? MineBotCommand.suggest(player.createCommandSourceStack(), op, builder)
+                        ? MineBotCommand.suggest(player.createCommandSourceStack(), builder)
                         : builder.buildFuture());
     }
 

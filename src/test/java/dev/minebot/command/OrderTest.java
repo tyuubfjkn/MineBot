@@ -1,10 +1,78 @@
 package dev.minebot.command;
 
+import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.tree.ArgumentCommandNode;
+import dev.minebot.bot.BotRegistry;
+import dev.minebot.bot.ProfileStore;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
+import java.util.UUID;
+import net.minecraft.commands.CommandSourceStack;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
 class OrderTest {
+    @Test void stopKeepsEveryTargetWithADifferentRegistrationKey() {
+        for (String verb : List.of("stop ", "leave ")) {
+            var tin = Order.parse(verb + "Tin");
+            assertSame(tin, tin.withoutRegistration("Tın"));
+            assertEquals("Tin", Order.parse(verb + "Tin,Tın").withoutRegistration("Tın").selector());
+            assertEquals("Tın", Order.parse(verb + "Tin,Tın").withoutRegistration("ＴＩＮ").selector());
+            assertEquals("", tin.withoutRegistration("ＴＩＮ").selector());
+        }
+    }
+
+    @Test void stopResolvesTheSameActorBeforeAndAfterTheOtherRegistration(@TempDir Path world) throws IOException {
+        var owner = UUID.randomUUID();
+        var file = Files.writeString(world.resolve("bots.json"), """
+                {"bots":[],"creators":["%s"]}
+                """.formatted(owner));
+        try (var store = ProfileStore.open(world)) {
+            var registry = BotRegistry.load(file, "fixture", store, (b, name) -> BotRegistry.Verdict.VERIFIED);
+            registry.setLimit(owner, 2).toCompletableFuture().join();
+            var tin = registry.create(owner, "Tin").toCompletableFuture().join();
+            var stop = Order.parse("stop Tin");
+            assertEquals(List.of(tin), registry.resolve(owner, stop.withoutRegistration("Tın").selector()));
+            var other = registry.create(owner, "Tın").toCompletableFuture().join();
+            assertEquals(List.of(tin), registry.resolve(owner, stop.selector()));
+            assertEquals(List.of(other), registry.resolve(owner, "Tın"));
+        }
+    }
+
+    @Test void firstLevelTabIsNotAnUnconditionalLiteralList() {
+        var dispatcher = new CommandDispatcher<CommandSourceStack>();
+        MineBotCommand.register(dispatcher);
+        var root = dispatcher.getRoot().getChild("minebot");
+        assertNull(root.getChild("create"));
+        assertTrue(root.getChildren().stream().anyMatch(node ->
+                node instanceof ArgumentCommandNode<?, ?> arg
+                        && arg.getCustomSuggestions() != null));
+    }
+
+    @Test void dedicatedSuggestionsRespectCreationRightsAndLiveLimits(@TempDir Path world) throws IOException {
+        UUID creator = UUID.randomUUID(), visitor = UUID.randomUUID();
+        var file = Files.writeString(world.resolve("bots.json"), """
+                {"bots":[],"creators":["%s"],"limitAdministrators":["%s"]}
+                """.formatted(creator, visitor));
+        try (var store = ProfileStore.open(world)) {
+            var registry = BotRegistry.load(file, "fixture", store, (b, name) -> BotRegistry.Verdict.VERIFIED);
+            assertEquals(List.of("help", "status", "limit"),
+                    MineBotCommand.operations(registry, visitor, false, false, false, id -> false));
+            var before = MineBotCommand.operations(registry, creator, false, false, false, id -> false);
+            assertTrue(before.contains("create"));
+            assertFalse(before.contains("join"));
+            var pending = MineBotCommand.operations(registry, creator, false, true, false, id -> false);
+            assertFalse(pending.contains("create"));
+            assertTrue(pending.containsAll(List.of("stop", "leave")));
+            registry.setLimit(creator, 0).toCompletableFuture().join();
+            assertFalse(MineBotCommand.operations(registry, creator, false, false, false, id -> false)
+                    .contains("create"));
+        }
+    }
+
     @Test void onlyStopOrLeaveCanCancelAnUnpublishedRegistration() {
         var stop = Order.parse("stop Atlas,NOVA,nova");
         assertEquals("Atlas", stop.withoutRegistration("Nova").selector());

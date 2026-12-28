@@ -31,7 +31,8 @@ import net.minecraft.world.level.storage.LevelResource;
 /** Opt-in chat completion and command packet checks on a private, disposable survival connection. */
 public final class CommandProbe implements ClientModInitializer {
     private static final String NAME = "MineBotTab";
-    private static final String[] OPERATIONS = ("help join create talk status stop follow wait return retreat resume "
+    private static final String[] EMPTY = "help join create status skin work model limit".split(" ");
+    private static final String[] FULL = ("help join talk status stop follow wait return retreat resume "
             + "leave rename resetname skin mine deliver bridge confirm work model limit").split(" ");
     private record Step(String label, BooleanSupplier done) {}
     private final ArrayDeque<Step> steps = new ArrayDeque<>();
@@ -126,14 +127,15 @@ public final class CommandProbe implements ClientModInitializer {
 
     private void suite(Minecraft mc, String host) {
         server("host", () -> host());
-        tab(mc, "", OPERATIONS);
-        tab(mc, "ta", "talk");
-        tab(mc, "help ", OPERATIONS);
+        tab(mc, "", EMPTY);
+        tab(mc, "ta");
+        tab(mc, "cr", "create");
+        tab(mc, "help ", EMPTY);
         tab(mc, "talk ");
         tab(mc, "join ", "MineBot");
         tab(mc, "model ", "setup", "status", "test", "interval", "limit", "off");
         tab(mc, "work ", "preview", "confirm", "status", "off");
-        tab(mc, "skin ", "list", "set", "status", "reset");
+        tab(mc, "skin ", "list");
         tab(mc, "limit ", host);
         tab(mc, "limit " + host + " ", "0", "1", "2", "255", "reset");
         send(mc, "status", "No registered companions");
@@ -146,7 +148,11 @@ public final class CommandProbe implements ClientModInitializer {
         send(mc, "create stop", "stop registered and queued");
         steps.add(new Step("stop online", () -> mc.level.players().size() == 3));
 
-        tab(mc, "", OPERATIONS);
+        tab(mc, "", FULL);
+        tab(mc, "ta", "talk");
+        tab(mc, "cr");
+        tab(mc, "help ", FULL);
+        tab(mc, "skin ", "list", "set", "status", "reset");
         tab(mc, "talk ", "Atlas", "stop", "all");
         tab(mc, "follow s", "stop");
         tab(mc, "follow Atlas,s", "stop");
@@ -178,6 +184,7 @@ public final class CommandProbe implements ClientModInitializer {
         tab(mc, "limit ", host);
         send(mc, "limit " + host + " 4", "Registered 2 / 4");
         send(mc, "limit", "Registered 2 / 4");
+        tab(mc, "cr", "create");
         send(mc, "status " + host, host + " is online");
         send(mc, "resetname " + host, "Companion name set to Atlas");
         send(mc, "status Atlas", "Idle");
@@ -250,11 +257,14 @@ public final class CommandProbe implements ClientModInitializer {
         var actors = target.getPlayerList().getPlayers();
         check(actors.size() == 3, "expected two companions");
         for (var actor : actors) {
-            for (String op : List.of("limit", "talk")) {
-                var result = CommandProbeApi.server(actor, reader("/minebot " + op + " ")).getNow(null);
+            for (String op : List.of("", "limit ", "talk ")) {
+                var result = CommandProbeApi.server(actor, reader("/minebot " + op)).getNow(null);
                 check(result != null, "incomplete server suggestions");
-                var expected = actor != host ? Set.of() : op.equals("limit")
-                        ? Set.of(host.nameAndId().name()) : Set.of("Atlas", "stop", "all");
+                var expected = actor != host ? Set.of() : switch (op) {
+                    case "" -> Set.of(FULL);
+                    case "limit " -> Set.of(host.nameAndId().name());
+                    default -> Set.of("Atlas", "stop", "all");
+                };
                 var actual = new HashSet<String>();
                 for (var item : result.getList()) actual.add(item.getText());
                 check(actual.equals(expected), "wrong server scope for " + op);

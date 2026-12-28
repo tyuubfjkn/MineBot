@@ -1,5 +1,6 @@
 package dev.minebot.command;
 
+import dev.minebot.bot.BotRegistry;
 import dev.minebot.skin.SkinCatalog;
 import java.text.Normalizer;
 import java.util.List;
@@ -21,7 +22,8 @@ public record Order(String operation, String selector, String setting, String va
     private static final Pattern PRIVATE = Pattern.compile(
             "(?i)(?:\\b(?:sk|rk|pk)-[A-Za-z0-9_-]{8,}|\\bBearer\\s+\\S+|(?:api[-_ ]?key|authorization|token|password)\\s*[:=])");
 
-    public boolean all() { return selector.equalsIgnoreCase("all"); }
+    public boolean targets(String name) { return BotRegistry.key(selector).equals(BotRegistry.key(name)); }
+    public boolean all() { return targets("all"); }
     public boolean query() { return operation.equals("status") || operation.equals("limit") && value.isEmpty(); }
     public boolean stopping() { return operation.equals("stop") || operation.equals("leave"); }
     @Override public String toString() { return "Order[" + operation + "]"; }
@@ -29,9 +31,9 @@ public record Order(String operation, String selector, String setting, String va
     /** Remove only an in-flight creation, so any other explicit names can be checked as one batch. */
     Order withoutRegistration(String registering) {
         if (registering == null || all() || !stopping()) return this;
-        String name = Normalizer.normalize(registering, Normalizer.Form.NFKC);
+        String name = BotRegistry.key(registering);
         String remaining = java.util.Arrays.stream(selector.split(","))
-                .filter(part -> !part.equalsIgnoreCase(name))
+                .filter(part -> !BotRegistry.key(part).equals(name))
                 .collect(java.util.stream.Collectors.joining(","));
         return selector.equals(remaining) ? this : new Order(operation, remaining, setting, value);
     }
@@ -78,7 +80,7 @@ public record Order(String operation, String selector, String setting, String va
             }
             case "status" -> {
                 String selector = n == 1 ? "all" : target(op, first);
-                if (n > 3 || n == 3 && !selector.equalsIgnoreCase("all")) throw usage(op);
+                if (n > 3 || n == 3 && !selector.equals("all")) throw usage(op);
                 if (n == 3) range(op, next, 1, 32);
                 return new Order(op, selector, "", next);
             }
@@ -143,11 +145,11 @@ public record Order(String operation, String selector, String setting, String va
 
     private static String target(String op, String raw) {
         String normalized = Normalizer.normalize(raw, Normalizer.Form.NFKC);
-        if (!SINGLE.contains(op) && normalized.equalsIgnoreCase("all")) return "all";
+        if (!SINGLE.contains(op) && BotRegistry.key(normalized).equals("all")) return "all";
         String[] names = normalized.split(",", -1);
         if (SINGLE.contains(op) && names.length != 1) throw usage(op);
         for (String name : names) {
-            if (name.isEmpty() || name.equalsIgnoreCase("all") || name.startsWith("@") || name.codePoints()
+            if (name.isEmpty() || BotRegistry.key(name).equals("all") || name.startsWith("@") || name.codePoints()
                     .anyMatch(c -> c == '{' || c == '}' || Character.isSpaceChar(c) || Character.isWhitespace(c)
                             || Character.getType(c) == Character.FORMAT)) throw usage(op);
         }

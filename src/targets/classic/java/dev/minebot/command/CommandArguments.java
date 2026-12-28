@@ -8,8 +8,8 @@ import com.mojang.brigadier.arguments.StringArgumentType;
 final class CommandArguments {
     private CommandArguments() {}
 
-    static SuggestionProvider<CommandSourceStack> suggestions(String op) {
-        return (context, builder) -> MineBotCommand.suggest(context.getSource(), op, builder);
+    static SuggestionProvider<CommandSourceStack> suggestions() {
+        return (context, builder) -> MineBotCommand.suggest(context.getSource(), builder);
     }
 
     static ArgumentType<String> tail() { return StringArgumentType.greedyString(); }
