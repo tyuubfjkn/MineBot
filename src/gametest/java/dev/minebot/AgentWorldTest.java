@@ -29,7 +29,8 @@ import net.minecraft.world.phys.Vec3;
 
 /** T06/T08/T10. Two valid edges, one original sight line and exactly three permitted cells per lane. */
 public final class AgentWorldTest {
-    private static final BotId ID = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000190"));
+    private final BotId ID = new BotId(UUID.randomUUID());
+    private final String name = RestoreTest.botName(ID);
     private static final String GOAL = "Bridge three blocks";
     private static final String HOLD = """
             {"decision":"plan","plans":{"b1":[{"action":"hold","target":"self","count":1},
@@ -75,12 +76,14 @@ public final class AgentWorldTest {
 
     @GameTest(environment = "minebot-gametest:agent_world", maxTicks = 2000)
     public void originalBridgeOnly(GameTestHelper test) throws ReflectiveOperationException {
+        // Fabric reuses the entrypoint. Keep counters, pending decisions and identity per invocation.
+        new AgentWorldTest().run(test);
+    }
+
+    private void run(GameTestHelper test) throws ReflectiveOperationException {
         this.test = test;
         var server = test.getLevel().getServer();
         test.assertTrue(server instanceof GameTestServer, "Requires an isolated GameTest server");
-        server.setUsesAuthentication(true);
-        server.setUsingWhitelist(true);
-        server.setEnforceWhitelist(true);
         lip = test.absolutePos(new BlockPos(8, 82, 3)).immutable();
         other = lip.south(3);
         var camp = lip.west(6).above();
@@ -88,7 +91,13 @@ public final class AgentWorldTest {
         var max = other.south(2);
         for (var pos : BlockPos.betweenClosed(min, max))
             test.getLevel().setBlockAndUpdate(pos, Blocks.STONE.defaultBlockState());
-        owner = new Viewer(test, camp.east(4), "Surveyor");
+        owner = RestoreTest.authenticatedViewer(test, camp.east(4), "Surveyor");
+        // The bridge extends above the empty structure, outside GameTest's automatic reset.
+        for (int i = 1; i <= 3; i++) {
+            var cell = lip.east(i);
+            var before = test.getLevel().getBlockState(cell);
+            owner.fixture.defer(() -> test.getLevel().setBlockAndUpdate(cell, before));
+        }
         var issuer = owner.player.getUUID();
         var world = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
         var loaded = CompletableFuture.supplyAsync(() -> prepare(world, issuer, camp, lip, other.east(3).above(2)));
@@ -129,20 +138,17 @@ public final class AgentWorldTest {
         });
     }
 
-    private static SessionManager.Prepared prepare(Path world, UUID issuer, BlockPos camp, BlockPos min, BlockPos max) {
+    private SessionManager.Prepared prepare(Path world, UUID issuer, BlockPos camp, BlockPos min, BlockPos max) {
         try {
-            var dir = Files.createDirectory(world.resolve("agent-world-test"));
-            var name = world.getFileName();
-            var config = Files.writeString(dir.resolve("bots.json"), """
-                    {"bots":[{"world":"%s","id":"%s","owner":"%s",
-                     "body":"00000000-0000-8000-8000-000000000190","name":"MB-Edge",
-                     "camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}}]}
-                    """.formatted(name, ID.value(), issuer, camp.getX(), camp.getY(), camp.getZ()));
+            var dir = Files.createTempDirectory(world, "agent-world-test-");
+            var key = world.getFileName();
+            var config = Files.writeString(dir.resolve("bots.json"),
+                    "{\"bots\":[" + RestoreTest.registration(ID, world, issuer, camp) + "]}");
             Files.writeString(dir.resolve("policy.json"), """
                     {"enableAI":false,"allowedWorlds":["%s"],
                      "allowedRegions":[{"world":"%s","dimension":"minecraft:overworld",
                      "min":[%d,%d,%d],"max":[%d,%d,%d]}],"deniedRegions":[]}
-                    """.formatted(name, name, min.getX(), min.getY(), min.getZ(), max.getX(), max.getY(), max.getZ()));
+                    """.formatted(key, key, min.getX(), min.getY(), min.getZ(), max.getX(), max.getY(), max.getZ()));
             return SessionFixture.prepareSession(config, world);
         } catch (IOException ex) {
             throw new AssertionError(ex);
@@ -162,7 +168,7 @@ public final class AgentWorldTest {
         point(lip);
         owner.literals.clear();
         initial = calls + 1;
-        command("talk MB-Edge " + goal);
+        command("talk " + name + " " + goal);
         test.assertValueEqual(calls, initial, owner.message);
         test.assertTrue(role.phase().equals("idle") && role.actor().bridge() == 3
                 && role.actor().cobblestone() == 5, "Missing edge or stock " + role);
@@ -209,7 +215,7 @@ public final class AgentWorldTest {
             begin(GOAL);
             test.assertFalse(role.actor().dangers().contains(WorldSummary.Event.HOSTILE_NEARBY), "Stale hostile");
             bot.getInventory().setItem(0, ItemStack.EMPTY);
-            command("bridge MB-Edge 3");
+            command("bridge " + name + " 3");
             test.assertTrue(owner.message.contains("cobblestone") && slot.active().isEmpty() && !pending.isDone(),
                     "Missing stock displaced a pending AI request: " + owner.message);
             bot.getInventory().setItem(0, new ItemStack(Items.COBBLESTONE, 5));
@@ -218,14 +224,14 @@ public final class AgentWorldTest {
             check(0);
             test.assertValueEqual(calls, initial, "Polled while awaiting clarification");
             test.assertTrue(manager.agents().status(ID).contains("clarification"), owner.message);
-            command("stop MB-Edge");
+            command("stop " + name);
             idle();
         });
     }
 
     private void refused(GameTestSequence seq) {
         seq.thenExecute(() -> begin(GOAL)).thenExecuteAfter(60, () -> {
-            command("stop MB-Edge");
+            command("stop " + name);
             test.assertTrue(pending.isCancelled() && !pending.complete(decode(BUILD)), "Stop left a live decision");
         }).thenExecuteAfter(30, this::idle);
         seq.thenExecute(() -> begin(GOAL)).thenExecuteAfter(160, () -> {
@@ -269,10 +275,10 @@ public final class AgentWorldTest {
             test.assertValueEqual(manager.stats().snapshot().orders().attempts(), 0L, "Unsafe plan installed");
             int before = calls;
             for (String action : new String[]{"retreat", "follow"}) {
-                command(action + " MB-Edge");
+                command(action + " " + name);
                 test.assertTrue(slot.active().isPresent() && slot.plan().getFirst().action().equals(action), owner.message);
             }
-            command("stop MB-Edge");
+            command("stop " + name);
             test.assertTrue(slot.active().isEmpty() && manager.agents().status(ID).isEmpty(), slot.status());
             test.assertValueEqual(calls, before, "Fixed commands called the model");
             priorOrders = manager.stats().snapshot().orders().attempts();

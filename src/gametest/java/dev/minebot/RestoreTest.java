@@ -5,6 +5,7 @@ import dev.minebot.bot.SessionManager;
 import dev.minebot.bot.SurvivalRestore;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -14,6 +15,7 @@ import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.gametest.framework.GameTestServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.level.TicketType;
 import net.minecraft.world.entity.ExperienceOrb;
@@ -36,11 +38,28 @@ import net.minecraft.world.phys.Vec3;
 
 public final class RestoreTest {
     private static final int SURVIVAL_TICKS = 2400;
-    private static final BotId ID = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000099"));
-    private static final BotId RIVAL = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000095"));
-    private static final BotId BED_ID = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000098"));
+    // Membership pins names and bodies to their original owner across the whole GameTest save.
+    // Keep these identities for the duration of one test, including both manager restarts.
+    private final BotId ID = new BotId(UUID.randomUUID());
+    private final BotId RIVAL = new BotId(UUID.randomUUID());
+    private final BotId BED_ID = new BotId(UUID.randomUUID());
 
-    private record Actors(BotId id, String body, String name, String owner, String config) {}
+    static String botName(BotId id) {
+        return "MB-" + id.value().toString().replace("-", "").substring(0, 13);
+    }
+
+    static String registration(BotId id, Path world, UUID owner, BlockPos camp) {
+        var uuid = id.value();
+        var body = new UUID((uuid.getMostSignificantBits() & ~0xf000L) | 0x8000L, uuid.getLeastSignificantBits());
+        return """
+                {"world":"%s","id":"%s","owner":"%s","body":"%s","name":"%s",
+                 "camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}}
+                """.formatted(world.getFileName(), uuid, owner, body, botName(id), camp.getX(), camp.getY(), camp.getZ());
+    }
+
+    private static Path config(Path world, BotId id) {
+        return world.resolve("restore-test-" + id.value() + ".json");
+    }
 
     @FunctionalInterface
     private interface Joined {
@@ -49,23 +68,22 @@ public final class RestoreTest {
 
     @GameTest(environment = "minebot-gametest:restore", maxTicks = SURVIVAL_TICKS)
     public void injuredRejoinKeepsInventory(GameTestHelper test) throws ReflectiveOperationException {
-        start(test, new Actors(ID, "00000000-0000-8000-8000-000000000099", "MB-Revive", "Keeper",
-                "restore-test.json"), this::survival);
+        // Fabric reuses the entrypoint on reruns. Bind the callbacks to one fresh set of IDs.
+        var run = new RestoreTest();
+        run.start(test, run.ID, "Keeper", run::survival);
     }
 
     // A distinct environment serializes these managers, each of which owns the world profile lock.
     @GameTest(environment = "minebot-gametest:boundary_bed", maxTicks = 1200)
     public void boundaryBedNeedsLoadedNeighbour(GameTestHelper test) throws ReflectiveOperationException {
-        start(test, new Actors(BED_ID, "00000000-0000-8000-8000-000000000098", "MB-BedEdge", "BedKeeper",
-                "boundary-bed-test.json"), this::boundaryBed);
+        var run = new RestoreTest();
+        run.start(test, run.BED_ID, "BedKeeper", run::boundaryBed);
     }
 
     @GameTest(environment = "minebot-gametest:invalid_logout", maxTicks = 1200)
     public void rejectedLogoutFailsSettlementAndPreventsRejoin(GameTestHelper test) throws ReflectiveOperationException {
-        var id = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000097"));
-        var actors = new Actors(id, "00000000-0000-8000-8000-000000000097", "MB-Unverified", "SaveKeeper",
-                "invalid-logout-test.json");
-        start(test, actors, (helper, owner, camp, manager, fixture) -> {
+        var id = new BotId(UUID.randomUUID());
+        start(test, id, "SaveKeeper", (helper, owner, camp, manager, fixture) -> {
             var bot = manager.body(id).orElseThrow();
             var bodyId = bot.getUUID();
             var server = owner.level().getServer();
@@ -110,17 +128,15 @@ public final class RestoreTest {
 
     @GameTest(environment = "minebot-gametest:missing_logout", maxTicks = 1200)
     public void missingSaveOnStopFailsSettlementAndReleasesLock(GameTestHelper test) throws ReflectiveOperationException {
-        var id = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000096"));
-        var actors = new Actors(id, "00000000-0000-8000-8000-000000000096", "MB-Missing", "StopKeeper",
-                "missing-logout-test.json");
-        start(test, actors, (helper, owner, camp, manager, fixture) -> {
+        var id = new BotId(UUID.randomUUID());
+        start(test, id, "StopKeeper", (helper, owner, camp, manager, fixture) -> {
             var world = owner.level().getServer().getWorldPath(LevelResource.ROOT);
             // Removal callback arrived without a removal save. A later stop must still fail closed.
             SurvivalRestore.onRemoved(manager.body(id).orElseThrow());
             manager.stop();
             var settlement = pending(manager, id);
             var reopened = settlement.handleAsync((ignored, failure) -> {
-                try (var next = SessionFixture.prepareSession(world.resolve(actors.config()), world)) {
+                try (var next = SessionFixture.prepareSession(config(world, id), world)) {
                     return failure != null;
                 } catch (IOException ex) {
                     throw new AssertionError(ex);
@@ -153,45 +169,59 @@ public final class RestoreTest {
                         + " " + body.position()).orElse("absent") + "]";
     }
 
-    private void start(GameTestHelper test, Actors actors, Joined joined) throws ReflectiveOperationException {
+    static OverheadTest.Viewer authenticatedViewer(GameTestHelper test, BlockPos at, String name)
+            throws ReflectiveOperationException {
+        var server = test.getLevel().getServer();
+        boolean authenticated = server.usesAuthentication();
+        boolean whitelisted = server.isUsingWhitelist();
+        boolean enforced = server.isEnforceWhitelist();
+        Runnable restore = () -> {
+            server.setEnforceWhitelist(enforced);
+            server.setUsingWhitelist(whitelisted);
+            server.setUsesAuthentication(authenticated);
+        };
+        try {
+            server.setUsesAuthentication(true);
+            server.setUsingWhitelist(true);
+            server.setEnforceWhitelist(true);
+            var viewer = new OverheadTest.Viewer(test, at, name);
+            viewer.fixture.defer(restore);
+            return viewer;
+        } catch (ReflectiveOperationException | RuntimeException | Error failure) {
+            restore.run();
+            throw failure;
+        }
+    }
+
+    private void start(GameTestHelper test, BotId id, String ownerName, Joined joined) throws ReflectiveOperationException {
         var level = test.getLevel();
         var server = level.getServer();
-        server.setUsesAuthentication(true);
-        server.setUsingWhitelist(true);
-        server.setEnforceWhitelist(true);
+        test.assertTrue(server instanceof GameTestServer, "Requires an isolated GameTest server");
         var camp = test.absolutePos(new BlockPos(2, 1, 2));
         for (int x = 1; x <= 3; x++) test.setBlock(x, 0, 2, Blocks.STONE);
         test.setBlock(2, 0, 1, Blocks.STONE);
         // Automatic revival requires a live human owner connection, just like command dispatch.
-        var viewer = new OverheadTest.Viewer(test, camp.west(), actors.owner());
+        var viewer = authenticatedViewer(test, camp.west(), ownerName);
         var owner = viewer.player;
         var fixture = viewer.fixture;
         var ownerId = owner.getUUID();
-        var world = server.getWorldPath(LevelResource.ROOT);
+        var world = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
         var loaded = CompletableFuture.supplyAsync(() -> {
             try {
-                var key = world.toAbsolutePath().normalize().getFileName();
-                String extra = !actors.id().equals(ID) ? "" : """
-                        ,{"world":"%s","id":"%s","owner":"%s","body":"00000000-0000-8000-8000-000000000095",
-                          "name":"MB-Rival","camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}}
-                        """.formatted(key, RIVAL.value(), ownerId, camp.getX(), camp.getY(), camp.getZ() - 1);
-                var config = Files.writeString(world.resolve(actors.config()), """
-                        {"bots":[{"world":"%s","id":"%s","owner":"%s",
-                         "body":"%s","name":"%s",
-                         "camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}}%s]}
-                        """.formatted(key, actors.id().value(), ownerId, actors.body(), actors.name(),
-                                camp.getX(), camp.getY(), camp.getZ(), extra));
+                var rows = registration(id, world, ownerId, camp);
+                if (id.equals(ID)) rows += "," + registration(RIVAL, world, ownerId, camp.north());
+                var config = Files.writeString(config(world, id), "{\"bots\":[" + rows + "]}");
                 return SessionFixture.prepareSession(config, world);
             } catch (IOException ex) {
                 throw new AssertionError(ex);
             }
         });
         fixture.whenActive(test, loaded, manager -> {
-            manager.join(owner.getUUID(), actors.id());
+            manager.join(owner.getUUID(), id);
             test.startSequence().thenWaitUntil(() -> test.assertTrue(
-                    manager.state(actors.id()) != SessionManager.State.JOINING, "Joining"))
+                    manager.state(id) != SessionManager.State.JOINING, "Joining"))
                     .thenExecute(() -> {
-                        test.assertValueEqual(manager.state(actors.id()), SessionManager.State.ONLINE, "First join");
+                        test.assertValueEqual(manager.state(id), SessionManager.State.ONLINE, "First join");
                         joined.run(test, owner, camp, manager, fixture);
                     });
         });
@@ -226,6 +256,9 @@ public final class RestoreTest {
         for (boolean keep : new boolean[]{true, false}) {
             BlockPos respawn = keep ? camp.north() : camp;
             var check = new PickaxeCheck(test, camp, keep);
+            fixture.defer(() -> {
+                if (check.drop != null) check.drop.discard();
+            });
             sequence.thenExecute(() -> {
                 rules.set(GameRules.KEEP_INVENTORY, keep, level.getServer());
                 var bot = manager.body(ID).orElseThrow();
@@ -380,7 +413,7 @@ public final class RestoreTest {
         // The queued Carpet removal can still be pending as shutdown begins.
         var prepared = MineBot.deactivate(server).thenApplyAsync(ignored -> {
             try {
-                return SessionFixture.prepareSession(world.resolve("restore-test.json"), world);
+                return SessionFixture.prepareSession(config(world, ID), world);
             } catch (IOException failure) {
                 throw new AssertionError(failure);
             }
