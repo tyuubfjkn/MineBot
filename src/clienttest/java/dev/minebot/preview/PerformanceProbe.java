@@ -51,6 +51,7 @@ public final class PerformanceProbe implements ClientModInitializer {
     private List<ServerPlayer> bots = List.of();
     private final Vec3[] previous = new Vec3[2];
     private final double[] travel = new double[2];
+    private final double[] measuredTravel = new double[2];
     private Vec3 origin;
     private int age, offset;
     private long issued, moved, baselineTick, baselineFrame;
@@ -244,9 +245,12 @@ public final class PerformanceProbe implements ClientModInitializer {
         for (int i = 0; i < bots.size(); i++) {
             var bot = bots.get(i);
             check(players.getPlayer(bot.getUUID()) == bot && bot.isAlive(), "lost follower");
-            travel[i] += previous[i].distanceTo(bot.position());
+            double distance = previous[i].distanceTo(bot.position());
+            travel[i] += distance;
             previous[i] = bot.position();
             if (moved == 0 && travel[i] > .1) moved = System.nanoTime() - issued;
+            // The first measured interval starts at the end of the last warm-up tick.
+            if (age > WARMUP) measuredTravel[i] += distance;
         }
         if (age == WARMUP) {
             if (!bots.isEmpty()) checkTasks(true);
@@ -269,15 +273,16 @@ public final class PerformanceProbe implements ClientModInitializer {
             baselineFrame = frame;
         } else {
             checkTasks(true);
-            check(moved > 0 && travel[0] > 11 && travel[1] > 11, "insufficient movement");
+            check(moved > 0 && measuredTravel[0] > 11 && measuredTravel[1] > 11,
+                    "insufficient movement during sample, measuredTravel=" + Arrays.toString(measuredTravel));
         }
         var runtime = Runtime.getRuntime();
         System.out.printf(Locale.ROOT, "PERF_PROBE online=%d warmup=%d ticks=%d frames=%d fpsLimit=60 idle=minimized tickP95Ms=%.4f "
                         + "frameP95Ms=%.4f tickDeltaMs=%.4f frameDeltaPct=%.3f firstMoveMs=%s "
-                        + "travel=%.2f,%.2f heapMiB=%d model=off requests=0%n",
+                        + "measuredTravel=%.2f,%.2f heapMiB=%d model=off requests=0%n",
                 bots.size(), WARMUP, SAMPLES, frames.length, tick / 1e6, frame / 1e6,
                 (tick - baselineTick) / 1e6, (frame - baselineFrame) * 100d / baselineFrame,
-                moved == 0 ? "na" : String.format(Locale.ROOT, "%.3f", moved / 1e6), travel[0], travel[1],
+                moved == 0 ? "na" : String.format(Locale.ROOT, "%.3f", moved / 1e6), measuredTravel[0], measuredTravel[1],
                 (runtime.totalMemory() - runtime.freeMemory()) >> 20);
         if (bots.isEmpty()) {
             command("create Atlas");

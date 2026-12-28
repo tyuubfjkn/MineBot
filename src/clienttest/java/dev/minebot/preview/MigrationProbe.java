@@ -289,10 +289,17 @@ public final class MigrationProbe implements ClientModInitializer {
     private void inspect(ServerPlayer host, ServerPlayer a, ServerPlayer b, boolean changed) {
         check(host.level().isLoaded(point) && host.level().getBlockState(point)
                 .is(changed ? Blocks.IRON_BLOCK : Blocks.GOLD_BLOCK), "world block mismatch");
-        check(host.getInventory().countItem(Items.EMERALD) == (changed ? 6 : 3)
-                && a.getInventory().countItem(Items.DIAMOND) == (changed ? 11 : 7)
-                && b.getInventory().countItem(Items.GOLD_INGOT) == 13, "inventory mismatch");
+        inventory(host, HOST, changed ? 6 : 3, 0, 0);
+        inventory(a, first, 0, changed ? 11 : 7, 0);
+        inventory(b, second, 0, 0, 13);
         System.out.println("MIGRATION_PROBE " + phase + " " + (changed ? "iron emeralds=6 diamonds=11"
                 : "gold emeralds=3 diamonds=7") + " ingots=13");
+    }
+
+    private static void inventory(ServerPlayer player, UUID expected, int emeralds, int diamonds, int ingots) {
+        check(expected.equals(player.getUUID()), "wrong inventory owner " + expected);
+        var items = player.getInventory();
+        check(items.countItem(Items.EMERALD) == emeralds && items.countItem(Items.DIAMOND) == diamonds
+                && items.countItem(Items.GOLD_INGOT) == ingots, "inventory mismatch for " + expected);
     }
 }
