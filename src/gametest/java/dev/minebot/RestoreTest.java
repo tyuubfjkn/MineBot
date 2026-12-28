@@ -36,6 +36,7 @@ import net.minecraft.world.level.storage.LevelData;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import org.slf4j.LoggerFactory;
 
 public final class RestoreTest {
     private static final int SURVIVAL_TICKS = 2400;
@@ -152,14 +153,45 @@ public final class RestoreTest {
         });
     }
 
-    private static CompletableFuture<?> pending(SessionManager manager, BotId id) {
+    private static Object field(Object instance, String name) {
         try {
-            var field = SessionManager.class.getDeclaredField("pending");
+            var field = instance.getClass().getDeclaredField(name);
             field.setAccessible(true);
-            return (CompletableFuture<?>) ((Map<?, ?>) field.get(manager)).get(id);
+            return field.get(instance);
         } catch (ReflectiveOperationException ex) {
             throw new AssertionError(ex);
         }
+    }
+
+    private static CompletableFuture<?> pending(SessionManager manager, BotId id) {
+        return (CompletableFuture<?>) ((Map<?, ?>) field(manager, "pending")).get(id);
+    }
+
+    // Headless ticks can spend the entire retry window on a single disk write. Observe only
+    // worker futures. Placement, removal and the next retry all need the server to keep ticking.
+    private static boolean awaitRestoreIO(GameTestHelper test, SessionFixture fixture, SessionManager manager, BotId id) {
+        var settlement = pending(manager, id);
+        if (settlement != null && !settlement.isDone()) {
+            fixture.await("Restore settlement", settlement);
+            return true;
+        }
+        if (manager.state(id) != SessionManager.State.JOINING) return false;
+        var session = ((Map<?, ?>) field(manager, "sessions")).get(id);
+        var attempt = field(session, "attempt");
+        var admission = (CompletableFuture<?>) field(attempt, "admission");
+        if (!admission.isDone()) {
+            fixture.await("Restore admission", admission);
+            return true;
+        }
+        var receipt = (CompletableFuture<?>) field(attempt, "receipt");
+        if (receipt == null || receipt.isDone()) return false;
+        long tick = test.getTick();
+        long start = System.nanoTime();
+        fixture.await("Anchor receipt at tick " + tick, receipt);
+        receipt.whenComplete((ignored, failure) -> LoggerFactory.getLogger(RestoreTest.class).info(
+                "Anchor receipt observed at tick {} completed in {} ms ({})", tick,
+                (System.nanoTime() - start) / 1_000_000, receipt.state()));
+        return true;
     }
 
     private static String progress(SessionManager manager, ServerPlayer owner, BotId id) {
@@ -207,6 +239,10 @@ public final class RestoreTest {
         var fixture = viewer.fixture;
         var ownerId = owner.getUUID();
         var world = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
+        // Follow both actors across manager restarts. Negative logout tests handle expected failures separately.
+        if (id.equals(ID)) test.onEachTick(() -> MineBot.sessions(server).ifPresent(active -> {
+            if (!awaitRestoreIO(test, fixture, active, ID)) awaitRestoreIO(test, fixture, active, RIVAL);
+        }));
         var loaded = CompletableFuture.supplyAsync(() -> {
             try {
                 var rows = registration(id, world, ownerId, camp);

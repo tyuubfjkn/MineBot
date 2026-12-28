@@ -11,6 +11,7 @@ import dev.minebot.task.TaskSlot;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -24,6 +25,7 @@ import net.minecraft.world.entity.Mob;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
 
@@ -89,14 +91,24 @@ public final class AgentWorldTest {
         var camp = lip.west(6).above();
         var min = camp.below().north(2);
         var max = other.south(2);
-        for (var pos : BlockPos.betweenClosed(min, max))
-            test.getLevel().setBlockAndUpdate(pos, Blocks.STONE.defaultBlockState());
-        owner = RestoreTest.authenticatedViewer(test, camp.east(4), "Surveyor");
-        // The bridge extends above the empty structure, outside GameTest's automatic reset.
-        for (int i = 1; i <= 3; i++) {
-            var cell = lip.east(i);
-            var before = test.getLevel().getBlockState(cell);
-            owner.fixture.defer(() -> test.getLevel().setBlockAndUpdate(cell, before));
+        // The pad and the bridge are above the empty structure, outside GameTest's automatic reset.
+        var level = test.getLevel();
+        var original = new LinkedHashMap<BlockPos, BlockState>();
+        Runnable restore = () -> original.forEach(level::setBlockAndUpdate);
+        try {
+            for (var pos : BlockPos.betweenClosed(min, max)) {
+                original.put(pos.immutable(), level.getBlockState(pos));
+                level.setBlockAndUpdate(pos, Blocks.STONE.defaultBlockState());
+            }
+            for (int i = 1; i <= 3; i++) {
+                var cell = lip.east(i);
+                original.put(cell, level.getBlockState(cell));
+            }
+            owner = RestoreTest.authenticatedViewer(test, camp.east(4), "Surveyor");
+            owner.fixture.defer(restore);
+        } catch (ReflectiveOperationException | RuntimeException | Error failure) {
+            restore.run();
+            throw failure;
         }
         var issuer = owner.player.getUUID();
         var world = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
