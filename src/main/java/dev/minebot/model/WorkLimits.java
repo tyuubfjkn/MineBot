@@ -24,17 +24,23 @@ public record WorkLimits(int iron, int bridge, boolean defaulted) {
             "^(?:块|塊|个|個|格|铁|鐵|矿|礦|米|[- ]?(?:blocks?|iron|ore|bridge)\\b|$|[,.!?，。！？、;；])");
     private static final Pattern UNRELATED = Pattern.compile(
             "钻石|鑽石|黄金|黃金|煤炭|\\b(?:diamonds?|gold|coal|copper|emeralds?|seconds?|minutes?|hours?|stacks?)\\b");
-    private static final Pattern ORE_AMOUNT = Pattern.compile(
-            "^(?:(?:块|塊|个|個)?(?:铁|鐵|矿|礦|挖|採|采)|(?:blocks? of )?(?:iron|ore)\\b)");
-    private static final Pattern SPAN = Pattern.compile(
-            "^(?:(?:格|块|塊|米)?的?(?:圆石|圓石)?直?[桥橋]|(?:[- ]?blocks? )?(?:cobblestone )?bridge\\b)");
+    // A noun containing "iron" or "bridge" is not an instruction. Bind the number to an
+    // adjacent action, including a postposed verb in Chinese ("把那三块挖了").
     private static final Pattern AFTER_DIG = Pattern.compile(
-            "(?:挖|挖取|採集|采集|開採|开采|铁矿|鐵礦|\\b(?:mine|dig|dig out|extract|iron|ore))$");
+            "(?:挖|挖取|挖出|採集?|采集?|開採|开采|\\b(?:mine|dig|dig out|excavate|extract)"
+                    + "(?: (?:iron(?: ore)?|ore))?)(?: (?:only|just|up to|at most))?$");
+    private static final Pattern BEFORE_DIG = Pattern.compile(
+            "^(?:块|塊|个|個)(?:铁矿石?|鐵礦石?|铁|鐵)?(?:挖|採|采|開採|开采)");
+    private static final Pattern FETCH = Pattern.compile(
+            "\\b(?:bring|collect|gather|get|fetch)(?: me)?$");
+    private static final Pattern ORE_OBJECT = Pattern.compile(
+            "^(?:iron(?: ore)?(?: blocks?)?|ore(?: blocks?)?|blocks? of iron(?: ore)?)"
+                    + "(?:$|[,.!?;]| (?:please|here|and|then|from|to)\\b)");
     private static final Pattern AFTER_BUILD = Pattern.compile(
-            "(?:搭|造|建|铺|鋪|搭建|桥|橋|\\b(?:bridge|build|make))$");
-    private static final Pattern POSSESSION = Pattern.compile(
-            "(?:有|带着|拿着|携带|存了|剩下|库存|等级|\\b(?:have|has|got|own|owns|holding|carrying|level|inventory))"
-                    + "\\s*(?:only|already|about|just|大约|大概)?$");
+            "(?:(?:搭|造|建|铺|鋪|搭建)(?:桥|橋)?|\\b(?:build|make|construct|place)"
+                    + "(?: me)?(?: a| the)?(?: (?:cobblestone )?bridge)?|^(?:please )?bridge)$");
+    private static final Pattern BEFORE_BUILD = Pattern.compile(
+            "^(?:格|块|塊|米)(?:的)?(?:圆石|圓石)?直?[桥橋](?:搭|建|造|铺|鋪)");
     private static final Pattern SHORT_PREFIX = Pattern.compile(
             "(?:只|只要|要|就|改为|改成|最多|only|just|at most|make it)?");
     private static final Pattern SHORT_SUFFIX = Pattern.compile(
@@ -66,6 +72,10 @@ public record WorkLimits(int iron, int bridge, boolean defaulted) {
             next = parse((mining ? "mine " : "bridge ") + amount.group());
         } else next = parse(answer);
         int count = mining ? next.iron : next.bridge;
+        // The latest answer may be invalid (zero), but it can never erase an explicit original cap.
+        var original = parse(goal);
+        if (!original.defaulted && original.iron + original.bridge > 0)
+            count = Math.min(count, original.iron + original.bridge);
         if (installed || !defaulted && iron + bridge > 0) count = Math.min(count, iron + bridge);
         return new WorkLimits(mining ? count : 0, mining ? 0 : count, false);
     }
@@ -86,11 +96,11 @@ public record WorkLimits(int iron, int bridge, boolean defaulted) {
             if (token.equals("两") || token.equals("兩")) n = 2;
             String before = body.substring(0, match.start()).stripTrailing();
             String after = body.substring(match.end()).stripLeading();
-            // A unit such as 个 or blocks is not sufficient evidence without the adjacent object or verb.
-            if (n < 1 || n > (bridge ? 5 : 8) || POSSESSION.matcher(before).find() || !UNIT.matcher(after).find()
-                    || !(mine ? ORE_AMOUNT : SPAN).matcher(after).find()
-                        && !(mine ? AFTER_DIG : AFTER_BUILD).matcher(before).find())
-                return NONE;
+            boolean associated = mine
+                    ? AFTER_DIG.matcher(before).find() || BEFORE_DIG.matcher(after).find()
+                        || FETCH.matcher(before).find() && ORE_OBJECT.matcher(after).find()
+                    : AFTER_BUILD.matcher(before).find() || BEFORE_BUILD.matcher(after).find();
+            if (n < 1 || n > (bridge ? 5 : 8) || !UNIT.matcher(after).find() || !associated) return NONE;
             ceiling = n;
         }
         int bound = Math.max(1, ceiling);

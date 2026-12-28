@@ -5,6 +5,33 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AgentIntentTest {
+    @Test void nearbyDescriptionsNeverBecomeWorkCountsWithoutAnAssociatedAction() {
+        for (String text : List.of("There are eight iron picks in my chest. Mine iron.",
+                "箱子里放了八个铁镐，帮我挖铁", "背包里有足足八块铁矿石，帮我挖点矿。",
+                "A sign displays eight iron ore blocks. Mine some iron.",
+                "Six iron blocks remain in storage. Can you mine some more?",
+                "There is a five-block bridge. Build a bridge.", "附近三格的桥被拆了，帮我搭桥",
+                "挖矿之前见过八个铁块", "My old bridge was 4 blocks long. Build me a bridge.")) {
+            var cap = WorkLimits.parse(text);
+            assertTrue(cap.iron() + cap.bridge() <= 1, text);
+        }
+        assertEquals(3, WorkLimits.parse("Mine three").iron());
+        assertEquals(3, WorkLimits.parse("帮我采三块铁矿").iron());
+        assertEquals(3, WorkLimits.parse("Bridge three blocks").bridge());
+        assertEquals(3, WorkLimits.parse("build a three-block bridge").bridge());
+    }
+
+    @Test void aRejectedAnswerNeverErasesTheOriginalExplicitCeiling() {
+        String goal = "Mine two";
+        var rejected = WorkLimits.parse(goal).clarified(goal, "9", false);
+        assertEquals(0, rejected.iron());
+        assertEquals(2, rejected.clarified(goal, "8", false).iron());
+        String bridge = "搭三格桥";
+        var invalid = WorkLimits.parse(bridge).clarified(bridge, "六格", false);
+        assertEquals(0, invalid.bridge());
+        assertEquals(3, invalid.clarified(bridge, "五格", false).bridge());
+    }
+
     @Test void unrelatedObjectsAndPersonalFactsCannotGrantQuantity() {
         for (String text : List.of("我有八个苹果，帮我挖铁", "I am level 8. Mine iron.",
                 "I am level 8, build a bridge.", "我有五个苹果搭桥", "昨天挖矿，今天我有八个苹果",

@@ -265,6 +265,50 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
         assertTrue(messages.getLast().contains("Verified blocks: 3"), messages.toString());
     }
 
+    @Test void aDeliveryRequestedInClarificationSurvivesLaterDecisions() {
+        talk("Mine three iron blocks");
+        reply(ASK);
+        talk("Yes, bring me the drops");
+        reply(plan(mine(3)));
+        progress.put(A, new Progress(2, Phase.DONE, "", 3, 0, 3, 0));
+        agent.tick();
+        reply(FINISH);
+        assertTrue(messages.getLast().contains("Verified blocks: 3"), messages.toString());
+    }
+
+    @Test void deliveryObjectMayPrecedeRecipientAndCompletionNeedsTheRealHandoff() {
+        for (int delivered : new int[] {0, 2, 3}) {
+            talk("Mine three iron blocks. Bring the drops to me.");
+            reply(plan(mine(3)));
+            progress.put(A, new Progress(2, Phase.DONE, "", 3, 0, 3, delivered));
+            agent.tick();
+            reply(FINISH);
+            assertEquals(delivered == 3, messages.getLast().equals("Task complete."), messages.toString());
+        }
+    }
+
+    @Test void unrelatedActionsAreNotDeliveryObligations() {
+        talk("Mine three blocks and send a status update");
+        reply(plan(mine(3)));
+        progress.put(A, new Progress(2, Phase.DONE, "", 3, 0, 3, 0));
+        agent.tick();
+        reply(FINISH);
+        assertEquals("Task complete.", messages.getLast());
+    }
+
+    @Test void aSecondAskCannotGrantMoreThanTheOriginalCap() {
+        talk("Mine two");
+        reply(ASK);
+        talk("9");
+        assertEquals(0, sent.getLast().limits().iron());
+        reply(ASK);
+        talk("8");
+        assertEquals(2, sent.getLast().limits().iron());
+        reply(plan(mine(8)));
+        assertEquals(2, installs.getLast().get(A).getFirst().count());
+        assertEquals(1, captures);
+    }
+
     @Test void arbitraryWaitingDoesNotSatisfyAnUnresolvedRequest() {
         talk("挖两块还是三块铁矿？");
         reply(plan("{\"action\":\"hold\",\"target\":\"self\",\"count\":2}"));

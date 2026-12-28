@@ -10,6 +10,7 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 /**
  * One game-thread mailbox per world. New speech can suspend a member while its teammates
@@ -98,6 +99,10 @@ public final class AgentRun {
     }
 
     private static final class Run {
+        private static final Pattern HANDOFF = Pattern.compile(
+                "\\b(?:deliver|bring back)\\b|\\b(?:bring|give|hand|pass|toss|send)\\b"
+                        + "(?=[^.!?;]{0,80}\\b(?:drops?|items?|loot|iron|ore|materials?|it|them)\\b)"
+                        + "|带回来|交给|带给|送过来|送给|交付|送回来|递给");
         final UUID id = UUID.randomUUID();
         final UUID owner;
         final AgentTransport transport;
@@ -119,14 +124,14 @@ public final class AgentRun {
             this.goal = goal;
             this.limits = WorkLimits.parse(goal);
             this.negated = WorkLimits.negated(goal);
-            this.deliveryRequired = goal.toLowerCase(Locale.ROOT).matches(
-                    ".*(?:deliver|bring me|give me|bring back|带回来|交给|带给|送过来|送给|交付).*");
+            this.deliveryRequired = HANDOFF.matcher(goal.toLowerCase(Locale.ROOT)).find();
             clock.interval(interval);
         }
 
         void clarify(String answer) {
             boolean installed = members.values().stream().anyMatch(m -> m.installed);
             negated |= WorkLimits.negated(answer);
+            deliveryRequired |= HANDOFF.matcher(answer.toLowerCase(Locale.ROOT)).find();
             var next = negated ? WorkLimits.NONE : limits.clarified(goal, answer, installed);
             if (installed && (next.iron() != limits.iron() || next.bridge() != limits.bridge() || negated)) {
                 // The existing ticket still authorizes the older amount. It must not be resumed.
