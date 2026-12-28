@@ -11,8 +11,12 @@ final class ProbeWorld {
     private ProbeWorld() {}
 
     static LevelSettings settings(String name, boolean cheats) {
+        return settings(name, cheats, false);
+    }
+
+    static LevelSettings settings(String name, boolean cheats, boolean hardcore) {
         return new LevelSettings(name, GameType.SURVIVAL,
-                new LevelSettings.DifficultySettings(Difficulty.NORMAL, false, false),
+                new LevelSettings.DifficultySettings(hardcore ? Difficulty.HARD : Difficulty.NORMAL, hardcore, hardcore),
                 cheats, WorldDataConfiguration.DEFAULT);
     }
 
