@@ -76,16 +76,30 @@ public final class ScaleTest {
             return;
         }
         test.assertTrue(server instanceof GameTestServer, "Requires an isolated GameTest server");
-        server.setUsesAuthentication(true);
-        server.setUsingWhitelist(true);
-        server.setEnforceWhitelist(true);
         // Other exclusive batches share the save. Keep clear of their elevated courses.
         center = test.absolutePos(new BlockPos(16, 110, 16)).immutable();
         var min = center.offset(-14, -1, -5);
         var max = center.offset(14, -1, 17);
         for (var pos : BlockPos.betweenClosed(min, max))
             test.getLevel().setBlockAndUpdate(pos, Blocks.STONE.defaultBlockState());
-        owner = new Viewer(test, center, "ScaleOwner");
+        boolean authenticated = server.usesAuthentication();
+        boolean whitelisted = server.isUsingWhitelist();
+        boolean enforced = server.isEnforceWhitelist();
+        Runnable restore = () -> {
+            server.setEnforceWhitelist(enforced);
+            server.setUsingWhitelist(whitelisted);
+            server.setUsesAuthentication(authenticated);
+        };
+        try {
+            server.setUsesAuthentication(true);
+            server.setUsingWhitelist(true);
+            server.setEnforceWhitelist(true);
+            owner = new Viewer(test, center, "ScaleOwner");
+            owner.fixture.defer(restore);
+        } catch (ReflectiveOperationException | RuntimeException | Error failure) {
+            restore.run();
+            throw failure;
+        }
         issuer = owner.player.getUUID();
         var world = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
         var loading = CompletableFuture.supplyAsync(() -> prepare(world));
