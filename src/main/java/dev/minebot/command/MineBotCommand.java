@@ -327,8 +327,10 @@ public final class MineBotCommand {
         };
     }
 
+    record ModelAccess(boolean viewStatus, boolean use) {}
+
     static List<String> operations(BotRegistry registry, UUID owner, boolean local, boolean pending,
-                                   boolean modelVisible, Predicate<BotId> online) {
+                                   ModelAccess model, Predicate<BotId> online) {
         var roster = registry == null ? List.<BotId>of() : registry.roster(owner);
         boolean creator = registry == null ? local : registry.canCreate(owner);
         boolean create = creator && !pending && (registry == null || roster.size() < registry.limit(owner));
@@ -350,7 +352,9 @@ public final class MineBotCommand {
                 case "rename", "resetname" -> usable;
                 case "skin" -> creator || !roster.isEmpty();
                 case "stop", "leave" -> pending || !roster.isEmpty();
-                case "model" -> local || modelVisible;
+                case "model" -> local || model.viewStatus();
+                // The original host can discover setup through talk while the local model is off.
+                case "talk" -> active && (local || model.use());
                 case "work" -> local || !roster.isEmpty();
                 default -> active;
             };
@@ -375,7 +379,8 @@ public final class MineBotCommand {
             var owner = player.getUUID();
             visible = operations(registry, owner, local,
                     manager == null ? local && MineBot.localJoinPending(player) : manager.registering(owner) != null,
-                    manager != null && manager.model().status(owner).isPresent(),
+                    new ModelAccess(manager != null && manager.model().status(owner).isPresent(),
+                            manager != null && manager.model().allowed(owner)),
                     id -> manager.body(id).filter(ServerPlayer::isAlive).isPresent());
         }
         String tail = original.getRemaining();

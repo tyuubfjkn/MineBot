@@ -4,6 +4,7 @@ import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.tree.ArgumentCommandNode;
 import dev.minebot.bot.BotRegistry;
 import dev.minebot.bot.ProfileStore;
+import dev.minebot.command.MineBotCommand.ModelAccess;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -15,6 +16,8 @@ import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
 class OrderTest {
+    private static final ModelAccess NO_MODEL = new ModelAccess(false, false);
+
     @Test void stopKeepsEveryTargetWithADifferentRegistrationKey() {
         for (String verb : List.of("stop ", "leave ")) {
             var tin = Order.parse(verb + "Tin");
@@ -60,16 +63,43 @@ class OrderTest {
         try (var store = ProfileStore.open(world)) {
             var registry = BotRegistry.load(file, "fixture", store, (b, name) -> BotRegistry.Verdict.VERIFIED);
             assertEquals(List.of("help", "status", "limit"),
-                    MineBotCommand.operations(registry, visitor, false, false, false, id -> false));
-            var before = MineBotCommand.operations(registry, creator, false, false, false, id -> false);
+                    MineBotCommand.operations(registry, visitor, false, false, NO_MODEL, id -> false));
+            var before = MineBotCommand.operations(registry, creator, false, false, NO_MODEL, id -> false);
             assertTrue(before.contains("create"));
             assertFalse(before.contains("join"));
-            var pending = MineBotCommand.operations(registry, creator, false, true, false, id -> false);
+            var pending = MineBotCommand.operations(registry, creator, false, true, NO_MODEL, id -> false);
             assertFalse(pending.contains("create"));
             assertTrue(pending.containsAll(List.of("stop", "leave")));
             registry.setLimit(creator, 0).toCompletableFuture().join();
-            assertFalse(MineBotCommand.operations(registry, creator, false, false, false, id -> false)
+            assertFalse(MineBotCommand.operations(registry, creator, false, false, NO_MODEL, id -> false)
                     .contains("create"));
+        }
+    }
+
+    @Test void modelStatusAndTalkSuggestionsHaveIndependentPermissions(@TempDir Path world) throws IOException {
+        var owner = UUID.randomUUID();
+        var file = Files.writeString(world.resolve("bots.json"), """
+                {"bots":[],"creators":["%s"]}
+                """.formatted(owner));
+        try (var store = ProfileStore.open(world)) {
+            var registry = BotRegistry.load(file, "fixture", store, (b, name) -> BotRegistry.Verdict.VERIFIED);
+            var bot = registry.create(owner, "Tin").toCompletableFuture().join();
+            var viewer = MineBotCommand.operations(registry, owner, false, false,
+                    new ModelAccess(true, false), bot::equals);
+            assertTrue(viewer.containsAll(List.of("model", "follow")));
+            assertFalse(viewer.contains("talk"), "Viewing status does not grant model use");
+            var user = MineBotCommand.operations(registry, owner, false, false,
+                    new ModelAccess(false, true), bot::equals);
+            assertTrue(user.contains("talk"));
+            assertFalse(user.contains("model"), "Model use does not grant status access");
+            var denied = MineBotCommand.operations(registry, owner, false, false, NO_MODEL, bot::equals);
+            assertFalse(denied.contains("talk"));
+            assertFalse(denied.contains("model"));
+            var offline = MineBotCommand.operations(registry, owner, false, false,
+                    new ModelAccess(true, true), id -> false);
+            assertFalse(offline.contains("talk"));
+            var host = MineBotCommand.operations(registry, owner, true, false, NO_MODEL, bot::equals);
+            assertTrue(host.containsAll(List.of("model", "talk")));
         }
     }
 
