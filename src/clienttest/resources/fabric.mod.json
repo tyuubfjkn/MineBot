@@ -5,7 +5,7 @@
   "name": "MineBot isolated client acceptance probe",
   "environment": "client",
   "entrypoints": {
-    "client": ["dev.minebot.preview.PreviewProbe", "dev.minebot.preview.SurvivalProbe"]
+    "client": ["dev.minebot.preview.PreviewProbe", "dev.minebot.preview.SurvivalProbe", "dev.minebot.preview.CommandProbe"]
   },
   "depends": {
     "java": ">=${java}",
