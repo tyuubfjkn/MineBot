@@ -5,6 +5,18 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class OrderTest {
+    @Test void onlyStopOrLeaveCanCancelAnUnpublishedRegistration() {
+        var stop = Order.parse("stop Atlas,NOVA,nova");
+        assertEquals("Atlas", stop.withoutRegistration("Nova").selector());
+        assertEquals("", Order.parse("leave Nova").withoutRegistration("nova").selector());
+        assertSame(stop, stop.withoutRegistration("Another"));
+        assertSame(stop, stop.withoutRegistration(null));
+        for (var sample : List.of("status all", "talk Nova please stop", "stop all", "follow Nova")) {
+            var order = Order.parse(sample);
+            assertSame(order, order.withoutRegistration("Nova"));
+        }
+    }
+
     @Test void grammarIsOperationFirstAndTalkIsVerbatim() {
         var order = Order.parse("follow stop");
         assertEquals("follow", order.operation());

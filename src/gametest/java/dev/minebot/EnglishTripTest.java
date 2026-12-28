@@ -147,12 +147,14 @@ public final class EnglishTripTest {
 
     private void trip(GameTestSequence seq, boolean busy) {
         seq.thenExecute(this::begin);
+        var distractors = new java.util.ArrayList<net.minecraft.world.entity.Entity>();
         if (busy) {
             for (int i = 1; i <= 5; i++) {
                 int step = i;
                 seq.thenExecuteAfter(40, () -> {
-                    var mob = test.spawnWithNoFreeWill(GameTestApi.zombie(), test.relativePos(ore.east(6).south(step)));
+                    var mob = test.spawnWithNoFreeWill(GameTestApi.zombie(), ore.east(6).south(step).subtract(test.absolutePos(BlockPos.ZERO)));
                     owner.fixture.defer(mob::discard);
+                    distractors.add(mob);
                     owner.player.snapTo(Vec3.atBottomCenterOf(ore.north(3 + step).west(2)), 0, 0);
                     int before = owner.messages;
                     send("status MB-Trip");
@@ -161,6 +163,8 @@ public final class EnglishTripTest {
             }
         }
         seq.thenExecuteAfter(busy ? 200 : 4, () -> {
+            // This trial covers safe completion after transients during a slow reply.
+            distractors.forEach(net.minecraft.world.entity.Entity::discard);
             owner.player.snapTo(Vec3.atBottomCenterOf(ore.north(8)), 0, 0);
             owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(other));
             test.assertValueEqual(bot.getMainHandItem().getDamageValue(), 0, "Mined before reply");

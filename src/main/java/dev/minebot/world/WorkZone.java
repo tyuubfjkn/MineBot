@@ -42,7 +42,8 @@ public final class WorkZone {
         var members = new LinkedHashMap<BotId, String>();
         try {
             for (var id : registry.resolve(owner.getUUID(), "all"))
-                members.put(id, registry.displayName(owner.getUUID(), id));
+                if (!registry.frozen(owner.getUUID(), id))
+                    members.put(id, registry.displayName(owner.getUUID(), id));
         } catch (IllegalArgumentException unavailable) {
             return Map.of();
         }
@@ -61,6 +62,18 @@ public final class WorkZone {
     }
 
     public void revoke() { area.revoke(); }
+
+    public void remove(BotId id) { area.remove(id); }
+
+    public String dedicatedStatus(ServerPlayer owner) {
+        var registry = sessions.registry();
+        if (registry.roster(owner.getUUID()).isEmpty()) throw new IllegalArgumentException("No registered companions.");
+        var pos = owner.blockPosition().below();
+        var dimension = owner.level().dimension().identifier().toString();
+        return dimension + " · " + (policy.contains(dimension, pos.getX(), pos.getY(), pos.getZ())
+                ? "In a server work area. Individual actions still require protection checks."
+                : "No work area at your current position.");
+    }
 
     public void tick() { area.tick(this::localOwner); }
 

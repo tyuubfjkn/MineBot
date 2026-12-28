@@ -119,7 +119,7 @@ public final class BridgeTest {
             test.assertTrue(other.text.endsWith("Ready"), other.text);
             command(test, owner, "confirm", 0);
             command(test, owner, "resume", 1);
-            test.assertTrue(owner.message.contains("5 cobblestone") && owner.message.contains("{confirm}")
+            test.assertTrue(owner.message.contains("5 cobblestone") && owner.message.contains("/minebot confirm MB-Span")
                     && !owner.message.endsWith(".."), owner.message);
             command(test, owner, "status", 1);
             test.assertTrue(owner.message.contains("Awaiting confirmation") && owner.message.contains("Bridge 0/5"),

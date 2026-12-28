@@ -28,30 +28,30 @@ class LocalOrderTest {
     }
 
     @Test void onlyOneExactPlayerPacketCanStartTheOrder() {
-        assertFalse(LocalOrder.consume(owner, TAIL));
+        assertFalse(LocalOrder.consume(owner, "ai " + TAIL));
         LocalOrder.fromPacket(owner, "ai " + TAIL, () -> {
-            assertFalse(LocalOrder.consume(UUID.randomUUID(), TAIL));
-            assertFalse(LocalOrder.consume(owner, "MineBot {leave}"));
-            assertTrue(LocalOrder.consume(owner, TAIL));
-            assertFalse(LocalOrder.consume(owner, TAIL));
+            assertFalse(LocalOrder.consume(UUID.randomUUID(), "ai " + TAIL));
+            assertFalse(LocalOrder.consume(owner, "ai MineBot {leave}"));
+            assertTrue(LocalOrder.consume(owner, "ai " + TAIL));
+            assertFalse(LocalOrder.consume(owner, "ai " + TAIL));
         });
-        assertFalse(LocalOrder.consume(owner, TAIL));
+        assertFalse(LocalOrder.consume(owner, "ai " + TAIL));
     }
 
     @Test void commandsInvokedByOtherCommandsReceiveNoPermission() {
         for (String text : List.of("function demo:test", "execute as @s run ai " + TAIL,
                 "say ai " + TAIL, "ai MineBot {follow}")) {
-            LocalOrder.fromPacket(owner, text, () -> assertFalse(LocalOrder.consume(owner, TAIL)));
+            LocalOrder.fromPacket(owner, text, () -> assertFalse(LocalOrder.consume(owner, "ai " + TAIL)));
         }
         assertThrows(IllegalArgumentException.class, () ->
                 LocalOrder.fromPacket(owner, "ai " + TAIL, () -> { throw new IllegalArgumentException(); }));
-        assertFalse(LocalOrder.consume(owner, TAIL));
+        assertFalse(LocalOrder.consume(owner, "ai " + TAIL));
     }
 
     @Test void nestedNonAiPacketCannotConsumeAnOuterDirectOrder() {
         LocalOrder.fromPacket(owner, "ai " + TAIL, () -> {
-            LocalOrder.fromPacket(owner, "function demo:test", () -> assertFalse(LocalOrder.consume(owner, TAIL)));
-            assertTrue(LocalOrder.consume(owner, TAIL));
+            LocalOrder.fromPacket(owner, "function demo:test", () -> assertFalse(LocalOrder.consume(owner, "ai " + TAIL)));
+            assertTrue(LocalOrder.consume(owner, "ai " + TAIL));
         });
     }
 
@@ -63,12 +63,12 @@ class LocalOrderTest {
                     (binding, name) -> BotRegistry.Verdict.VERIFIED);
             for (String word : List.of("join", "follow", "wait", "stop", "status", "leave", "retreat",
                     "return", "skin reset", "skin set Alex", "bridge 2", "mine iron 1", "deliver",
-                    "confirm", "resume", "Please follow me.")) {
+                    "confirm", "resume")) {
                 var tail = "MineBot {" + word + "}";
                 LocalOrder.fromPacket(owner, "ai " + tail, () -> {
-                    assertTrue(LocalOrder.consume(owner, tail));
-                    String receipt = AiCommand.route(registry, owner, tail, (id, action) -> "accepted",
-                            (ids, step) -> "accepted", (ids, input) -> "accepted", (id, skin) -> "accepted");
+                    assertTrue(LocalOrder.consume(owner, "ai " + tail));
+                    String receipt = LegacyRoute.route(registry, owner, tail, (id, action) -> "accepted",
+                            (ids, step) -> "accepted", (id, skin) -> "accepted");
                     assertTrue(receipt.contains("accepted"));
                 });
             }

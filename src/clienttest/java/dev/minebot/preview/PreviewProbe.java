@@ -64,7 +64,7 @@ public final class PreviewProbe implements ClientModInitializer {
         STAND_NEAR, AIM, ACTIVE_TASK, BEFORE_LAN, LAN_STATUS, REAUTHORIZE, OLD_CONFIRM, FRESH_FOLLOW, FRESH_STATUS,
         VISIT, VISIT_STATUS, COLLISION, CONFLICT_JOIN, GUEST_GONE, RECOVER, RECOVER_JOIN,
         AIR, NO_FLOOR, CLEARING, PORTAL_FOLLOW, PORTAL_DENIED, HOST_DEATH, HOST_RESPAWN, HOST_REJOIN,
-        NETHER, BACK, BACK_REJOIN
+        NETHER, DIMENSION_CHECK, BACK, BACK_REJOIN
     }
 
     private enum Fixture {
@@ -680,7 +680,7 @@ public final class PreviewProbe implements ClientModInitializer {
             case NO_FLOOR -> {
                 check(b == null && aboveClearing(f.host) && aboveClearing(mc.player.position()),
                         "unsafe admission or unstable no-floor fixture");
-                if (!replies.contains("Try open ground")) return;
+                if (!replies.contains("Find open ground")) return;
                 request.set(Fixture.CLEARING);
                 advance(Phase.CLEARING);
             }
@@ -727,14 +727,14 @@ public final class PreviewProbe implements ClientModInitializer {
                 advance(Phase.HOST_RESPAWN);
                 mc.player.respawn();
             }
-            case HOST_RESPAWN, BACK -> {
+            case HOST_RESPAWN -> {
                 check(b == null, "automatic join on host return");
                 if (!home || !f.alive || !mc.player.isAlive() || !mc.player.onGround() || age < 15) return;
                 log("host back in overworld after " + phase);
-                command(mc, "join MineBot", phase == Phase.HOST_RESPAWN ? Phase.HOST_REJOIN : Phase.BACK_REJOIN);
+                command(mc, "join MineBot", Phase.HOST_REJOIN);
             }
             case REJOIN, HOST_REJOIN, BACK_REJOIN -> {
-                if (b == null || !visible(mc, b, "Idle")) return;
+                if (b == null || !visible(mc, b, phase == Phase.BACK_REJOIN ? "Waiting" : "Idle")) return;
                 restored(b);
                 log("server " + phase + " same companion, position and inventory " + b);
                 if (phase == Phase.REJOIN) command(mc, "follow MineBot", Phase.FOLLOW);
@@ -743,10 +743,24 @@ public final class PreviewProbe implements ClientModInitializer {
             }
             case NETHER -> {
                 if (f.dimension != Level.NETHER || mc.level.dimension() != Level.NETHER
-                        || b != null || age < 15 || !mc.player.onGround()) return;
-                log("host in Nether on both sides, companion offline");
+                        || age < 15 || !mc.player.onGround()) return;
+                restored(b);
+                check(b.id.equals(identity), "wrong companion after dimension change");
+                send(mc, Phase.DIMENSION_CHECK, "minebot status MineBot", "minebot follow MineBot");
+            }
+            case DIMENSION_CHECK -> {
+                if (!replies.contains("HP ") || !replies.contains("minecraft:overworld")
+                        || !replies.contains("Meet in the same dimension first.")) return;
+                restored(b);
+                log("host in Nether, companion stopped in overworld, cross-level follow refused");
                 request.set(Fixture.BACK);
                 advance(Phase.BACK);
+            }
+            case BACK -> {
+                if (!home || !f.alive || !mc.player.isAlive() || !mc.player.onGround() || age < 15) return;
+                restored(b);
+                check(b.id.equals(identity) && visible(mc, b, "Stopped"), "stale dimension input");
+                command(mc, "wait MineBot", Phase.BACK_REJOIN);
             }
             case FINISH -> {
                 if (b == null && age >= 8) finish(mc, null);
@@ -893,7 +907,8 @@ public final class PreviewProbe implements ClientModInitializer {
                 host.setNoGravity(false);
                 host.resetFallDistance();
             } else if (action == Fixture.BACK) {
-                check(bot == null && host.level().dimension() == Level.NETHER, "unsafe host return");
+                check(bot != null && bot.level() == server.overworld() && host.level().dimension() == Level.NETHER,
+                        "unsafe host return");
                 check(host.teleport(new TeleportTransition(server.overworld(), returnPoint, Vec3.ZERO,
                         0, 0, TeleportTransition.PLACE_PORTAL_TICKET)) != null, "overworld return rejected");
             }
@@ -966,8 +981,11 @@ public final class PreviewProbe implements ClientModInitializer {
                     var point = host.blockPosition().north(6);
                     respawn = Vec3.atBottomCenterOf(point);
                     if (action == Fixture.KILL) deathSite = bot.position();
-                    bot.setRespawnPosition(new ServerPlayer.RespawnConfig(
+                    // The owner's point must win even when this bot has a different personal spawn.
+                    host.setRespawnPosition(new ServerPlayer.RespawnConfig(
                             LevelData.RespawnData.of(level.dimension(), point, 0, 0), true), false);
+                    bot.setRespawnPosition(new ServerPlayer.RespawnConfig(
+                            LevelData.RespawnData.of(level.dimension(), point.east(5), 0, 0), true), false);
                     check(bot.hurtServer(level, level.damageSources().genericKill(), Float.MAX_VALUE),
                             "lethal damage rejected");
                     for (var item : level.getEntitiesOfClass(ItemEntity.class, bot.getBoundingBox().inflate(4))) {

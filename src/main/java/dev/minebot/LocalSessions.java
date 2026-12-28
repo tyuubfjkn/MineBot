@@ -3,7 +3,7 @@ package dev.minebot;
 import dev.minebot.bot.LocalRegistration;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.carpet.CarpetBody;
-import dev.minebot.command.Envelope;
+import dev.minebot.command.Order;
 import dev.minebot.compat.WorldApi;
 import dev.minebot.mixin.ListenerConnection;
 import java.io.IOException;
@@ -11,7 +11,9 @@ import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.text.Normalizer;
 import java.util.HashSet;
-import java.util.Locale;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.util.function.Consumer;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -37,7 +39,9 @@ final class LocalSessions {
     private boolean disabled;
     private WorldLease lease;
     private ServerPlayer requester;
-    private String selector;
+    private Order pending;
+    private Consumer<SessionManager> ready;
+    private boolean checked;
     private CompletableFuture<SessionManager.Prepared> loading;
 
     LocalSessions(MinecraftServer server, Path skins) {
@@ -81,7 +85,7 @@ final class LocalSessions {
 
     boolean owner(ServerPlayer player) {
         if (!server.isSameThread() || disabled || !server.isRunning() || server.isStopped()
-                || CarpetBody.fake(player) || player.level() != server.overworld()
+                || CarpetBody.fake(player)
                 || !player.isAlive() || player.isRemoved() || player.gameMode() != GameType.SURVIVAL
                 || player.connection == null || player.connection.player != player || player.hasDisconnected()
                 || !player.connection.isAcceptingMessages() || server.getSingleplayerProfile() == null) return false;
@@ -94,90 +98,116 @@ final class LocalSessions {
                 && server.getPlayerList().getPlayer(host.id()) == player;
     }
 
-    static String joinName(Envelope command, String ownerName) {
-        if (!command.message().equals("join")) return null;
-        var name = Normalizer.normalize(command.selector(), Normalizer.Form.NFKC);
-        if (name.contains(",") || name.equalsIgnoreCase("all")) return null;
-        if (name.equalsIgnoreCase(Normalizer.normalize(ownerName, Normalizer.Form.NFKC)))
+    static boolean firstJoin(Order order) {
+        return order.operation().equals("join") && order.selector().equalsIgnoreCase("MineBot");
+    }
+
+    static void checkNewName(Order command, String ownerName) {
+        if ((firstJoin(command) || command.operation().equals("create"))
+                && command.selector().equalsIgnoreCase(Normalizer.normalize(ownerName, Normalizer.Form.NFKC)))
             throw new IllegalArgumentException("Companion name conflicts with your player name. "
-                    + "Use the saved companion's distinct name or change your player name.");
-        return command.selector();
+                    + "Use /minebot create <anotherName>.");
     }
 
-    private static String key(String name) {
-        return Normalizer.normalize(name, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+    private boolean requiresStore() {
+        if (pending == null) return false;
+        return firstJoin(pending) || pending.operation().equals("create")
+                || pending.operation().equals("limit") && !pending.query()
+                || pending.operation().equals("model") && !Set.of("status", "test", "off").contains(pending.setting());
     }
 
-    boolean handle(ServerPlayer source, String tail) {
+    boolean handle(ServerPlayer source, Order order, Consumer<SessionManager> continuation) {
         if (!owner(source)) return true;
         if (MineBot.sessions(server).isPresent()) return false;
-        var command = Envelope.parse(tail);
-        if (requester != null) {
-            if (requester == source && (command.message().equals("leave") || command.message().equals("stop"))
-                    && (key(command.selector()).equals(key(selector)) || key(command.selector()).equals("all"))) {
+        if (requester != null && pending != null) {
+            if (requester == source && order.stopping()
+                    && (order.all() || order.selector().equalsIgnoreCase(pending.selector()))) {
                 cancel();
-                source.sendSystemMessage(Component.literal("Companion join cancelled."));
-            } else {
-                source.sendSystemMessage(Component.literal("A companion join is already pending."));
-            }
-        } else if (joinName(command, host.name()) == null) {
-            source.sendSystemMessage(Component.literal("Use /ai MineBot {join} or the saved companion name."));
-        } else {
-            lease = new WorldLease(world);
-            requester = source;
-            selector = command.selector();
-            source.sendSystemMessage(Component.literal(lease.ready() ? "Preparing companion…"
-                    : "Saving companion from the previous session. Waiting to join…"));
+                source.sendSystemMessage(Component.literal("Companion request cancelled."));
+            } else source.sendSystemMessage(Component.literal("Preparing MineBot. Please try again shortly."));
+            return true;
         }
+        checkNewName(order, host.name());
+        if (requester == null) start(source);
+        pending = order;
+        ready = continuation;
         return true;
     }
 
-    /** Poll on the server thread. A cancelled request never leaves a callback queued on a stopped server. */
+    private void start(ServerPlayer source) {
+        requester = source;
+        lease = new WorldLease(world);
+    }
+
+    /** Even an owner who sends no commands can have an outstanding survival respawn. */
     void tick() {
         if (disabled) return;
-        // Also handle publication performed by another mod without the vanilla menu hook.
         if (server.isPublished() && !published) resetForLan();
         published = server.isPublished();
-        if (requester == null) return;
+        if (requester == null) {
+            if (checked || MineBot.sessions(server).isPresent()) return;
+            var player = server.getPlayerList().getPlayer(host.id());
+            if (player == null || !owner(player)) return;
+            start(player);
+        }
         if (!owner(requester)) {
             cancel();
             return;
         }
         if (!lease.ready()) return;
         if (loading == null) {
-            loading = prepare(world, host.id(), selector, skins);
+            loading = prepare(world, host.id(), skins, requiresStore());
             return;
         }
         if (!loading.isDone()) return;
         var source = requester;
+        var command = pending;
+        var continuation = ready;
+        SessionManager manager;
         try {
-            var manager = MineBot.activate(server, loading.join());
-            loading = null; // The manager now owns the lock.
+            var data = loading.join();
+            checked = true;
+            if (data == null) {
+                loading = null;
+                if (requiresStore()) return; // A create arrived during the read-only existence check.
+                if (command != null) source.sendSystemMessage(Component.literal(emptyResponse(command)));
+                cancel();
+                return;
+            }
+            manager = MineBot.activate(server, data);
+            loading = null;
             requester = null;
+            pending = null;
+            ready = null;
             earlyVisitors.forEach(manager::visitor);
             earlyVisitors.clear();
-            try {
-                var id = manager.registry().resolve(host.id(), selector).getFirst();
-                manager.join(host.id(), id);
-                source.sendSystemMessage(Component.literal(selector + " is joining."));
-            } catch (IllegalArgumentException conflict) {
-                // Keep the authenticated roster visible. Only an offline rename may repair a nickname.
-                source.sendSystemMessage(Component.literal(
-                        "Companion unavailable. For a player name conflict, rename it in MineBot and join again. "
-                        + "For an identity conflict, check the matching world backup."));
-            }
         } catch (RuntimeException unavailable) {
+            checked = true;
             cancel();
             deactivate();
             if (owner(source)) source.sendSystemMessage(Component.literal(
                     "Companion unavailable. Check the name, owner and matching world backup."));
+            return;
         }
+        if (continuation != null && owner(source)) continuation.accept(manager);
     }
 
-    private static CompletableFuture<SessionManager.Prepared> prepare(Path world, UUID owner, String name, Path skins) {
+    private String emptyResponse(Order command) {
+        return switch (command.operation()) {
+            case "limit" -> command.selector().isEmpty() || command.selector().equalsIgnoreCase(host.name())
+                    || command.selector().equalsIgnoreCase(host.id().toString())
+                    ? "Registered 0 / 1 · Frozen 0 · Available 1" : "Use the original host's name.";
+            case "model" -> "Model off. Use /minebot model setup.";
+            case "work" -> "Work area off. Join a companion first.";
+            default -> "No registered companions. Use /minebot join MineBot or /minebot create <name>.";
+        };
+    }
+
+    private static CompletableFuture<SessionManager.Prepared> prepare(Path world, UUID owner, Path skins, boolean create) {
         return CompletableFuture.supplyAsync(() -> {
             try {
-                return SessionManager.prepareLocal(LocalRegistration.open(world, owner, name), world, skins);
+                if (!create && Files.notExists(world.resolve("minebot/local.json"), LinkOption.NOFOLLOW_LINKS)) return null;
+                return SessionManager.prepareLocal(LocalRegistration.prepare(world, owner), world, skins);
             } catch (IOException failure) {
                 throw new UncheckedIOException(failure);
             }
@@ -194,7 +224,7 @@ final class LocalSessions {
     }
 
     boolean joinPending(ServerPlayer source) {
-        return requester == source && owner(source);
+        return requester == source && pending != null && owner(source);
     }
 
     boolean cancelJoin(ServerPlayer source) {
@@ -206,6 +236,8 @@ final class LocalSessions {
     private void cancel() {
         if (requester == null) return;
         requester = null;
+        ready = null;
+        pending = null;
         lease.releaseAfter(loading == null ? CompletableFuture.completedFuture(null) : discard(loading));
         loading = null;
         lease = null;
@@ -214,7 +246,7 @@ final class LocalSessions {
     static CompletableFuture<Void> discard(CompletableFuture<SessionManager.Prepared> loading) {
         return loading.thenAcceptAsync(prepared -> {
             try {
-                prepared.close();
+                if (prepared != null) prepared.close();
             } catch (RuntimeException failure) {
                 LoggerFactory.getLogger(LocalSessions.class).error("Could not close local companion profiles");
                 throw failure;

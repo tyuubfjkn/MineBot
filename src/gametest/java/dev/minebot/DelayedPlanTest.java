@@ -236,7 +236,9 @@ public final class DelayedPlanTest {
         manager.requests().tick();
         test.assertTrue(slot.isCurrent(ticket) && owner.message.contains("up to 1"), owner.message);
         command("bridge 1", 0);
-        test.assertTrue(slot.active().isEmpty() && owner.message.contains("stopped"), owner.message);
+        test.assertTrue(slot.isCurrent(ticket), "Invalid preview displaced the live ticket");
+        command("stop", 1);
+        test.assertTrue(slot.active().isEmpty() && slot.held(), "Stop did not invalidate the live ticket");
     }
 
     private void exercise() {

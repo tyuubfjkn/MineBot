@@ -151,7 +151,7 @@ public final class Bridge {
         if (!slot.isCurrent(t)) return slot.outcome();
         if (!target.validBridge(completed + 1) || !bot.level().getBlockState(cell).is(Blocks.COBBLESTONE)
                 || stock(bot) != before - 1) return end(t, State.FAILED, "Could not verify placement");
-        slot.progress(t, ++completed);
+        if (slot.progress(t, ++completed)) sessions.effect(t, cell, true);
         steps = 0;
         sessions.guard().release(t);
         if (completed == line.size() - 1) return end(t, State.DONE, "Bridge complete");
@@ -193,7 +193,10 @@ public final class Bridge {
 
     /** The locked blocks cannot change before confirmation. Occupants and supplies can. */
     public static boolean validStructure(ServerLevel level, TargetLock target, int completed) {
-        var line = target.positions();
+        return validStructure(level, target.positions(), completed);
+    }
+
+    public static boolean validStructure(ServerLevel level, List<BlockPos> line, int completed) {
         if (line.size() < 2 || !WorldWatch.loaded(level, new AABB(line.getFirst()).minmax(new AABB(line.getLast()))))
             return false;
         var base = level.getBlockState(line.getFirst());
@@ -210,6 +213,11 @@ public final class Bridge {
     private boolean site(Ticket t, ServerPlayer bot) {
         if (!sessions.guard().safeToResume(t.bot()) || !target.validBridge(completed)
                 || target.occupied(bot, completed)) return false;
+        return safeSite(bot, target, completed);
+    }
+
+    public static boolean safeSite(ServerPlayer bot, TargetLock target, int completed) {
+        var line = target.positions();
         var level = bot.level();
         var area = new AABB(line.getFirst()).minmax(new AABB(line.getLast())).expandTowards(0, 5, 0);
         if (!WorldWatch.loaded(level, area.inflate(1)) || !validStructure(level, target, completed)

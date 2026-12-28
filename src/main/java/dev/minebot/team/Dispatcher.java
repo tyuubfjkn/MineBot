@@ -109,7 +109,7 @@ public final class Dispatcher {
         if (input.requiresClarification() || input.roles().size() != targets.size())
             throw new IllegalArgumentException("Please clarify the order.");
         if (!sessions.model().allowed(owner))
-            throw new IllegalArgumentException("Natural language unavailable. Try {follow} or {stop}.");
+            throw new IllegalArgumentException("Natural language unavailable. Try /minebot follow <name> or /minebot stop <name>.");
 
         // Check every binding and session before changing even the first pending request.
         var plans = new LinkedHashMap<BotId, List<Step>>();

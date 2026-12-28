@@ -3,7 +3,7 @@ package dev.minebot;
 import dev.minebot.bot.LocalRegistration;
 import dev.minebot.bot.ProfileStore;
 import dev.minebot.bot.SessionManager;
-import dev.minebot.command.Envelope;
+import dev.minebot.command.Order;
 import dev.minebot.model.ModelClient;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -41,23 +41,22 @@ class LocalSessionsTest {
         assertTrue(link.current(first));
     }
 
-    @Test void onlyOneNamedJoinStartsPreparation() {
-        for (String tail : List.of("MineBot {status}", "MineBot {leave}", "MineBot {join now}",
-                "ALL {join}", "Ａｌｌ {join}", "MineBot,MineBot {join}", "One，Two {join}"))
-            assertNull(LocalSessions.joinName(Envelope.parse(tail), "Host"), tail);
-        assertEquals("MineBot", LocalSessions.joinName(Envelope.parse("MineBot {join}"), "Host"));
-        assertEquals("小星", LocalSessions.joinName(Envelope.parse("小星 {join}"), "MineBot"));
+    @Test void onlyTheDefaultNameMayImplicitlyCreateAnIdentity() {
+        for (String tail : List.of("status MineBot", "leave MineBot", "join all", "join Ａｌｌ",
+                "join MineBot,MineBot", "join 小星", "join One，Two"))
+            assertFalse(LocalSessions.firstJoin(Order.parse(tail)), tail);
+        assertTrue(LocalSessions.firstJoin(Order.parse("join minebot")));
     }
 
     @Test void refusesAHostNameCollisionBeforeSchedulingRegistration() {
         for (String host : List.of("MineBot", "minebot", "MINEBOT", "MıneBot")) {
             var collision = assertThrows(IllegalArgumentException.class,
-                    () -> LocalSessions.joinName(Envelope.parse("MineBot {join}"), host));
+                    () -> LocalSessions.checkNewName(Order.parse("join MineBot"), host));
             assertTrue(collision.getMessage().contains("player name"));
         }
         assertThrows(IllegalArgumentException.class,
-                () -> LocalSessions.joinName(Envelope.parse("Ａｔｌａｓ {join}"), "Atlas"));
-        assertNull(LocalSessions.joinName(Envelope.parse("MineBot {status}"), "MineBot"));
+                () -> LocalSessions.checkNewName(Order.parse("create Ａｔｌａｓ"), "Atlas"));
+        assertDoesNotThrow(() -> LocalSessions.checkNewName(Order.parse("status MineBot"), "MineBot"));
     }
 
     @Test void requiresExactSessionProfileAndTheOriginalWorldOwnerIfPresent() {

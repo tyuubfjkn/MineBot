@@ -26,6 +26,10 @@ public final class DropLedger<K> {
                 && origin.requestId().equals(t.requestId());
     }
 
+    int collected(UUID run) {
+        return origin.requestId().equals(run) ? drops.values().stream().mapToInt(Drop::collected).sum() : 0;
+    }
+
     void spawn(Ticket t, UUID id, K kind, int size) {
         if (!sameOrder(t) || frozen || size <= 0) return;
         if (drops.putIfAbsent(id, new Drop<>(kind, size, 0)) == null) spawning.add(id);

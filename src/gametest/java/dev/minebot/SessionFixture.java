@@ -74,7 +74,12 @@ final class SessionFixture implements GameTestListener {
 
     SessionFixture(GameTestHelper test, ServerPlayer owner) throws ReflectiveOperationException {
         ownerId = owner.getUUID();
+        // The embedded connection bypasses the login exchange. Use an actual temporary allowlist entry.
+        var whitelist = test.getLevel().getServer().getPlayerList().getWhiteList();
+        boolean fresh = !whitelist.isWhiteListed(owner.nameAndId());
+        if (fresh) whitelist.add(new net.minecraft.server.players.UserWhiteListEntry(owner.nameAndId()));
         cleanup = () -> {
+            if (fresh) whitelist.remove(owner.nameAndId());
             if (owner.level().getServer().getPlayerList().getPlayer(owner.getUUID()) == owner)
                 owner.connection.onDisconnect(new DisconnectionDetails(Component.literal("Test logout")));
         };

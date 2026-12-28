@@ -92,6 +92,9 @@ public final class MiningDrops {
         return total;
     }
 
+    public boolean sameOrder(Ticket ticket) { return ledger.sameOrder(ticket); }
+    public int collected(UUID run) { return ledger.collected(run); }
+
     public int deliverable(ServerPlayer bot) {
         verify(bot);
         if (ledger.frozen()) throw new IllegalArgumentException("Mixed or unverified drops. I will keep them.");

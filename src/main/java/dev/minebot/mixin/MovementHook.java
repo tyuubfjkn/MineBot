@@ -6,18 +6,25 @@ import dev.minebot.bot.SurvivalRestore;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.portal.TeleportTransition;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(value = EntityPlayerMPFake.class, remap = false)
 abstract class MovementHook {
-    // Carpet ignores the return value of super.teleport(), so cancel its own typed overload.
+    // Release old inputs before Carpet moves this body, even if a portal transfer is later denied.
     @Inject(method = "teleport(Lnet/minecraft/world/level/portal/TeleportTransition;)Lnet/minecraft/server/level/ServerPlayer;",
             at = @At("HEAD"), cancellable = true)
-    private void minebot$stayInWorld(TeleportTransition destination, CallbackInfoReturnable<ServerPlayer> result) {
-        if (MineBot.blockLocalTravel((ServerPlayer) (Object) this, destination.newLevel())) result.setReturnValue(null);
+    private void minebot$beforeTransfer(TeleportTransition destination, CallbackInfoReturnable<ServerPlayer> result) {
+        var bot = (ServerPlayer) (Object) this;
+        if (destination.newLevel() == bot.level() || !SurvivalRestore.managed(bot)) return;
+        MineBot.sessions(bot.level().getServer()).ifPresent(manager -> {
+            if (!manager.isOnlineBody(bot)) return;
+            manager.onTransition(bot, "changing dimension");
+            // An anchor respawn is a fresh admission in its destination level, never a portal transfer.
+            if (manager.local()) result.setReturnValue(null);
+        });
     }
 
     // Before the fake calls ServerPlayer.tick, which consumes Carpet inputs including jump.

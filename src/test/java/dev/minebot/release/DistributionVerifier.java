@@ -76,7 +76,7 @@ final class DistributionVerifier {
         }
         production.put("minebot.mixins.json", mixins.getBytes(UTF_8));
         production.put("LICENSE-minebot", Files.readAllBytes(Path.of("LICENSE")));
-        for (String file : List.of("prompts/intent-en.txt", "assets/minebot/lang/en_us.json",
+        for (String file : List.of("prompts/intent-en.txt", "prompts/legacy-intent-en.txt", "assets/minebot/lang/en_us.json",
                 "assets/minebot/lang/zh_cn.json")) {
             production.put(file, Files.readAllBytes(resources.resolve(file)));
         }
@@ -94,7 +94,7 @@ final class DistributionVerifier {
                 {
                   "required":true, "package":"dev.minebot.mixin", "injectors":{"defaultRequire":1},
                   "mixins":["CachedProfiles","CachedIdentity","ListenerConnection","PlayerCommandGuard",
-                            "PlayerSaveHook","PlayerRemovalHook","WorldSpawnHook","DigCancellationHook","HarvestHook","LootHook",
+                            "PlayerSaveHook","PlayerRemovalHook","RespawnDisconnectHook","WorldSpawnHook","DigCancellationHook","HarvestHook","LootHook",
                             "PickupHook","MovementHook","EquipmentBlockHook","DisplaySettings","DisplayText",
                             "BlockWriteHook","BlockUseHook","PlacementHook"],
                   "client":["HostPacketHook","IntegratedServerHook"]

@@ -48,8 +48,7 @@ final class LocalWorkArea<S> {
         if (cancelling || members.ids.isEmpty()) throw new IllegalArgumentException("Work area unavailable.");
         var p = center.immutable();
         var description = dimension + " (" + p.toShortString() + ")"
-                + " X " + bounds(p.getX()) + " Y " + bounds(p.getY()) + " Z " + bounds(p.getZ())
-                + " · " + String.join(", ", members.names.stream().map(LocalWorkArea::label).toList());
+                + " X " + bounds(p.getX()) + " Y " + bounds(p.getY()) + " Z " + bounds(p.getZ());
         var previous = scope;
         scope = new Scope<>(session, owner, dimension, p, members, description);
         previewNumber++;
@@ -90,6 +89,23 @@ final class LocalWorkArea<S> {
         active = true;
     }
 
+    /** Revoking a single member never renews the permit or includes later registrations. */
+    void remove(BotId id) {
+        requireThread();
+        if (scope == null || !scope.members.ids.contains(id)) return;
+        if (!active || scope.members.ids.size() == 1) {
+            revoke();
+            return;
+        }
+        var kept = new java.util.LinkedHashMap<BotId, String>();
+        for (int i = 0; i < scope.members.ids.size(); i++) {
+            var member = scope.members.ids.get(i);
+            if (!member.equals(id)) kept.put(member, scope.members.names.get(i));
+        }
+        scope = new Scope<>(scope.session, scope.owner, scope.dimension, scope.center, new Roster(kept), scope.description);
+        cancelTask.accept(id);
+    }
+
     void revoke() {
         requireThread();
         var previous = scope;
@@ -122,9 +138,11 @@ final class LocalWorkArea<S> {
         requireThread();
         if (scope != null && expired()) revoke();
         if (scope == null) return "Off";
-        if (!active) return "Preview · 10 min after confirmation · #" + previewNumber + " · " + scope.description;
+        String details = scope.description + " · "
+                + String.join(", ", scope.members.names.stream().map(LocalWorkArea::label).toList());
+        if (!active) return "Preview · 10 min after confirmation · #" + previewNumber + " · " + details;
         long seconds = TimeUnit.NANOSECONDS.toSeconds(nanos.getAsLong() - started);
-        return "Active · " + (TimeUnit.NANOSECONDS.toSeconds(LIFETIME) - seconds) + "s left · " + scope.description;
+        return "Active · " + (TimeUnit.NANOSECONDS.toSeconds(LIFETIME) - seconds) + "s left · " + details;
     }
 
     private boolean matches(S session, UUID owner, String dimension) {

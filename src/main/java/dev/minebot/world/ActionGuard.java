@@ -19,6 +19,8 @@ import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.item.FallingBlockEntity;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.FallingBlock;
@@ -50,6 +52,28 @@ public final class ActionGuard {
     public Alert alert(BotId id) {
         var bot = sessions.body(id).orElse(null);
         return bot == null || !watches.containsKey(id) ? Alert.NONE : watches.get(id).alert(bot);
+    }
+
+    /** Only scan loaded space. Hostile sightings block work at the site, never an escape order. */
+    public static boolean visibleHostile(ServerPlayer bot) {
+        var area = bot.getBoundingBox().inflate(8);
+        for (var mob : bot.level().getEntitiesOfClass(Mob.class, area,
+                entity -> entity instanceof Enemy && entity.isAlive() && !entity.isInvisible()
+                        && entity.distanceToSqr(bot) <= 64)) {
+            if (WorldWatch.loaded(bot.level(), new AABB(bot.getEyePosition(), mob.getEyePosition()))
+                    && bot.hasLineOfSight(mob)) return true;
+        }
+        return false;
+    }
+
+    private boolean stopUnsafeWork(BotId id, ServerPlayer bot) {
+        var task = sessions.task(id).orElse(null);
+        if (task == null || task.plan().isEmpty() || task.pause().isPresent()) return false;
+        String verb = task.plan().getFirst().action();
+        if (!verb.equals("mine_iron") && !verb.equals("bridge") && !verb.equals("deliver")) return false;
+        if (!visibleHostile(bot)) return false;
+        interrupt(id, "a hostile mob is close to the work site");
+        return true;
     }
 
     /** A command can arrive between monitor ticks. Sample immediate danger again on resume. */
@@ -103,6 +127,7 @@ public final class ActionGuard {
         }
         var bot = sessions.body(id).orElseThrow();
         var owner = sessions.owner(id).orElseThrow();
+        if (stopUnsafeWork(id, bot)) return false;
         if (escapes.remove(id) != null) ActionDriver.release(bot);
         if (!task.isCurrent(ticket)) return false;
         if (!WorldWatch.together(bot, owner)) {
@@ -138,7 +163,7 @@ public final class ActionGuard {
         if (slot == null || !slot.isCurrent(ticket) || !slot.plan().getFirst().action().equals("bridge")) return false;
         var bot = sessions.body(id).orElseThrow();
         var owner = sessions.owner(id).orElseThrow();
-        if (!safeToResume(id) || !contact(bot, floor) || !segmentSafe.getAsBoolean()) return false;
+        if (stopUnsafeWork(id, bot) || !safeToResume(id) || !contact(bot, floor) || !segmentSafe.getAsBoolean()) return false;
         var view = Observation.local(bot.position(), owner.position(), "", Set.of(), null);
         if (!LawPolicy.decide(view, new Step("move", "", 0), slot.isCurrent(ticket), slot.held()).allowed())
             return false;
@@ -168,6 +193,7 @@ public final class ActionGuard {
     public boolean allowHandoff(BotId id, Ticket ticket) {
         if (!safeToResume(id)) return false;
         var bot = sessions.body(id).orElseThrow();
+        if (visibleHostile(bot)) return false;
         var owner = sessions.owner(id).orElseThrow();
         var slot = sessions.task(id).orElseThrow();
         if (bot.distanceToSqr(owner) > 3.5 * 3.5 || !bot.onGround() || owner.isSpectator()
@@ -366,6 +392,7 @@ public final class ActionGuard {
         var owner = sessions.owner(id).orElseThrow();
         var slot = sessions.task(id).orElseThrow();
         if (!bot.isAlive()) return;
+        if (stopUnsafeWork(id, bot)) return;
         slot.pending().ifPresent(ticket -> {
             var risk = sessions.watch().obstruction(ticket, bot, owner);
             if (risk != null) {

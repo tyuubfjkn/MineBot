@@ -105,6 +105,7 @@ public final class MineIron {
         if (drops.dig(driver, bot, pos, tool, ore)) {
             slot.action(t);
             if (!slot.progress(t, done + 1)) return slot.outcome();
+            sessions.effect(t, pos, false);
             sessions.guard().release(t);
             tool = null;
             failedStances.clear();

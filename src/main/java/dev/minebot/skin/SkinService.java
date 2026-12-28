@@ -89,7 +89,7 @@ public final class SkinService implements AutoCloseable {
     public CompletionStage<Boolean> select(BotId id, String skin, Runnable onWriteFailure) {
         requireThread();
         var entry = catalog.find(skin);
-        if (entry == null) throw new IllegalArgumentException("Unknown skin. Try {skin list}.");
+        if (entry == null) throw new IllegalArgumentException("Unknown skin. Try /minebot skin list.");
         Object session = onlineSession.apply(id);
         if (session == null) throw new IllegalArgumentException("Companion is offline.");
         var request = new Request(entry.name(), new CompletableFuture<>());

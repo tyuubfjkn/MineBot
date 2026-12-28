@@ -136,8 +136,12 @@ public final class ReservationTest {
                 && sessions.reservations().owns(holder, ore), "An offline teammate cancelled an existing task");
         // Exercise the reservation collision separately, with only online participants.
         command("MB-Lead {mine iron 1}", 0);
-        test.assertTrue(lead.active().isEmpty() && sessions.reservations().owns(holder, ore)
-                && sessions.reservations().size() == 1, "Released the wrong claim");
+        test.assertTrue(lead.isCurrent(original) && sessions.reservations().owns(original, other)
+                && sessions.reservations().owns(holder, ore) && sessions.reservations().size() == 2,
+                "Invalid order withdrew a valid claim");
+        command("MB-Lead {bridge 3}", 0);
+        test.assertTrue(lead.isCurrent(original) && sessions.reservations().owns(original, other),
+                "Invalid bridge preview cancelled the old action");
 
         // Now name the holder as well. Its old claim must not block the assigned miner.
         command("MB-Lead {Please follow me.}", 1);
@@ -194,7 +198,8 @@ public final class ReservationTest {
         var pending = second.pending().orElseThrow();
         owner.player.setXRot(-85);
         command(team, 0);
-        test.assertTrue(first.active().isEmpty(), "Old mining survived an empty aim");
+        test.assertTrue(first.active().filter(t -> sessions.reservations().owns(t, ore)).isPresent(),
+                "Invalid aim withdrew a live mining assignment");
         owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore));
         command(team, 1);
         test.assertTrue(second.isCurrent(follow) && second.pending().orElseThrow().equals(pending)
@@ -239,7 +244,10 @@ public final class ReservationTest {
         test.assertValueEqual(second.outcome().state(), State.AWAIT_CONFIRM, "Missing preview");
         owner.player.setXRot(-85);
         command("MB-Lead,MB-Mate {mine iron 1}", 0);
-        test.assertTrue(first.active().isEmpty() && second.active().isEmpty(), "Stale orders after empty aim");
+        test.assertTrue(first.active().filter(t -> sessions.reservations().owns(t, ore)).isPresent()
+                && second.outcome().state() == State.AWAIT_CONFIRM, "Invalid team order replaced live tasks");
+        command("MB-Mate {confirm}", 1);
+        command("all {stop}", 1);
         command("MB-Mate {confirm}", 0);
         for (int i = 1; i <= 3; i++) level.setBlockAndUpdate(lip.south(i), Blocks.STONE.defaultBlockState());
 

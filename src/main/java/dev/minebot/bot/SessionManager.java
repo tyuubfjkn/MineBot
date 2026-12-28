@@ -1,6 +1,12 @@
 package dev.minebot.bot;
 
 import dev.minebot.MineBot;
+import dev.minebot.command.CommandAccess;
+import dev.minebot.model.Budget;
+import dev.minebot.model.WorldSummary.Event;
+import dev.minebot.task.AgentRun;
+import dev.minebot.task.WorldActions;
+import java.util.concurrent.CompletionStage;
 import dev.minebot.bot.BotRegistry.Binding;
 import dev.minebot.carpet.ActionDriver;
 import dev.minebot.carpet.CarpetBody;
@@ -47,6 +53,7 @@ public final class SessionManager {
         private final ProfileStore profiles;
         private final BodyIdentity identity;
         private final BotRegistry registry;
+        private final RespawnCoordinator.Snapshot deaths;
         private final WorkPolicy policy;
         private final SkinCatalog catalog;
         private final ModelClient model;
@@ -61,6 +68,7 @@ public final class SessionManager {
             try {
                 var key = world.getFileName().toString();
                 registry = BotRegistry.load(config, key, profiles, identity);
+                deaths = RespawnCoordinator.scan(world, registry.registrations());
                 policy = local ? WorkPolicy.closed() : WorkPolicy.load(config.resolveSibling("policy.json"), key);
                 Path skins = local ? data : config.resolveSibling("skins.json");
                 catalog = skins == null ? SkinCatalog.empty() : SkinCatalog.load(skins);
@@ -139,6 +147,14 @@ public final class SessionManager {
     private final Map<BotId, CompletableFuture<Void>> pending = new HashMap<>();
     private final Runner runner = new Runner(this, id -> sessions.get(id).work);
     private final PendingRequests requests;
+    private final RespawnCoordinator respawns;
+    private final Budget sessionBudget = new Budget(100);
+    private final AgentRun agents;
+    private final WorldActions actions;
+    private final AdmissionQueue admissions = new AdmissionQueue();
+    private record Creation(UUID token, String name) {}
+    private final Map<UUID, Creation> creations = new HashMap<>();
+    private final Set<UUID> announced = new HashSet<>();
     private final LocalModel<ServerPlayer> localModel;
     private long generation;
     private long tickStart;
@@ -161,8 +177,15 @@ public final class SessionManager {
         this.localModel = data.local ? new LocalModel<>(data.model, this::currentHost,
                 (player, text) -> player.sendSystemMessage(Component.literal(text)), this::cancelRequests) : null;
         this.requests = new PendingRequests(this, data.local);
+        this.actions = new WorldActions(this);
+        this.agents = new AgentRun(actions, this::model, stats());
+        this.respawns = new RespawnCoordinator(server, data.world, data.deaths, io, pending, this::isUsable,
+                this::join, id -> !sessions.containsKey(id), b -> data.registry.displayName(b.owner(), b.id()));
+        for (var b : data.deaths.deaths().keySet())
+            if (data.registry.frozen(b.owner(), b.id())) respawns.cancel(b.id());
         this.workZone = new WorkZone(this, data.policy, id -> {
             var session = sessions.get(id);
+            actions.revokeWork(id);
             if (session != null) session.task.revokeWork();
         });
         this.skins = new SkinService(data.profiles, data.catalog,
@@ -188,6 +211,147 @@ public final class SessionManager {
     public WorkZone workZone() { requireThread(); return workZone; }
     public ActionGuard guard() { requireThread(); return guard; }
 
+    public void tell(UUID owner, String message) {
+        requireThread();
+        var player = server.getPlayerList().getPlayer(owner);
+        if (!stopped && player != null && CommandAccess.eligible(player))
+            player.sendSystemMessage(Component.literal(message));
+    }
+
+    public boolean local() { return data.local; }
+    public boolean creating(UUID owner) { requireThread(); return creations.containsKey(owner); }
+    public void effect(Ticket ticket, net.minecraft.core.BlockPos pos, boolean bridge) {
+        requireThread();
+        actions.changed(ticket, pos, bridge);
+    }
+    public AgentRun agents() { requireThread(); return agents; }
+    public int modelLimit() { requireThread(); return sessionBudget.limit(); }
+    public void modelLimit(ServerPlayer player, int limit) {
+        localModel(player);
+        sessionBudget.limit(limit);
+    }
+
+    public Optional<String> inactiveReason(UUID owner, BotId id) {
+        if (registry().frozen(owner, id)) return Optional.of("frozen or quarantined");
+        if (admissions.contains(id)) return Optional.of("queued");
+        if (state(id) == State.ONLINE && body(id).isPresent()) return Optional.empty();
+        return respawns.status(id);
+    }
+
+    public void checkJoin(UUID owner, BotId id) {
+        requireThread();
+        var binding = registry().binding(owner, id);
+        if (!isUsable(binding)) throw new IllegalArgumentException("Companion frozen. Check /minebot limit.");
+        respawns.requireAvailable(id);
+    }
+
+    public void queueJoin(UUID owner, BotId id) {
+        checkJoin(owner, id);
+        if (!sessions.containsKey(id) && !respawns.waiting(id)) admissions.offer(owner, id);
+    }
+
+    public void cancelAdmissions(UUID owner) {
+        requireThread();
+        admissions.cancel(owner);
+        cancelRegistration(owner);
+    }
+
+    public String registering(UUID owner) {
+        requireThread();
+        var pending = creations.get(owner);
+        return pending == null ? null : pending.name();
+    }
+
+    public void cancelRegistration(UUID owner) {
+        requireThread();
+        creations.remove(owner);
+        data.registry.cancelCreation(owner);
+    }
+
+    /** The durable membership change and the following optional login have separate lifetimes. */
+    public String create(ServerPlayer player, String name) {
+        requireThread();
+        UUID owner = player.getUUID();
+        if (!registry().canCreate(owner)) throw new IllegalArgumentException("Creation is disabled for this player.");
+        if (registry().roster(owner).size() >= registry().limit(owner))
+            throw new IllegalArgumentException("No slots left. Check /minebot limit.");
+        if (creations.containsKey(owner)) throw new IllegalArgumentException("A registration is already pending.");
+        var token = new Creation(UUID.randomUUID(), name);
+        var saved = registry().create(owner, name);
+        creations.put(owner, token);
+        saved.whenCompleteAsync((id, error) -> {
+            if (stopped || !creations.remove(owner, token) || !CommandAccess.eligible(player)) return;
+            if (error != null) {
+                player.sendSystemMessage(Component.literal("Registration failed. Check the name, permission and slots."));
+                return;
+            }
+            try {
+                queueJoin(owner, id);
+                player.sendSystemMessage(Component.literal(name + " registered and queued to join."));
+            } catch (IllegalArgumentException refused) {
+                player.sendSystemMessage(Component.literal(name + " registered. Check /minebot limit and use /minebot join " + name));
+            }
+        }, server);
+        return "Registering " + name + "…";
+    }
+
+    private boolean isUsable(Binding b) {
+        if (data.registry.frozen(b.owner(), b.id())) return false;
+        try {
+            return data.registry.binding(b.owner(), b.id()).equals(b);
+        } catch (IllegalArgumentException unavailable) {
+            return false;
+        }
+    }
+
+    /** Invalidate outstanding tickets and logins synchronously, before any further game input. */
+    public CompletionStage<Void> changeLimit(UUID owner, Integer value) {
+        requireThread();
+        var saved = value == null ? registry().resetLimit(owner) : registry().setLimit(owner, value);
+        creations.remove(owner);
+        int allowed = value == null ? 1 : value;
+        var roster = registry().roster(owner);
+        for (int index = allowed; index < roster.size(); index++) {
+            var id = roster.get(index);
+            admissions.remove(id);
+            respawns.cancel(id);
+            workZone.remove(id);
+            agents.cancel(id);
+            leave(id);
+        }
+        if (allowed < roster.size()) {
+            var player = server.getPlayerList().getPlayer(owner);
+            if (player != null && CommandAccess.eligible(player)) player.sendSystemMessage(Component.literal(
+                    (roster.size() - allowed) + " companions frozen. Registrations and inventories are retained."));
+        }
+        return saved;
+    }
+
+    private void announceFrozen(ServerPlayer player) {
+        if (CarpetBody.fake(player) || !CommandAccess.eligible(player)) return;
+        var owner = player.getUUID();
+        if (!announced.add(owner)) return;
+        int frozen = registry().roster(owner).size() - registry().limit(owner);
+        if (frozen > 0) player.sendSystemMessage(Component.literal(frozen + " companions frozen. "
+                + (data.local ? "Raise /minebot limit " + player.nameAndId().name() + " <number> and join them again."
+                : "Ask the server administrator to raise your /minebot limit.")));
+    }
+
+    private void tryJoin(UUID owner, BotId id) {
+        try {
+            join(owner, id);
+        } catch (IllegalArgumentException refused) {
+            var player = server.getPlayerList().getPlayer(owner);
+            if (player != null && CommandAccess.eligible(player)) player.sendSystemMessage(Component.literal(
+                    "Could not join a companion. Check /minebot status and /minebot limit."));
+        }
+    }
+
+    public void onDeath(ServerPlayer player) {
+        requireThread();
+        respawns.onDeath(player);
+    }
+
     private boolean currentHost(ServerPlayer player) {
         return data.local && !stopped && MineBot.localOwner(player) && player.level().getServer() == server
                 && MineBot.sessions(server).orElse(null) == this;
@@ -202,15 +366,20 @@ public final class SessionManager {
     public void enableModel(ServerPlayer owner, String endpoint, String model, String secret, int limit) {
         var local = localModel(owner);
         var id = owner.getUUID();
-        local.enable(owner, CompletableFuture.supplyAsync(() -> ModelClient.local(id, endpoint, model, secret, limit), io));
+        sessionBudget.limit(limit);
+        local.enable(owner, CompletableFuture.supplyAsync(() -> ModelClient.local(id, endpoint, model, secret, sessionBudget), io));
     }
 
     public void disableModel(ServerPlayer owner) { localModel(owner).disable(); }
-    public String modelStatus(ServerPlayer owner) { return localModel(owner).status(owner.getUUID()); }
+    public String modelStatus(ServerPlayer owner) {
+        return localModel(owner).status(owner.getUUID()) + " · Used " + sessionBudget.used() + " / "
+                + sessionBudget.limit() + " · Remaining " + sessionBudget.remaining() + " · Interval " + agents.interval() + "s";
+    }
     public void testModel(ServerPlayer owner) { localModel(owner).test(owner, owner.getUUID()); }
 
     // Administrative cleanup must reach tickets even after the old player has lost permission.
     private void cancelRequests() {
+        agents.cancelAll();
         for (var session : List.copyOf(sessions.values())) {
             var slot = session.task;
             slot.pending().ifPresent(slot::reject);
@@ -221,6 +390,8 @@ public final class SessionManager {
         requireThread();
         if (!data.local) return;
         generation++;
+        for (UUID owner : List.copyOf(creations.keySet())) cancelAdmissions(owner);
+        if (server.getSingleplayerProfile() != null) cancelAdmissions(new NameAndId(server.getSingleplayerProfile()).id());
         workZone.revoke();
         localModel.disable();
     }
@@ -308,19 +479,27 @@ public final class SessionManager {
         requireThread();
         for (var session : List.copyOf(sessions.values())) {
             var id = session.binding.id();
-            if (body(id).isPresent()) guard.damage(id, player);
+            if (body(id).isPresent()) {
+                if (session.player == player || session.owner == player) agents.event(id, Event.DAMAGED);
+                guard.damage(id, player);
+            }
         }
     }
 
     public void stop(UUID owner, BotId id) {
         registry().binding(owner, id);
         var session = sessions.get(id);
+        admissions.remove(id);
+        agents.cancel(id);
+        // Queued summons are cancelled. A body already logging in must arrive with no inputs.
+        // Leave is the distinct operation that cancels a live login or automatic respawn.
         if (session != null) session.task.stop();
     }
 
     public void waitHere(UUID owner, BotId id) {
         registry().binding(owner, id);
         var session = sessions.get(id);
+        agents.cancel(id);
         if (session != null) session.task.waitHere();
     }
 
@@ -343,6 +522,7 @@ public final class SessionManager {
 
     public String resume(UUID owner, BotId id) {
         registry().binding(owner, id);
+        if (agents.resume(owner, id)) return null;
         var pause = task(id).flatMap(TaskSlot::pause).orElseThrow(() ->
                 new IllegalArgumentException("No task is paused for supplies."));
         if (!pause.resume(owner, pause.ticket())) {
@@ -382,7 +562,7 @@ public final class SessionManager {
         boolean notify = pause.isPresent() && pause.get().notifyReady(gaps, requests);
         if (requests.isEmpty() && !notify) return;
         String name = registry().displayName(session.binding.owner(), id);
-        String prompt = notify ? "Ready. Use /ai " + name + " {resume}." : "";
+        String prompt = notify ? "Ready. Use /minebot resume " + name + "." : "";
         String message = (Needs.describe(requests) + " " + prompt).trim();
         session.owner.sendSystemMessage(Component.literal(name + " · " + message));
     }
@@ -390,9 +570,14 @@ public final class SessionManager {
     public void onTransition(ServerPlayer player, String reason) {
         requireThread();
         overhead.stopTracking(null, player);
+        if (!CarpetBody.fake(player)) {
+            cancelAdmissions(player.getUUID());
+            if (data.local) workZone.revoke();
+        }
         for (var session : List.copyOf(sessions.values())) {
             if (session.state == State.LEAVING || session.owner != player && session.player != player) continue;
-            if (data.local && session.owner == player) {
+            agents.cancel(session.binding.id());
+            if (data.local && session.owner == player && !reason.equals("changed dimension")) {
                 leave(session.binding.id());
                 continue;
             }
@@ -406,27 +591,28 @@ public final class SessionManager {
     private boolean ownerPresent(Session session) {
         return !stopped && server.getPlayerList().getPlayer(session.binding.owner()) == session.owner
                 && !session.owner.hasDisconnected() && !session.owner.isRemoved()
-                && (!data.local || MineBot.localOwner(session.owner));
+                && (data.local ? MineBot.localOwner(session.owner)
+                        : CommandAccess.admitted(session.owner));
     }
 
     private boolean authorized(Session session) {
         var b = session.binding;
         if (sessions.get(b.id()) != session || !ownerPresent(session)) return false;
-        try {
-            return data.registry.binding(b.owner(), b.id()).equals(b);
-        } catch (IllegalArgumentException unavailable) {
-            return false;
-        }
+        return isUsable(b);
     }
 
     public void join(UUID owner, BotId id) {
         requireThread();
         var binding = data.registry.binding(owner, id);
+        if (!isUsable(binding)) throw new IllegalArgumentException("Companion frozen. Check /minebot limit.");
+        respawns.requireAvailable(id);
         var player = server.getPlayerList().getPlayer(owner);
         var session = new Session(binding, player);
         if (player == null || CarpetBody.fake(player) || !ownerPresent(session))
             throw new IllegalArgumentException("Owner unavailable");
         if (sessions.putIfAbsent(id, session) != null) return;
+        admissions.remove(id);
+        respawns.starting(binding);
         session.restore = new SurvivalRestore(data.world, binding,
                 pending.getOrDefault(id, CompletableFuture.completedFuture(null)), io);
         session.attempt = new CarpetBody(server, binding, session.restore,
@@ -436,14 +622,16 @@ public final class SessionManager {
                 session.player = body;
                 session.release();
                 session.state = State.ONLINE;
+                respawns.placed(session.player);
                 return;
             }
             boolean notify = session.state == State.JOINING && ownerPresent(session);
             session.state = State.LEAVING;
             session.attempt.disconnect();
             finish(session);
-            if (notify) session.owner.sendSystemMessage(Component.literal(data.local
-                    ? "Companion could not join. Try open ground or clear the last logout area. Check the world backup if it persists."
+            boolean handled = respawns.failed(id, error);
+            if (notify && !handled) session.owner.sendSystemMessage(Component.literal(data.local
+                    ? "Companion could not join. Find open ground or clear the last logout area and retry /minebot join <name>."
                     : "Companion could not join. Check the camp, identity and saved data."));
         }, server);
     }
@@ -451,20 +639,29 @@ public final class SessionManager {
     /** Use this overload for player requests. */
     public void leave(UUID owner, BotId id) {
         registry().binding(owner, id);
+        respawns.cancel(id).whenCompleteAsync((ok, failure) -> {
+            if (failure != null && !stopped) tell(owner, "Could not save the leave request. Preserve the world backup.");
+        }, server);
         leave(id);
     }
 
     /** Trusted lifecycle cleanup must still work if authorization has already been revoked. */
     public void leave(BotId id) {
         requireThread();
+        admissions.remove(id);
+        agents.cancel(id);
         Session session = sessions.get(id);
         if (session == null || session.state == State.LEAVING) return;
+        if (session.player != null && session.restore.died()) {
+            session.task.close();
+            return; // Carpet owns death removal. onLeave and finish settle the original receipt.
+        }
         session.state = State.LEAVING;
         overhead.remove(id);
         session.task.close();
         // An outstanding admission owns its own cleanup, including reentrant cancellation during placement.
-        if (session.player == null) return;
         session.attempt.disconnect();
+        if (session.player == null) return;
         finish(session);
     }
 
@@ -474,17 +671,22 @@ public final class SessionManager {
         if (sessions.remove(id, session)) {
             overhead.remove(id);
             watch.forget(id);
-            pending.put(id, session.restore.finish());
+            pending.put(id, respawns.settle(id, session.restore));
         }
     }
 
     public void onLeave(ServerPlayer player) {
         requireThread();
         overhead.stopTracking(null, player);
-        if (!CarpetBody.fake(player)) data.identity.remember(player.nameAndId());
+        if (!CarpetBody.fake(player)) {
+            data.identity.remember(player.nameAndId());
+            cancelAdmissions(player.getUUID());
+            announced.remove(player.getUUID());
+        }
         for (Session session : List.copyOf(sessions.values())) {
             if (session.owner == player) leave(session.binding.id());
             if (session.player == player) {
+                agents.cancel(session.binding.id());
                 overhead.remove(session.binding.id());
                 session.state = State.LEAVING;
                 session.task.close();
@@ -518,6 +720,10 @@ public final class SessionManager {
         data.profiles.beginTick();
         workZone.tick();
         if (data.local) localModel.tick();
+        if (data.local || server.isDedicatedServer()) {
+            for (var online : server.getPlayerList().getPlayers())
+                if (!announced.contains(online.getUUID()) && !CarpetBody.fake(online)) announceFrozen(online);
+        }
         var stats = stats();
         int searches = 0;
         reservations.beginTick();
@@ -529,9 +735,10 @@ public final class SessionManager {
                 finish(session);
             else if (!authorized(session) || session.state == State.ONLINE && !session.attempt.owns(session.player))
                 leave(id);
-            else if (session.state == State.ONLINE) {
+            else if (session.state == State.JOINING) session.attempt.tick();
+            else if (session.state == State.ONLINE && !session.restore.died()) {
                 guard.tick(id);
-                if (session.state == State.ONLINE) {
+                if (session.state == State.ONLINE && !agents.suspended(id)) {
                     long start = System.nanoTime();
                     runner.tick(id);
                     stats.runner(System.nanoTime() - start);
@@ -540,7 +747,11 @@ public final class SessionManager {
                 if (session.state == State.ONLINE) checkNeeds(session);
             }
         }
+        respawns.tick();
+        admissions.advance(this::tryJoin);
         requests.tick();
+        actions.observeEvents();
+        agents.tick();
         stats.backlog(searches);
     }
 
@@ -553,6 +764,9 @@ public final class SessionManager {
         requireThread();
         if (stopped) return closed;
         retireHost();
+        respawns.close();
+        agents.cancelAll();
+        for (var owner : List.copyOf(creations.keySet())) cancelAdmissions(owner);
         stopped = true;
         skins.close();
         data.model.close();
@@ -564,7 +778,8 @@ public final class SessionManager {
             }
             leave(session.binding.id());
             // Placement may have completed just before shutdown, with the admission callback still queued.
-            if (data.local && session.player == null && session.attempt.present()) session.attempt.disconnect();
+            if (session.attempt.present() && (session.player == null || session.restore.died()))
+                session.attempt.disconnect();
             finish(session);
         }
         var drained = CompletableFuture.allOf(pending.values().toArray(CompletableFuture[]::new));

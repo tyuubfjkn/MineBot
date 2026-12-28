@@ -15,7 +15,6 @@ import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.ChunkPos;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
@@ -70,7 +69,6 @@ public final class WorldWatch {
     /** Only for a first local admission. Stay within four blocks of the owner's actual feet. */
     public static Optional<BlockPos> localCamp(ServerPlayer owner) {
         var level = owner.level();
-        if (level.dimension() != Level.OVERWORLD) return Optional.empty();
         for (var column : BlockPos.spiralAround(owner.blockPosition(), 4, Direction.EAST, Direction.SOUTH)) {
             for (int dy : List.of(0, 1, -1)) {
                 var feet = column.above(dy);
@@ -200,6 +198,35 @@ public final class WorldWatch {
         return Optional.of(lock);
     }
 
+    /** Detached, non-executable issuance samples survive a provider round trip and safe replans. */
+    public TargetLock sample(ServerPlayer owner, Ticket key, boolean bridge) {
+        if (key.revision() >= 0 || targets.containsKey(key) || sessions.owner(key.bot()).orElse(null) != owner)
+            throw new IllegalArgumentException("Invalid observation.");
+        var sample = new TargetLock(sessions, key, owner.level());
+        var bot = sessions.body(key.bot()).orElseThrow();
+        if (!together(bot, owner)) return sample;
+        targets.put(key, sample);
+        try {
+            if (bridge) sample.captureBridge(owner, 5);
+            else sample.capture(owner, 8);
+            if (sample.positions().isEmpty()) sample.close();
+            return sample;
+        } catch (RuntimeException e) {
+            sample.close();
+            throw e;
+        }
+    }
+
+    public TargetLock bind(TargetLock original, Ticket candidate, List<BlockPos> selected,
+                           java.util.Set<BlockPos> mined, int placed) {
+        var copy = original.bind(candidate, selected, mined, placed);
+        var slot = sessions.task(candidate.bot()).orElseThrow();
+        if (targets.containsKey(candidate) || !slot.trackTarget(candidate, copy::close))
+            throw new IllegalArgumentException("Expired observation.");
+        targets.put(candidate, copy);
+        return copy;
+    }
+
     /** Resolve an existing sample only. A later reply can never take a new ray. */
     public Optional<TargetLock> pendingTarget(Ticket ticket, boolean bridge, int count) {
         var slot = sessions.task(ticket.bot()).orElse(null);
@@ -251,8 +278,7 @@ public final class WorldWatch {
     }
 
     static boolean together(ServerPlayer body, ServerPlayer owner) {
-        return body.isAlive() && owner.isAlive() && body.level() == owner.level()
-                && body.level().dimension() == Level.OVERWORLD;
+        return body.isAlive() && owner.isAlive() && body.level() == owner.level();
     }
 
     /** Include the collision query's neighbouring blocks. Never ask the loader to supply a chunk. */
@@ -268,7 +294,7 @@ public final class WorldWatch {
         return true;
     }
 
-    static boolean hazardous(BlockState state) {
+    public static boolean hazardous(BlockState state) {
         // The walking controller brakes on normal ground. A higher surface friction factor in
         // vanilla retains more velocity. Reject it in both snapshots and live support checks.
         return state.getBlock().getFriction() > 0.6F

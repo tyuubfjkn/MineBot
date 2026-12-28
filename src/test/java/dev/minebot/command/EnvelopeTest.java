@@ -26,8 +26,8 @@ class EnvelopeTest {
 
     private static String route(BotRegistry registry, UUID owner, String tail,
                                 java.util.function.BiFunction<BotId, AiCommand.SessionAction, String> session) {
-        return AiCommand.route(registry, owner, tail, session, (id, step) -> fail("Unexpected skill " + step),
-                (id, input) -> fail("Unexpected model order"), (id, words) -> fail("Unexpected skin"));
+        return LegacyRoute.route(registry, owner, tail, session, (id, step) -> fail("Unexpected skill " + step),
+                (id, words) -> fail("Unexpected skin"));
     }
 
     @Test void onlyExactBoundMiningOrdersCanDispatch() throws Exception {
@@ -36,11 +36,11 @@ class EnvelopeTest {
             var received = new ArrayList<Step>();
             for (int count = 1; count <= 8; count++) {
                 var tail = "MB-Scout {mine iron " + count + "}";
-                AiCommand.route(registry, owner, tail, (id, action) -> fail("Unexpected action"), (id, step) -> {
+                LegacyRoute.route(registry, owner, tail, (id, action) -> fail("Unexpected action"), (id, step) -> {
                     assertEquals(List.of(scout), id);
                     received.add(step);
                     return "ok";
-                }, (id, input) -> fail("Unexpected model order"), (id, words) -> fail("Unexpected skin"));
+                }, (id, words) -> fail("Unexpected skin"));
                 assertEquals(new Step("mine_iron", "pointed", count), received.getLast());
                 assertThrows(IllegalArgumentException.class, () -> route(registry, friend, tail,
                         (id, action) -> fail("Unauthorized mining")));
@@ -151,20 +151,20 @@ class EnvelopeTest {
             for (var message : List.of("bridge 0", "mine iron 9")) {
                 var invalid = assertThrows(IllegalArgumentException.class, () -> route(
                         registry, owner, "MB-Scout {" + message + "}", (id, action) -> fail("Unexpected action")));
-                assertTrue(invalid.getMessage().contains(message.startsWith("bridge") ? "1 to 5" : "1 to 8"));
+                assertTrue(invalid.getMessage().contains(message.startsWith("bridge") ? "1..5" : "1..8"));
             }
             for (var message : List.of("Don't stop", "Stop after mining")) {
                 assertEquals(message, Envelope.parse("MB-Scout {" + message + "}").message());
                 var unavailable = assertThrows(IllegalArgumentException.class, () -> route(
                         registry, owner, "MB-Scout {" + message + "}", (id, action) -> fail("Unexpected action")));
-                assertTrue(unavailable.getMessage().contains("language"), message);
+                assertTrue(unavailable.getMessage().contains("/minebot talk MB-Scout "), message);
             }
             for (var message : List.of("Why did you stop?", "Mine three blocks from this iron vein, then come back.",
                     "mine three blocks from this iron vein, then come back.", "follow me", "Please follow me.")) {
-                var result = AiCommand.route(registry, owner, "MB-Scout {" + message + "}",
-                        (id, action) -> fail("Unexpected action"), (id, step) -> fail("Unexpected skill"),
-                        (id, input) -> input.message(), (id, words) -> fail("Unexpected skin"));
-                assertEquals(message, result);
+                var hint = assertThrows(IllegalArgumentException.class, () -> LegacyRoute.route(registry, owner,
+                        "MB-Scout {" + message + "}", (id, action) -> fail("Unexpected action"),
+                        (id, step) -> fail("Unexpected skill"), (id, words) -> fail("Unexpected skin")));
+                assertTrue(hint.getMessage().contains("/minebot talk MB-Scout " + message));
             }
         }
     }
@@ -175,14 +175,14 @@ class EnvelopeTest {
             var observed = new ArrayList<Step>();
             for (String command : List.of("bridge 1", "bridge 2", "bridge 3", "bridge 4", "bridge 5", "confirm")) {
                 String tail = "MB-Scout {" + command + "}";
-                AiCommand.route(registry, owner, tail, (id, action) -> fail("Unexpected action"), (id, step) -> {
+                LegacyRoute.route(registry, owner, tail, (id, action) -> fail("Unexpected action"), (id, step) -> {
                     assertEquals(List.of(scout), id);
                     observed.add(step);
                     return "accepted";
-                }, (id, input) -> fail("Unexpected model order"), (id, words) -> fail("Unexpected skin"));
-                assertThrows(IllegalArgumentException.class, () -> AiCommand.route(registry, friend, tail,
+                }, (id, words) -> fail("Unexpected skin"));
+                assertThrows(IllegalArgumentException.class, () -> LegacyRoute.route(registry, friend, tail,
                         (id, action) -> fail("Wrong owner"), (id, step) -> fail("Wrong owner"),
-                        (id, input) -> fail("Wrong owner"), (id, words) -> fail("Wrong owner")));
+                        (id, words) -> fail("Wrong owner")));
             }
             assertEquals(6, observed.size());
             for (int i = 1; i <= 5; i++) assertEquals(new Step("bridge", "pointed", i), observed.get(i - 1));
@@ -253,13 +253,13 @@ class EnvelopeTest {
                 return "stopped";
             });
             assertEquals(List.of(scout, second), stopped);
-            for (String tail : List.of("all {join}", "all {resume}", "all {confirm}", "all {skin list}",
+            for (String tail : List.of("all {resume}", "all {confirm}", "all {skin list}",
                     "MB-Scout,MB-Other {resetname}", "MB-Scout,MB-Scout {rename New}",
                     "MB-Scout,MB-Nova {stop}", "MB-Scout,,MB-Other {stop}", "MB-Other, {follow}")) {
                 assertThrows(IllegalArgumentException.class, () -> route(
                         registry, owner, tail, (id, action) -> fail("Unexpected action for " + tail)));
             }
-            for (var verb : List.of("wait", "follow", "return", "retreat", "stop", "status", "leave")) {
+            for (var verb : List.of("wait", "follow", "return", "retreat", "stop", "status", "leave", "join")) {
                 var actions = new ArrayList<BotId>();
                 route(registry, owner, "MB-Other,MB-Scout,mb-other {" + verb + "}", (id, action) -> {
                     assertEquals(verb, action.name().toLowerCase(java.util.Locale.ROOT));
@@ -353,14 +353,10 @@ class EnvelopeTest {
     @Test void skinOrdersAreLocalAndOwnerOnly() throws Exception {
         try (var profiles = ProfileStore.open(world)) {
             var registry = registry(profiles);
-            var llmCalls = new java.util.concurrent.atomic.AtomicInteger();
             var routed = new ArrayList<String>();
             java.util.function.BiFunction<UUID, String, String> run = (user, tail) ->
-                    AiCommand.route(registry, user, tail, (id, action) -> fail("Unexpected action"),
-                            (id, step) -> fail("Unexpected skill"), (id, input) -> {
-                                llmCalls.incrementAndGet();
-                                return "model";
-                            }, (id, words) -> {
+                    LegacyRoute.route(registry, user, tail, (id, action) -> fail("Unexpected action"),
+                            (id, step) -> fail("Unexpected skill"), (id, words) -> {
                                 assertEquals(scout, id);
                                 routed.add(String.join(" ", words));
                                 return "ok";
@@ -375,7 +371,6 @@ class EnvelopeTest {
                     "skin set " + "a".repeat(17), "skin set Frostfox please follow me"))
                 assertThrows(IllegalArgumentException.class, () -> run.apply(owner, "MB-Scout {" + wrong + "}"));
             assertEquals(orders, routed);
-            assertEquals(0, llmCalls.get());
         }
     }
 
@@ -417,9 +412,8 @@ class EnvelopeTest {
         try {
             var registry = registry(profiles);
             Files.createDirectory(world.resolve("minebot/profiles.json.tmp"));
-            String reply = AiCommand.route(registry, owner, "MB-Scout {rename NewScout}",
-                    (id, action) -> fail(), (id, step) -> fail(), (id, input) -> fail(),
-                    (id, words) -> fail(), messages::add);
+            String reply = LegacyRoute.route(registry, owner, "MB-Scout {rename NewScout}",
+                    (id, action) -> fail(), (id, step) -> fail(), (id, words) -> fail(), messages::add);
             assertTrue(reply.contains("NewScout") && reply.contains("Saving"));
             var failure = messages.poll(3, java.util.concurrent.TimeUnit.SECONDS);
             assertNotNull(failure);

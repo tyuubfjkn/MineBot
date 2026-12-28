@@ -3,7 +3,9 @@ package dev.minebot;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.bot.SurvivalRestore;
 import dev.minebot.carpet.CarpetBody;
-import dev.minebot.command.AiCommand;
+import dev.minebot.command.MineBotCommand;
+import dev.minebot.command.Order;
+import java.util.function.Consumer;
 import dev.minebot.compat.FabricHooks;
 import dev.minebot.panel.PanelServer;
 import java.io.IOException;
@@ -26,7 +28,6 @@ import net.fabricmc.fabric.api.networking.v1.EntityTrackingEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.storage.LevelResource;
 import org.slf4j.LoggerFactory;
@@ -39,7 +40,7 @@ public final class MineBot implements ModInitializer {
 
     @Override
     public void onInitialize() {
-        CommandRegistrationCallback.EVENT.register((dispatcher, context, selection) -> AiCommand.register(dispatcher));
+        CommandRegistrationCallback.EVENT.register((dispatcher, context, selection) -> MineBotCommand.register(dispatcher));
         ServerLifecycleEvents.SERVER_STARTED.register(server -> {
             if (integrated(server)) {
                 if (server.getSingleplayerProfile() != null)
@@ -88,6 +89,7 @@ public final class MineBot implements ModInitializer {
         ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> {
             if (entity instanceof ServerPlayer player) {
                 SurvivalRestore.onDeath(player);
+                sessions(player.level().getServer()).ifPresent(manager -> manager.onDeath(player));
                 transition(player, "death");
             }
         });
@@ -124,7 +126,7 @@ public final class MineBot implements ModInitializer {
     private static void transition(ServerPlayer player, String reason) {
         var server = player.level().getServer();
         var local = LOCAL.get(server);
-        if (local != null) local.transition(player);
+        if (local != null && !reason.equals("changed dimension")) local.transition(player);
         sessions(server).ifPresent(manager -> manager.onTransition(player, reason));
     }
 
@@ -140,9 +142,9 @@ public final class MineBot implements ModInitializer {
         return local != null && local.owner(source);
     }
 
-    public static boolean handleLocal(ServerPlayer source, String tail) {
+    public static boolean handleLocal(ServerPlayer source, Order order, Consumer<SessionManager> continuation) {
         var local = LOCAL.get(source.level().getServer());
-        return local == null || local.handle(source, tail);
+        return local == null || local.handle(source, order, continuation);
     }
 
     public static boolean cancelLocalJoin(ServerPlayer source) {
@@ -158,14 +160,6 @@ public final class MineBot implements ModInitializer {
     public static void beforeLan(MinecraftServer server) {
         var local = LOCAL.get(server);
         if (local != null) local.beforeLan();
-    }
-
-    /** A local logout receipt is only valid in the Overworld. Stop before vanilla moves the body. */
-    public static boolean blockLocalTravel(ServerPlayer player, ServerLevel target) {
-        var server = player.level().getServer();
-        if (player.level() == target || !LOCAL.containsKey(server) || !SurvivalRestore.managed(player)) return false;
-        sessions(server).ifPresent(manager -> manager.onTransition(player, "cannot leave the Overworld"));
-        return true;
     }
 
     static void onServerTick(MinecraftServer server) {

@@ -43,6 +43,16 @@ public final class Reservations {
         return !availableCells(null, dimension, positions).isEmpty();
     }
 
+    /** Preflight a team replacement without revoking a single old claim. */
+    public boolean canReplace(ResourceKey<Level> dimension, List<BlockPos> positions, Set<Ticket> replacing) {
+        if (dimension == null || positions.isEmpty()) return false;
+        for (var pos : positions) {
+            var holder = sites.get(new Cell(dimension, pos));
+            if (holder != null && !replacing.contains(holder)) return false;
+        }
+        return true;
+    }
+
     private List<Cell> availableCells(Ticket ticket, ResourceKey<Level> dimension, List<BlockPos> positions) {
         if (dimension == null || positions.isEmpty()) return List.of();
         var cells = positions.stream().map(p -> new Cell(dimension, p.immutable())).toList();

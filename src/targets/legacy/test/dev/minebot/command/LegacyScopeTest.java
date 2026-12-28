@@ -15,25 +15,25 @@ class LegacyScopeTest {
     @Test void nestedPacketCannotBorrowOrRenewTheOuterPermission() {
         LocalOrder.fromPacket(owner, COMMAND, () -> {
             LocalOrder.fromPacket(guest, COMMAND, () -> {
-                assertFalse(LocalOrder.consume(owner, TAIL));
-                assertTrue(LocalOrder.consume(guest, TAIL));
-                assertFalse(LocalOrder.consume(guest, TAIL));
+                assertFalse(LocalOrder.consume(owner, "ai " + TAIL));
+                assertTrue(LocalOrder.consume(guest, "ai " + TAIL));
+                assertFalse(LocalOrder.consume(guest, "ai " + TAIL));
             });
-            assertFalse(LocalOrder.consume(guest, TAIL));
-            assertTrue(LocalOrder.consume(owner, TAIL));
+            assertFalse(LocalOrder.consume(guest, "ai " + TAIL));
+            assertTrue(LocalOrder.consume(owner, "ai " + TAIL));
             LocalOrder.fromPacket(guest, COMMAND, () -> {});
-            assertFalse(LocalOrder.consume(owner, TAIL));
+            assertFalse(LocalOrder.consume(owner, "ai " + TAIL));
         });
-        assertFalse(LocalOrder.consume(guest, TAIL));
+        assertFalse(LocalOrder.consume(guest, "ai " + TAIL));
     }
 
     @Test void failedNestedPacketRestoresOnlyTheEnclosingPacket() {
         LocalOrder.fromPacket(owner, COMMAND, () -> {
             assertThrows(IllegalArgumentException.class, () ->
                     LocalOrder.fromPacket(guest, COMMAND, () -> { throw new IllegalArgumentException(); }));
-            assertFalse(LocalOrder.consume(guest, TAIL));
-            assertFalse(LocalOrder.consume(owner, "MineBot {leave}"));
-            assertTrue(LocalOrder.consume(owner, TAIL));
+            assertFalse(LocalOrder.consume(guest, "ai " + TAIL));
+            assertFalse(LocalOrder.consume(owner, "ai MineBot {leave}"));
+            assertTrue(LocalOrder.consume(owner, "ai " + TAIL));
         });
     }
 
@@ -41,21 +41,21 @@ class LegacyScopeTest {
         var failure = new IllegalArgumentException();
         assertSame(failure, assertThrows(IllegalArgumentException.class, () ->
                 LocalOrder.fromPacket(owner, COMMAND, () -> { throw failure; })));
-        assertFalse(LocalOrder.consume(owner, TAIL));
-        LocalOrder.fromPacket(owner, COMMAND, () -> assertTrue(LocalOrder.consume(owner, TAIL)));
+        assertFalse(LocalOrder.consume(owner, "ai " + TAIL));
+        LocalOrder.fromPacket(owner, COMMAND, () -> assertTrue(LocalOrder.consume(owner, "ai " + TAIL)));
     }
 
     @Test void newAndReusedThreadsHaveNoAuthorityOutsideTheirOwnPackets() throws Exception {
         try (var worker = Executors.newSingleThreadExecutor()) {
             LocalOrder.fromPacket(owner, COMMAND, () -> {
                 var attempt = worker.submit(() -> {
-                    assertFalse(LocalOrder.consume(owner, TAIL));
+                    assertFalse(LocalOrder.consume(owner, "ai " + TAIL));
                     LocalOrder.fromPacket(guest, COMMAND, () -> {});
                 });
                 assertDoesNotThrow(() -> { attempt.get(); });
-                assertTrue(LocalOrder.consume(owner, TAIL));
+                assertTrue(LocalOrder.consume(owner, "ai " + TAIL));
             });
-            assertFalse(worker.submit(() -> LocalOrder.consume(guest, TAIL)).get());
+            assertFalse(worker.submit(() -> LocalOrder.consume(guest, "ai " + TAIL)).get());
         }
     }
 

@@ -7,6 +7,8 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.ArrayList;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -19,7 +21,7 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
-/** Server thread only. Only positions() may be copied into a worker request. */
+/** Server-thread only. Positions and the original sight line never enter model requests. */
 public final class TargetLock implements AutoCloseable {
     record Obstruction(String reason, Map<UUID, String> warnings) {}
     private static final Obstruction OBSTRUCTED =
@@ -78,7 +80,11 @@ public final class TargetLock implements AutoCloseable {
         var direction = owner.getDirection();
         for (int i = 0; i <= length; i++) {
             var pos = hit.getBlockPos().relative(direction, i).immutable();
-            if (!sessions.workZone().permits(issued.bot(), pos)) return;
+            if (!WorldWatch.loaded(level, new AABB(pos)) || !sessions.workZone().permits(issued.bot(), pos)) {
+                if (issued.revision() < 0) break;
+                return;
+            }
+            if (issued.revision() < 0 && i > 0 && !level.getBlockState(pos).isAir()) break;
             generations.put(pos, 0L);
         }
         finishCapture();
@@ -93,6 +99,45 @@ public final class TargetLock implements AutoCloseable {
             var risk = ActionGuard.changeRisk(bot, pos, false);
             if (!risk.warning().isEmpty()) miningRisksAtIssue.put(pos, risk);
         }
+    }
+
+    /** A detached sample can only shrink, and a replacement block never inherits its predecessor's identity. */
+    public List<BlockPos> remaining(Set<BlockPos> mined, int placed) {
+        if (issued.revision() >= 0 || sessions.body(issued.bot()).map(ServerPlayer::level).orElse(null) != level
+                || positions.isEmpty()) return List.of();
+        var available = new ArrayList<BlockPos>();
+        for (int i = 0; i < positions.size(); i++) {
+            var pos = positions.get(i);
+            boolean complete = bridge ? i > 0 && i <= placed : mined.contains(pos);
+            long changes = generations.getOrDefault(pos, -1L);
+            if (changes != (complete ? 1 : 0) || !sessions.workZone().permits(issued.bot(), pos)) return List.of();
+            if (bridge ? i >= placed : !complete) available.add(pos);
+        }
+        if (bridge && !dev.minebot.skill.Bridge.validStructure(level, positions, placed)) return List.of();
+        return List.copyOf(available);
+    }
+
+    /** Copy a validated subset to an execution ticket, retaining the captured ray and exact body. */
+    TargetLock bind(Ticket next, List<BlockPos> selected, Set<BlockPos> mined, int placed) {
+        var available = remaining(mined, placed);
+        int start = selected.isEmpty() ? -1 : available.indexOf(selected.getFirst());
+        if (issued.revision() >= 0 || next.revision() <= 0 || next.session() != issued.session()
+                || !next.bot().equals(issued.bot()) || !next.requestId().equals(issued.requestId())
+                || start < 0 || start + selected.size() > available.size()
+                || !available.subList(start, start + selected.size()).equals(selected)
+                || bridge && (start != 0 || selected.size() < 2))
+            throw new IllegalArgumentException("The original site changed.");
+        var copy = new TargetLock(sessions, next, level);
+        copy.bridge = bridge;
+        copy.requested = selected.size() - (bridge ? 1 : 0);
+        copy.rayStart = rayStart;
+        copy.rayEnd = rayEnd;
+        for (var position : selected) copy.generations.put(position, 0L);
+        copy.finishCapture();
+        var bot = sessions.body(next.bot()).orElseThrow();
+        if (copy.obstruction(bot, sessions.owner(next.bot()).orElseThrow()) != null)
+            throw new IllegalArgumentException("The original site is obstructed.");
+        return copy;
     }
 
     /** Every finished cell must have exactly the single observed placement, all others zero writes. */

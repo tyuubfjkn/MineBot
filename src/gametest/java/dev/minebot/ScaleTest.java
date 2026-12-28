@@ -282,7 +282,7 @@ public final class ScaleTest {
         }
         if (tick % 40 == 10) {
             var pos = owner.player.blockPosition().north(2);
-            hostile = test.spawnWithNoFreeWill(GameTestApi.zombie(), test.relativePos(pos));
+            hostile = test.spawnWithNoFreeWill(GameTestApi.zombie(), pos.subtract(test.absolutePos(BlockPos.ZERO)));
         } else if (tick % 40 == 30) {
             hostile.discard();
             hostile = null;

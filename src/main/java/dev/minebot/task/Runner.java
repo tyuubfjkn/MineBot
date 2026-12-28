@@ -36,6 +36,8 @@ public final class Runner {
         private Bridge bridge;
         private Deliver delivery;
         private Phase phase = Phase.IDLE;
+        private int holdTicks;
+        private UUID automatic;
 
         public Work(SessionManager sessions) { movement = new FollowTask(sessions); }
 
@@ -53,6 +55,7 @@ public final class Runner {
             if (slot.active().isEmpty()) {
                 phase = Phase.IDLE;
                 target = null;
+                automatic = null;
             }
         }
 
@@ -120,31 +123,42 @@ public final class Runner {
                     }
                 }
             }
+            // Refuse the whole selection before retiring any order or releasing any site.
+            var releasing = new java.util.HashSet<Ticket>();
+            for (var share : shares) {
+                if (share.reply != null && !NO_ORE.equals(share.reply))
+                    throw new IllegalArgumentException(share.name + " · " + share.reply);
+                if (share.slot == null) throw new IllegalArgumentException("Companion is offline.");
+                share.slot.active().ifPresent(releasing::add);
+            }
+            for (var share : shares) {
+                if (share.reply != null) continue;
+                var id = share.ticket.bot();
+                if (vein == null || !share.lock.positions().equals(vein)) throw invalid();
+                var dimension = sessions.body(id).orElseThrow(Runner::invalid).level().dimension();
+                if (!sessions.reservations().canReplace(dimension,
+                        vein.subList(share.start, Math.min(share.end, vein.size())), releasing))
+                    throw new IllegalArgumentException("The ore is already reserved.");
+            }
             // Even a worker assigned no ore can hold the very site a teammate now needs.
-            for (var share : shares)
-                if (share.slot != null) share.stopped = share.slot.withdrawEffects(share.ticket);
+            for (var share : shares) {
+                share.stopped = share.slot.withdrawEffects(share.ticket);
+                if (share.stopped) sessions.agents().cancel(share.ticket.bot());
+            }
 
-            int accepted = 0;
             var messages = new ArrayList<String>();
             for (var share : shares) {
                 if (share.reply == null) {
-                    try {
-                        share.reply = startShare(share, vein, order);
-                        accepted++;
-                    } catch (IllegalArgumentException denied) {
-                        share.reply = denied.getMessage();
-                    }
+                    share.reply = startShare(share, vein, order);
+                    sessions.agents().cancel(share.ticket.bot());
                 }
                 messages.add(share.name + " · " + share.reply + (share.stopped ? STOPPED : ""));
             }
-            var receipt = String.join("\n", messages);
-            if (accepted == 0) throw new IllegalArgumentException(receipt);
-            return receipt;
+            return messages.size() <= 8 ? String.join("\n", messages) :
+                    "Assigned up to " + total + " blocks across the team. Check /minebot status.";
         } finally {
             for (var share : shares) {
-                if (share.slot == null) continue;
-                share.slot.refuse(share.ticket);
-                share.slot.reject(share.ticket);
+                if (share.slot != null) share.slot.abandon(share.ticket);
             }
         }
     }
@@ -167,7 +181,26 @@ public final class Runner {
     public String issue(UUID owner, BotId id, Step step) {
         var steps = List.of(step);
         var ticket = admit(owner, Map.of(id, steps), true).get(id);
-        return accept(sessions.task(id).orElseThrow(Runner::invalid), ticket, steps);
+        String result = accept(sessions.task(id).orElseThrow(Runner::invalid), ticket, steps);
+        sessions.agents().cancel(id);
+        return result;
+    }
+
+    /** Fixed multi-body orders must pass every local check before changing the first slot. */
+    public String issueTogether(UUID owner, List<BotId> ids, String verb) {
+        if (!Set.of("deliver", "follow", "return", "retreat").contains(verb)) throw invalid();
+        var plan = List.of(new Step(verb, "owner", 0));
+        var requested = new LinkedHashMap<BotId, List<Step>>();
+        for (var id : ids) requested.put(id, plan);
+        var tickets = admit(owner, requested, true);
+        var messages = new ArrayList<String>();
+        for (var id : ids) {
+            var answer = accept(sessions.task(id).orElseThrow(Runner::invalid), tickets.get(id), plan);
+            sessions.agents().cancel(id);
+            messages.add(sessions.registry().displayName(owner, id) + " · " + answer);
+        }
+        return ids.size() <= 8 ? String.join("\n", messages)
+                : "Accepted by " + ids.size() + " companions. Check /minebot status.";
     }
 
     /** The caller supplies the server-side allowlist, never a plan received from the provider. */
@@ -197,7 +230,8 @@ public final class Runner {
             boolean stopped = false;
             for (var ticket : tickets.values()) {
                 var slot = slots.get(ticket.bot());
-                stopped |= slot.refuse(ticket);
+                if (fixed) slot.abandon(ticket);
+                else stopped |= slot.refuse(ticket);
                 slot.reject(ticket);
             }
             if (stopped && refusal instanceof IllegalArgumentException)
@@ -211,8 +245,18 @@ public final class Runner {
         for (var step : plan) {
             switch (step.action()) {
                 case "mine_iron", "bridge", "bridge_preview" -> {
-                    capture(ticket, step, plan.size() > 1);
+                    var target = capture(ticket, step, plan.size() > 1);
                     mines = step.action().equals("mine_iron");
+                    if (!fixed) break;
+                    var id = ticket.bot();
+                    var body = sessions.body(id).orElseThrow(Runner::invalid);
+                    if (mines) {
+                        var replaced = sessions.task(id).flatMap(TaskSlot::active).map(Set::of).orElse(Set.of());
+                        if (!sessions.reservations().canReplace(body.level().dimension(), target.positions(), replaced))
+                            throw new IllegalArgumentException("The ore is already reserved.");
+                    } else if (target.occupied(body, 0) || !Bridge.safeSite(body, target, 0)) {
+                        throw new IllegalArgumentException("The bridge site is unsafe or occupied.");
+                    }
                 }
                 case "deliver" -> {
                     var id = ticket.bot();
@@ -258,7 +302,83 @@ public final class Runner {
         }
     }
 
+    boolean preflight(BotId id, List<Step> plan) {
+        if (plan == null || plan.isEmpty() || plan.size() > 3 || !sessions.guard().safeToResume(id)) return false;
+        int workSteps = 0;
+        boolean mined = false, delivered = false;
+        for (int index = 0; index < plan.size(); index++) {
+            var step = plan.get(index);
+            if (!dev.minebot.survival.LawPolicy.order(step)) return false;
+            boolean last = index + 1 == plan.size();
+            switch (step.action()) {
+                case "mine_iron", "bridge" -> {
+                    boolean bridge = step.action().equals("bridge");
+                    if (++workSteps > 1 || delivered || step.count() < 1 || step.count() > (bridge ? 5 : 8)
+                            || !"pointed".equals(step.target()) || bridge && !last) return false;
+                    mined = !bridge;
+                }
+                case "hold" -> { }
+                case "deliver" -> {
+                    if (delivered || step.count() != 0 || !"owner".equals(step.target())) return false;
+                    if (!mined) work.apply(id).balance(sessions.body(id).orElseThrow());
+                    if (index == 0 && !sessions.guard().allowHandoff(id, null)) return false;
+                    delivered = true;
+                }
+                default -> {
+                    if (!"owner".equals(step.target()) || step.count() != 0
+                            || !last && (step.action().equals("follow") || step.action().equals("retreat"))) return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** Every preflight has succeeded. No game input is scheduled until the next server tick. */
+    boolean installTeam(Map<BotId, Ticket> tickets, Map<BotId, List<Step>> plans) {
+        for (var entry : tickets.entrySet()) {
+            var id = entry.getKey();
+            var slot = sessions.task(id).orElseThrow(Runner::invalid);
+            if (!slot.promote(entry.getValue(), plans.get(id))) return false;
+        }
+        for (var entry : tickets.entrySet()) {
+            var id = entry.getKey();
+            var slot = sessions.task(id).orElseThrow(Runner::invalid);
+            accept(slot, entry.getValue(), plans.get(id), true);
+        }
+        return tickets.entrySet().stream().allMatch(e -> sessions.task(e.getKey()).flatMap(TaskSlot::active)
+                .filter(e.getValue()::equals).isPresent());
+    }
+
+    int collected(UUID run, BotId id) {
+        var drops = work.apply(id).drops;
+        return drops == null ? 0 : drops.collected(run);
+    }
+
+    void suspend(BotId id) {
+        work.apply(id).movement.clear();
+    }
+
+    boolean canContinue(BotId id) {
+        var job = work.apply(id);
+        var slot = sessions.task(id).orElseThrow();
+        if (slot.pause().isPresent()) return slot.pause().orElseThrow().recheck();
+        if (job.target == null || slot.plan().isEmpty()) return true;
+        var step = slot.plan().getFirst();
+        int done = slot.outcome().completed();
+        if (step.action().equals("bridge")) return job.target.validBridge(done)
+                && Bridge.safeSite(sessions.body(id).orElseThrow(), job.target, done);
+        if (step.action().equals("mine_iron")) {
+            for (int i = done; i < job.target.positions().size(); i++)
+                if (!job.target.valid(job.target.positions().get(i))) return false;
+        }
+        return true;
+    }
+
     private String accept(TaskSlot slot, Ticket ticket, List<Step> steps) {
+        return accept(slot, ticket, steps, false);
+    }
+
+    private String accept(TaskSlot slot, Ticket ticket, List<Step> steps, boolean agent) {
         var id = ticket.bot();
         var job = work.apply(id);
         try {
@@ -270,6 +390,9 @@ public final class Runner {
                 if (step == null || step.action() == null) throw invalid();
                 boolean last = plan.size() == steps.size() - 1;
                 switch (step.action()) {
+                    case "hold" -> {
+                        if (!agent || !dev.minebot.survival.LawPolicy.order(step)) throw invalid();
+                    }
                     case "return", "return_to_owner", "follow", "retreat", "deliver" -> {
                         if (!"owner".equals(step.target()) || step.count() != 0) throw invalid();
                         if (!last && (step.action().equals("follow") || step.action().equals("retreat")))
@@ -302,9 +425,11 @@ public final class Runner {
             }
             if (!slot.accept(ticket, plan)) throw invalid();
             job.target = target;
+            job.automatic = agent ? ticket.requestId() : null;
             String message = start(slot, ticket, job);
             // A return before mining starts a new trip too. Direct mining replaces drops only after its claim.
-            if (plan.stream().skip(1).anyMatch(step -> step.action().equals("mine_iron"))) job.forgetDrops();
+            if (plan.stream().skip(1).anyMatch(step -> step.action().equals("mine_iron"))
+                    && (job.drops == null || !job.drops.sameOrder(ticket))) job.forgetDrops();
             return message;
         } catch (IllegalArgumentException failure) {
             slot.reject(ticket);
@@ -329,7 +454,7 @@ public final class Runner {
         job.phase = Phase.STARTED;
         return switch (step.action()) {
             case "mine_iron" -> {
-                var drops = new MiningDrops(t);
+                var drops = job.drops != null && job.drops.sameOrder(t) ? job.drops : new MiningDrops(t);
                 job.mining = new MineIron(sessions, job.movement, drops);
                 if (!job.mining.claim(t, job.target, 0))
                     throw new IllegalArgumentException("The ore is already reserved.");
@@ -347,6 +472,10 @@ public final class Runner {
             case "bridge" -> {
                 job.bridge = new Bridge(sessions, job.movement, job.target, () -> System.nanoTime() / 1_000_000);
                 yield preview(id);
+            }
+            case "hold" -> {
+                job.holdTicks = 20 * step.count();
+                yield "Waiting for " + step.count() + "s.";
             }
             case "return", "return_to_owner" -> "Returning to you.";
             case "retreat" -> "Retreating with you.";
@@ -370,14 +499,19 @@ public final class Runner {
 
     public String preview(BotId id) {
         var slot = sessions.task(id).orElseThrow();
-        var bridge = work.apply(id).bridge;
+        var job = work.apply(id);
+        var bridge = job.bridge;
         if (bridge == null) return null;
         var bot = sessions.body(id).orElseThrow();
         var owner = sessions.owner(id).orElseThrow();
         var view = Observation.local(bot.position(), owner.position(), "", Set.of(), null);
         var preview = bridge.preview(slot.active().orElseThrow(), view, slot.plan().getFirst().count());
-        return preview == null ? "Paused for cobblestone."
-                : preview.describe(sessions.registry().displayName(owner.getUUID(), id));
+        if (preview == null) return "Paused for cobblestone.";
+        if (preview.ticket().requestId().equals(job.automatic)) {
+            if (!bridge.confirm(owner.getUUID(), preview.ticket())) throw invalid();
+            return "Building the verified bridge.";
+        }
+        return preview.describe(sessions.registry().displayName(owner.getUUID(), id));
     }
 
     public String confirm(UUID owner, BotId id) {
@@ -415,6 +549,9 @@ public final class Runner {
         switch (step.action()) {
             case "follow", "retreat" -> job.movement.tick(ticket, owner, false);
             case "return", "return_to_owner" -> job.movement.tick(ticket, owner, true);
+            case "hold" -> {
+                if (--job.holdTicks <= 0) slot.finish(ticket, State.DONE, "wait complete");
+            }
             case "deliver" -> job.delivery.tick(ticket, owner);
             case "mine_iron" -> job.mining.tick(ticket, job.target, step.count());
             default -> throw new IllegalStateException("Unknown installed skill");

@@ -101,8 +101,11 @@ public final class DeliveryTest {
                     test.assertValueEqual(slot.pending().orElseThrow(), ticket, "Invalid order cancelled delivery");
                     owner.player.setXRot(-85);
                     test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {mine iron 1}"), 0, "No ore");
-                    test.assertTrue(slot.pending().isEmpty() && attempts.getLast().isCancelled()
-                            && owner.message.contains("stopped"), "Retained unsafe delivery " + owner.message);
+                    test.assertTrue(slot.pending().filter(ticket::equals).isPresent() && !attempts.getLast().isDone(),
+                            "Invalid aim displaced a pending delivery");
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {stop}"), 1, owner.message);
+                    test.assertTrue(slot.pending().isEmpty() && attempts.getLast().isCancelled(),
+                            "Stop retained an unsafe delivery " + owner.message);
                     test.assertValueEqual(DelayedPlanTest.ticketOrFixed(owner,
                             "MB-Give {Come back and give me the drops.}"), 1, owner.message);
                     attempts.getLast().complete("""

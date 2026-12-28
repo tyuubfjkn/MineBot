@@ -56,6 +56,25 @@ class LocalWorkAreaTest {
         assertEquals("Off", area.status());
     }
 
+    @Test void freezeDoesNotExtendThePermitOrReauthorizeOnThaw() {
+        var next = new BotId(UUID.randomUUID());
+        names.put(next, "Nova");
+        preview();
+        area.confirm(session, owner, WORLD);
+        clock.addAndGet(TEN_MINUTES - 1);
+        names.remove(next);
+        area.remove(next);
+        names.put(next, "Nova");
+        assertFalse(area.permits(session, owner, WORLD, next, BlockPos.ZERO));
+        assertFalse(area.status().contains("Nova"));
+        assertTrue(area.permits(session, owner, WORLD, id, BlockPos.ZERO));
+        clock.incrementAndGet();
+        assertFalse(area.permits(session, owner, WORLD, id, BlockPos.ZERO));
+        preview();
+        area.remove(next);
+        assertThrows(IllegalArgumentException.class, () -> area.confirm(session, owner, WORLD));
+    }
+
     @Test void oldPreviewCannotRegrant() {
         preview();
         area.revoke();

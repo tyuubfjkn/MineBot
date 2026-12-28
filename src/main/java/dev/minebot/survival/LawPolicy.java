@@ -16,7 +16,9 @@ public final class LawPolicy {
     private LawPolicy() {}
 
     public static boolean order(Step action) {
-        return action != null && action.action() != null && ORDERS.contains(action.action());
+        if (action == null || action.action() == null) return false;
+        if (action.action().equals("hold")) return "self".equals(action.target()) && action.count() >= 1 && action.count() <= 10;
+        return ORDERS.contains(action.action());
     }
 
     public record Decision(boolean allowed, String reason, Set<UUID> warn, Optional<BlockPos> landing) {}

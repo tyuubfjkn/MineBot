@@ -15,15 +15,15 @@ public final class LocalOrder {
     }
 
     public static void fromPacket(UUID sender, String command, Runnable run) {
-        // A nested packet, even one for another command, cannot inherit a pending ai order.
+        // A nested packet, even one for another command, cannot inherit a pending order.
         ScopedValue.where(CURRENT, new LocalOrder(sender, command)).run(run);
     }
 
-    static boolean consume(UUID player, String tail) {
+    static boolean consume(UUID player, String raw) {
         if (!CURRENT.isBound()) return false;
         var packet = CURRENT.get();
         if (packet.used || !packet.sender.equals(player)
-                || !packet.command.equals(tail.isEmpty() ? "ai" : "ai " + tail)) return false;
+                || !packet.command.equals(raw)) return false;
         packet.used = true;
         return true;
     }

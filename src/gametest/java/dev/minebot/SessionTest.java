@@ -159,6 +159,7 @@ public final class SessionTest {
         fixture.whenReady(test, loaded, checks::add, manager -> {
             // A failed assertion can strand an admission that stop() needs to drain before unlocking.
             fixture.defer(() -> checks.forEach(Thread::startVirtualThread));
+            manager.registry().setLimit(OWNER, 3).toCompletableFuture().join();
             denied(test, () -> loaded.resultNow().bind(server, checks::add));
             denied(test, () -> manager.join(GUEST, FIRST));
             denied(test, () -> manager.registry().save(OWNER, FIRST, "VISITOR", null));
@@ -231,15 +232,16 @@ public final class SessionTest {
             for (int z = 1; z <= 3; z++) test.setBlock(x, 0, z, Blocks.STONE);
         var a = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000018"));
         var b = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000019"));
-        var owner = connect(server, OWNER, "TestOwner", camp.west());
+        var failureOwner = UUID.fromString("00000000-0000-4000-8000-000000000003");
+        var owner = connect(server, failureOwner, "FailureOwner", camp.west());
         var fixture = new SessionFixture(test, owner);
         var world = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
         var loaded = CompletableFuture.supplyAsync(() -> {
             try {
                 var config = Files.writeString(world.resolve("profile-failure-test.json"), """
                         {"bots":[%s,%s]}
-                        """.formatted(row(world, a, UUID.fromString("00000000-0000-8000-8000-000000000018"), "MB-Alpha", camp),
-                                row(world, b, UUID.fromString("00000000-0000-8000-8000-000000000019"), "MB-Beta", camp.east(2))));
+                        """.formatted(row(failureOwner, world, a, UUID.fromString("00000000-0000-8000-8000-000000000018"), "MB-Alpha", camp),
+                                row(failureOwner, world, b, UUID.fromString("00000000-0000-8000-8000-000000000019"), "MB-Beta", camp.east(2))));
                 return SessionFixture.prepareSession(config, world);
             } catch (IOException failure) {
                 throw new AssertionError(failure);
@@ -247,9 +249,10 @@ public final class SessionTest {
         });
         // Drive this manager's boundaries explicitly. The world continues ticking while the worker runs.
         fixture.whenReady(test, loaded, manager -> {
-            manager.join(OWNER, a);
+            manager.registry().setLimit(failureOwner, 2).toCompletableFuture().join();
+            manager.join(failureOwner, a);
             test.startSequence().thenWaitUntil(() -> test.assertTrue(manager.body(a).isPresent(), "Joining first"))
-                    .thenExecute(() -> manager.join(OWNER, b))
+                    .thenExecute(() -> manager.join(failureOwner, b))
                     .thenWaitUntil(() -> test.assertTrue(manager.body(b).isPresent(), "Joining second"))
                     .thenExecuteAfter(4, () -> {
                         var alpha = manager.body(a).orElseThrow();
@@ -257,26 +260,26 @@ public final class SessionTest {
                         var first = manager.task(a).orElseThrow();
                         var second = manager.task(b).orElseThrow();
                         var follow = new Step("follow", "owner", 0);
-                        manager.runner().issue(OWNER, a, follow);
-                        manager.runner().issue(OWNER, b, follow);
+                        manager.runner().issue(failureOwner, a, follow);
+                        manager.runner().issue(failureOwner, b, follow);
                         var ticket = first.active().orElseThrow();
                         var other = second.active().orElseThrow();
                         test.assertTrue(manager.guard().allow(ticket, camp.south(), "move"), "Safe input refused");
                         ActionDriver.walk(alpha, new Vec3(0, 0, 1), 0.4f, false);
-                        var done = fixture.failProfileWrite(test, () -> manager.registry().rename(OWNER, a, "Alpha"));
+                        var done = fixture.failProfileWrite(test, () -> manager.registry().rename(failureOwner, a, "Alpha"));
                         test.startSequence().thenWaitUntil(() -> test.assertTrue(done.isDone(), "Profile writer"))
                                 .thenExecute(() -> {
                                     test.assertFalse(done.isCompletedExceptionally(), "Write fixture error");
                                     test.assertTrue(manager.body(a).orElse(null) == alpha && manager.body(b).orElse(null) == beta,
                                             "Profile worker changed actor authorization between server boundaries");
-                                    denied(test, () -> manager.registry().rename(OWNER, b, "AnotherName"));
+                                    denied(test, () -> manager.registry().rename(failureOwner, b, "AnotherName"));
                                     manager.guard().tick(a);
                                     manager.guard().beforeInput(a, alpha);
                                     manager.onDamage(beta);
                                     manager.updateDisplays();
                                     manager.tick();
                                     manager.endTick();
-                                    denied(test, () -> manager.registry().resolve(OWNER, "all"));
+                                    denied(test, () -> manager.registry().resolve(failureOwner, "all"));
                                     test.assertTrue(!first.isCurrent(ticket) && !second.isCurrent(other) && alpha.zza == 0
                                             && beta.zza == 0 && manager.reservations().size() == 0, "Stale work survived failure");
                                     test.assertTrue(manager.state(a) == SessionManager.State.OFFLINE
@@ -309,15 +312,25 @@ public final class SessionTest {
         try {
             var existing = UUID.fromString("00000000-0000-8000-8000-000000000013");
             Files.createFile(playerData.resolve(existing + ".dat"));
-            var config = Files.writeString(world.resolve("session-test.json"), """
+            // Pin the three valid members before simulating a later malformed administrator edit.
+            // An invalid first import deliberately leaves every new identity for this owner frozen.
+            var path = Files.writeString(world.resolve("session-test.json"), """
+                    {"bots":[%s,%s,%s]}
+                    """.formatted(row(OWNER, world, FIRST, FIRST_BODY, "MB-First", camp),
+                            row(OWNER, world, LATE, LATE_BODY, "MB-Late", camp),
+                            row(OWNER, world, REVOKED, REVOKED_BODY, "MB-Revoked", camp)));
+            try (var checked = SessionFixture.prepareSession(path, world)) {
+                // Closing the worker snapshot releases its world lock.
+            }
+            var config = Files.writeString(path, """
                     {"bots":[%s,%s,%s,%s,%s,%s]}
-                    """.formatted(row(world, FIRST, FIRST_BODY, "MB-First", camp),
-                            row(world, LATE, LATE_BODY, "MB-Late", camp),
-                            row(world, REVOKED, REVOKED_BODY, "MB-Revoked", camp),
-                            row(world, new BotId(UUID.fromString("00000000-0000-4000-8000-000000000013")),
+                    """.formatted(row(OWNER, world, FIRST, FIRST_BODY, "MB-First", camp),
+                            row(OWNER, world, LATE, LATE_BODY, "MB-Late", camp),
+                            row(OWNER, world, REVOKED, REVOKED_BODY, "MB-Revoked", camp),
+                            row(OWNER, world, new BotId(UUID.fromString("00000000-0000-4000-8000-000000000013")),
                                     existing, "MB-Existing", camp),
-                            row(world, new BotId(UUID.randomUUID()), UUID.randomUUID(), "MB-RealId", camp),
-                            row(world, new BotId(UUID.fromString("00000000-0000-4000-8000-000000000014")),
+                            row(OWNER, world, new BotId(UUID.randomUUID()), UUID.randomUUID(), "MB-RealId", camp),
+                            row(OWNER, world, new BotId(UUID.fromString("00000000-0000-4000-8000-000000000014")),
                                     UUID.fromString("00000000-0000-8000-8000-000000000014"), "RealName", camp)));
             return SessionFixture.prepareSession(config, world);
         } catch (IOException ex) {
@@ -325,11 +338,11 @@ public final class SessionTest {
         }
     }
 
-    private static String row(Path world, BotId id, UUID body, String name, BlockPos camp) {
+    private static String row(UUID owner, Path world, BotId id, UUID body, String name, BlockPos camp) {
         return """
                 {"world":"%s","id":"%s","owner":"%s","body":"%s","name":"%s",
                  "camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}}
-                """.formatted(world.getFileName(), id.value(), OWNER, body, name, camp.getX(), camp.getY(), camp.getZ());
+                """.formatted(world.getFileName(), id.value(), owner, body, name, camp.getX(), camp.getY(), camp.getZ());
     }
 
     private static ServerPlayer connect(MinecraftServer server, UUID id, String name, BlockPos pos) {

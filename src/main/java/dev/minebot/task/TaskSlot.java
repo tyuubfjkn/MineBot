@@ -28,7 +28,39 @@ public final class TaskSlot {
     private final RunStats stats;
     private RunStats.Order pendingOrder, runningOrder;
     private final long session = SESSIONS.incrementAndGet();
+    // Candidate allocation must never invalidate a pending model reply if validation later fails.
     private long revision;
+    private long ticketNumber;
+    private long sampleNumber;
+    private Receipts receipts = new Receipts(null, 0, 0, 0);
+
+    /** Only verified, cumulative effects. A plan replacement within one logical run keeps its totals. */
+    record Receipts(UUID run, int broken, int placed, int delivered) {
+        Receipts add(String action, int count) {
+            return switch (action) {
+                case "mine_iron" -> new Receipts(run, broken + count, placed, delivered);
+                case "bridge" -> new Receipts(run, broken, placed + count, delivered);
+                case "deliver" -> new Receipts(run, broken, placed, delivered + count);
+                default -> this;
+            };
+        }
+    }
+
+    Receipts receipts() { requireThread(); return receipts; }
+    long version() { requireThread(); return revision; }
+
+    /** A sensing key can never equal a positive candidate, pending or executing ticket. */
+    Ticket sample(UUID run) {
+        requireThread();
+        if (closed) throw new IllegalStateException("Session ended");
+        return new Ticket(bot, session, --sampleNumber, Objects.requireNonNull(run));
+    }
+
+    void abandon(Ticket ticket) {
+        requireThread();
+        if (ticket.equals(candidate)) clearCandidate();
+    }
+
     private Ticket candidate;
     private Ticket pending;
     private boolean pendingEffects;
@@ -77,7 +109,7 @@ public final class TaskSlot {
         if (closed) throw new IllegalStateException("Session ended");
         Objects.requireNonNull(requestId);
         clearCandidate();
-        candidate = new Ticket(bot, session, ++revision, requestId);
+        candidate = new Ticket(bot, session, ++ticketNumber, requestId);
         return candidate;
     }
 
@@ -98,6 +130,7 @@ public final class TaskSlot {
         pendingTarget = candidateTarget;
         candidateTarget = null;
         pending = ticket;
+        ++revision;
         pendingEffects = hasEffects(steps);
         pendingWork = steps.isEmpty() || hasWork(steps); // begin() has no allowlist yet.
         pendingOrder = stats.order();
@@ -242,6 +275,7 @@ public final class TaskSlot {
         pendingOrder = null;
         var action = clearRequest();
         executing = ticket;
+        if (!ticket.requestId().equals(receipts.run())) receipts = new Receipts(ticket.requestId(), 0, 0, 0);
         executingTarget = pendingTarget;
         pendingTarget = null;
         explicitHold = false;
@@ -263,6 +297,7 @@ public final class TaskSlot {
 
     public boolean progress(Ticket ticket, int completed) {
         if (!isCurrent(ticket) || completed < outcome.completed() || completed > plan.getFirst().count()) return false;
+        receipts = receipts.add(plan.getFirst().action(), completed - outcome.completed());
         outcome = new Outcome(State.RUNNING, outcome.reason(), completed);
         return true;
     }
@@ -333,7 +368,8 @@ public final class TaskSlot {
         if (pause != expected || pause == null) return false;
         pause = null;
         // Deferred input from before the pause must never become current again.
-        executing = new Ticket(bot, session, ++revision, executing.requestId());
+        ++revision;
+        executing = new Ticket(bot, session, ++ticketNumber, executing.requestId());
         var action = plan.getFirst().action();
         outcome = action.equals("bridge")
                 ? new Outcome(State.AWAIT_CONFIRM, "awaiting confirmation", outcome.completed())
@@ -366,7 +402,8 @@ public final class TaskSlot {
             // the release callback must also retire the tail. Only the next tick may start it.
             relinquish.accept(ticket);
             plan = plan.subList(1, plan.size());
-            executing = new Ticket(bot, session, ++revision, ticket.requestId());
+            ++revision;
+            executing = new Ticket(bot, session, ++ticketNumber, ticket.requestId());
             outcome = new Outcome(State.RUNNING, plan.getFirst().action(), 0);
             release.run();
         } else retirePlan(state, reason);
@@ -418,6 +455,7 @@ public final class TaskSlot {
         if (closed) return;
         closed = endSession;
         ++revision;
+        ++ticketNumber;
         clearCandidate();
         discardPending();
         retirePlan(state, reason);
