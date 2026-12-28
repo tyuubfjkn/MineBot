@@ -12,7 +12,8 @@
       "dev.minebot.preview.PerformanceProbe",
       "dev.minebot.preview.RemoteProbe",
       "dev.minebot.preview.MigrationProbe",
-      "dev.minebot.preview.HardcoreProbe"
+      "dev.minebot.preview.HardcoreProbe",
+      "dev.minebot.preview.AnchorProbe"
     ]
   },
   "depends": {
