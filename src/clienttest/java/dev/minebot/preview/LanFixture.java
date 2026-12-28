@@ -23,6 +23,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.server.permissions.Permissions;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.portal.TeleportTransition;
 
 /** Server-thread-only guest. Vanilla player placement and disconnect, no login service or socket. */
 final class LanFixture {
@@ -101,6 +102,14 @@ final class LanFixture {
         check(work(host).equals("Off"), "guest opened work area");
         // Positive control through the exact same command packet path as the denied order.
         guest.connection.handleChatCommand(new ServerboundChatCommandPacket("give @s minecraft:apple 1"));
+    }
+
+    void visitNether(ServerPlayer host, TeleportTransition transfer) throws ReflectiveOperationException {
+        allowWork(host);
+        check(guest.teleport(transfer) != null && guest.level() != host.level(), "guest transfer rejected");
+        check(work(host).startsWith("Active"), "visitor changed dimension and revoked host work");
+        var area = zone(host);
+        area.getClass().getMethod("revoke").invoke(area);
     }
 
     void leave(MinecraftServer server) {

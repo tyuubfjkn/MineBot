@@ -208,6 +208,11 @@ public final class AgentWorldTest {
             test.assertTrue(owner.literals.stream().anyMatch(line -> line.contains("Zombie nearby.")), owner.message);
             begin(GOAL);
             test.assertFalse(role.actor().dangers().contains(WorldSummary.Event.HOSTILE_NEARBY), "Stale hostile");
+            bot.getInventory().setItem(0, ItemStack.EMPTY);
+            command("bridge MB-Edge 3");
+            test.assertTrue(owner.message.contains("cobblestone") && slot.active().isEmpty() && !pending.isDone(),
+                    "Missing stock displaced a pending AI request: " + owner.message);
+            bot.getInventory().setItem(0, new ItemStack(Items.COBBLESTONE, 5));
             test.assertTrue(pending.complete(decode("{\"decision\":\"ask\",\"message\":\"Build here?\"}")), "Ask");
         }).thenExecuteAfter(210, () -> {
             check(0);

@@ -132,8 +132,13 @@ public final class MineBot implements ModInitializer {
 
     /** A host can leave and return to survival in a single server callback, between two ticks. */
     public static void leftSurvival(ServerPlayer player) {
+        if (originalHostConnection(player)) transition(player, "left survival");
+    }
+
+    /** Lifecycle cleanup only. On death the captured host connection outlives command eligibility. */
+    public static boolean originalHostConnection(ServerPlayer player) {
         var local = LOCAL.get(player.level().getServer());
-        if (local != null && local.originalConnection(player)) transition(player, "left survival");
+        return local != null && local.originalConnection(player);
     }
 
     public static boolean localOwner(ServerPlayer source) {

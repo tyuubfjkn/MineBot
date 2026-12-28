@@ -570,7 +570,7 @@ public final class SessionManager {
     public void onTransition(ServerPlayer player, String reason) {
         requireThread();
         overhead.stopTracking(null, player);
-        if (!CarpetBody.fake(player)) {
+        if (!CarpetBody.fake(player) && (!data.local || MineBot.originalHostConnection(player))) {
             cancelAdmissions(player.getUUID());
             if (data.local) workZone.revoke();
         }

@@ -4,6 +4,7 @@ import dev.minebot.OverheadTest.Viewer;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.command.AiCommand;
+import dev.minebot.command.MineBotCommand;
 import dev.minebot.task.Outcome.State;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -134,8 +135,19 @@ public final class BridgeTest {
             command(test, owner, "stop", 1);
             command(test, owner, "confirm", 0);
             inventory.clearContent();
+            var pending = slot.begin(UUID.randomUUID());
+            refusedPreview(test, owner, 3);
+            test.assertTrue(slot.pending().filter(pending::equals).isPresent(), "Discarded pending request");
+            slot.reject(pending);
+            command(test, owner, "follow", 1);
+            var following = slot.active().orElseThrow();
+            refusedPreview(test, owner, 3);
+            test.assertTrue(slot.isCurrent(following), "Missing cobblestone displaced follow");
             inventory.setItem(14, new ItemStack(Items.COBBLESTONE, 3));
             command(test, owner, "bridge 3", 1);
+            var preview = slot.active().orElseThrow();
+            refusedPreview(test, owner, 5);
+            test.assertTrue(slot.active().filter(preview::equals).isPresent(), "Displaced a valid preview");
             test.assertValueEqual(slot.outcome().state(), State.AWAIT_CONFIRM, slot.status());
             command(test, other, "confirm", 0);
         }).thenExecuteAfter(30, () -> {
@@ -191,6 +203,11 @@ public final class BridgeTest {
         for (int length : new int[]{1, 2, 4, 5}) course.complete(length);
         sequence.thenExecute(() -> test.assertTrue(validRays[0], "Expected crouching survival use on a real side ray"))
                 .thenSucceed();
+    }
+
+    private static void refusedPreview(GameTestHelper test, Viewer owner, int length) {
+        int result = MineBotCommand.dispatch(owner.player, "bridge MB-Span " + length);
+        test.assertTrue(result == 0 && owner.message.contains("cobblestone"), "Expected stock refusal: " + owner.message);
     }
 
     private record Course(GameTestHelper test, SessionManager manager, GameTestSequence sequence, Viewer owner,

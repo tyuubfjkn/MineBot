@@ -190,6 +190,8 @@ public final class AgentRun {
         for (var run : runs) run.clock.interval(seconds);
     }
 
+    boolean assigned(BotId id) { return current.containsKey(id); }
+
     public String status(BotId id) {
         var m = current.get(id);
         if (m == null) return "";

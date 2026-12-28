@@ -7,6 +7,7 @@ import dev.minebot.skill.Bridge;
 import dev.minebot.skill.Deliver;
 import dev.minebot.skill.MineIron;
 import dev.minebot.skill.MiningDrops;
+import dev.minebot.survival.Needs;
 import dev.minebot.task.Outcome.State;
 import dev.minebot.world.Observation;
 import dev.minebot.world.TargetLock;
@@ -256,6 +257,13 @@ public final class Runner {
                             throw new IllegalArgumentException("The ore is already reserved.");
                     } else if (target.occupied(body, 0) || !Bridge.safeSite(body, target, 0)) {
                         throw new IllegalArgumentException("The bridge site is unsafe or occupied.");
+                    } else {
+                        // An idle builder can pause for supplies. Replacing work requires a real preview.
+                        var slot = sessions.task(id).orElseThrow(Runner::invalid);
+                        if (slot.active().isPresent() || slot.pending().isPresent() || sessions.agents().assigned(id)) {
+                            var missing = Needs.bridge(step.count(), Bridge.stock(body));
+                            if (!missing.isEmpty()) throw new IllegalArgumentException(Needs.describe(missing));
+                        }
                     }
                 }
                 case "deliver" -> {

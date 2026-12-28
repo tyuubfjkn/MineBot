@@ -884,6 +884,8 @@ public final class PreviewProbe implements ClientModInitializer {
             if (action == Fixture.VISITOR) {
                 lan.join(host, "Visitor");
             } else if (action == Fixture.COLLIDE) {
+                lan.visitNether(host, toNether(server));
+                log("visitor changed dimension without revoking host work");
                 lan.leave(server);
                 lan.join(host, "MINEBOT");
                 check(players.getPlayer(bot.getUUID()) == null, "collision left the old body online");
@@ -936,6 +938,7 @@ public final class PreviewProbe implements ClientModInitializer {
                             && server.overworld().getEntity(bot.getUUID()) == bot, "companion portal not rejected");
                     log("companion denied Nether teleport, still in overworld");
                 } else if (action == Fixture.KILL_HOST) {
+                    LanFixture.allowWork(host);
                     saved = bot.position();
                     var level = host.level();
                     host.setRespawnPosition(new ServerPlayer.RespawnConfig(
@@ -943,9 +946,11 @@ public final class PreviewProbe implements ClientModInitializer {
                     check(host.hurtServer(level, level.damageSources().genericKill(), Float.MAX_VALUE),
                             "lethal host damage rejected");
                 } else if (action == Fixture.NETHER) {
+                    LanFixture.allowWork(host); // Also verifies the host's previous death cleared its permit.
                     saved = bot.position();
                     returnPoint = host.position();
                     check(host.teleport(toNether(server)) != null, "host Nether teleport rejected");
+                    check(LanFixture.work(host).equals("Off"), "host work survived dimension change");
                 } else if (action == Fixture.REAUTHORIZE) {
                     LanFixture.allowWork(host);
                 } else if (action == Fixture.STAND_NEAR || action == Fixture.ALLOW_WORK || action == Fixture.BRIDGE) {
