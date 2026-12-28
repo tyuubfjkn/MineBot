@@ -65,10 +65,13 @@ public final class LocalRegistration {
             if (!owner.equals(saved.registration.host)) throw invalid();
             boolean found = prepare;
             for (var b : saved.registration.limits.registrations()) {
-                if (!owner.equals(b.owner()) || !new BodySave(world, b).available()) throw invalid();
+                if (!owner.equals(b.owner())) throw invalid();
                 String alias = saved.profiles().get(b.id()).alias();
                 String name = alias == null ? b.defaultName() : alias;
-                found |= !prepare && BotRegistry.key(name).equals(BotRegistry.key(selector));
+                if (!prepare && BotRegistry.key(name).equals(BotRegistry.key(selector))) {
+                    if (!new BodySave(world, b).available()) throw invalid();
+                    found = true;
+                }
             }
             if (!found && saved.registration.limits.roster(owner).isEmpty()
                     && saved.registration.limits.limit(owner) > 0
@@ -92,14 +95,19 @@ public final class LocalRegistration {
     private record Snapshot(Registration registration, Map<BotId, Profile> profiles) {}
 
     /** Revalidate the exact registration and its profiles under the world writer lock. */
-    static Registration load(Path file, String key, ProfileStore profiles, BotRegistry.IdentityGuard guard) throws IOException {
+    static Registration load(Path file, String key, ProfileStore profiles, BotRegistry.IdentityGuard guard,
+                             Set<BotId> unavailable) throws IOException {
         file = file.toAbsolutePath().normalize();
         var world = file.getParent().getParent();
         if (!key.equals(world.getFileName().toString())) throw invalid();
         var saved = inspect(world);
         var registration = saved.registration;
         for (var binding : registration.limits.registrations()) {
-            if (guard.check(binding, binding.name()) != BotRegistry.Verdict.VERIFIED) throw invalid();
+            switch (guard.check(binding, binding.name())) {
+                case VERIFIED -> {}
+                case CONFLICT -> throw invalid();
+                case UNKNOWN -> unavailable.add(binding.id());
+            }
         }
         profiles.bindLocal(file, registration.host, registration.limits, saved.profiles());
         if (registration.legacy)

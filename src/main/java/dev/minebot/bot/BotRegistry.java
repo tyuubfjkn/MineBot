@@ -38,6 +38,7 @@ public final class BotRegistry {
     private final Set<UUID> reservedBodies = new HashSet<>();
     private final Map<String, BotId> defaults = new HashMap<>();
     private final Set<UUID> blocked = new HashSet<>();
+    private final Set<BotId> quarantined = new HashSet<>();
     private final Set<UUID> staticOwners = new HashSet<>();
     private final Map<UUID, Binding> reservations = new HashMap<>();
     private final Set<BotId> cancelled = new HashSet<>();
@@ -57,7 +58,7 @@ public final class BotRegistry {
         if (world == null || world.isBlank()) throw new IllegalArgumentException("Missing world key");
         var table = new BotRegistry(profiles, guard);
         if (botsJson.endsWith("minebot/" + LocalRegistration.FILE)) {
-            var local = LocalRegistration.load(botsJson, world, profiles, guard);
+            var local = LocalRegistration.load(botsJson, world, profiles, guard, table.quarantined);
             table.host = local.host();
             table.limits = local.limits();
             for (var binding : table.limits.registrations()) table.register(binding);
@@ -145,8 +146,7 @@ public final class BotRegistry {
                 staticOwners.add(b.owner());
             }
         }
-        limits = new OwnerLimits(all, previous.overrides());
-        if (all.size() != previous.registrations().size()) dedicated.commit(limits, () -> true);
+        // Check guard evidence (including any previous logout receipt) before pinning an owner.
         for (var b : all) {
             boolean clash = atOwner(b) && (claims.containsKey(b.id().value()) || claims.containsKey(b.body())
                     || knownOwners.contains(b.id().value()) || knownOwners.contains(b.body())
@@ -159,6 +159,12 @@ public final class BotRegistry {
             }
             register(active);
         }
+        // A missing earlier claim makes every new ordinal for this owner ambiguous. Preserve the
+        // pinned prefix and defer the entire extension until repair. Verified profiles remain
+        // readable for diagnosis, but an unpinned identity is frozen and cannot enter recovery.
+        all.removeIf(b -> blocked.contains(b.owner()) && !priorIds.containsKey(b.id().value()));
+        limits = new OwnerLimits(all, previous.overrides());
+        if (all.size() != previous.registrations().size()) dedicated.commit(limits, () -> true);
     }
 
     private static boolean sameStaticIdentity(Binding before, Binding after) {
@@ -227,7 +233,7 @@ public final class BotRegistry {
     }
 
     private String verifiedName(Binding b) {
-        if (profiles.disabled(b.id())) return null;
+        if (quarantined.contains(b.id()) || profiles.disabled(b.id())) return null;
         String display = profiles.get(b.id()).alias();
         String name = display == null ? defaultName(b) : display;
         return available(b, name) ? name : null;
@@ -310,8 +316,10 @@ public final class BotRegistry {
     /** Immutable slot order includes frozen and quarantined identities. Lookup still requires binding(). */
     public synchronized List<BotId> roster(UUID owner) { return limits.roster(owner); }
 
-    /** Startup-verified bindings only, for recovery scans. Live effects must recheck authority and freeze. */
-    public synchronized List<Binding> registrations() { return List.copyOf(bindings.values()); }
+    /** Pinned recovery candidates. Local receipt faults must reach the scan for individual diagnostics. */
+    public synchronized List<Binding> registrations() {
+        return bindings.values().stream().filter(b -> limits.position(b.id()) < OwnerLimits.MAX).toList();
+    }
 
     public synchronized int limit(UUID owner) {
         OwnerLimits.validateOwner(owner);
@@ -325,7 +333,7 @@ public final class BotRegistry {
 
     public synchronized boolean frozen(UUID owner, BotId id) {
         Binding binding = bindings.get(id);
-        return binding == null || !binding.owner().equals(owner) || profiles.disabled(id)
+        return binding == null || !binding.owner().equals(owner) || quarantined.contains(id) || profiles.disabled(id)
                 || limits.position(id) >= Math.min(limit(owner), pendingLimits.getOrDefault(owner, OwnerLimits.MAX));
     }
 
@@ -451,7 +459,7 @@ public final class BotRegistry {
     /** Caller authenticates the local host and requires an offline target. */
     public synchronized CompletionStage<Void> renameLocal(UUID owner, BotId id, String alias) {
         Binding b = bindings.get(id);
-        if (b == null || !local(b) || !b.owner().equals(owner)
+        if (b == null || !local(b) || !b.owner().equals(owner) || quarantined.contains(id)
                 || guard.check(b, b.name()) != Verdict.VERIFIED) throw unavailable();
         return save(b, alias, profiles.get(id).skin());
     }

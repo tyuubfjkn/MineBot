@@ -599,33 +599,100 @@ class LocalRegistrationTest {
         assertArrayEquals(original, Files.readAllBytes(file));
     }
 
+    @Test void anInterruptedLocalBodyKeepsItsSlotWithoutDisablingOtherCompanions() throws IOException {
+        Path file = open("MineBot");
+        BotRegistry.Binding first;
+        BotId second;
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = twoSlots(file, profiles);
+            first = registry.binding(owner, registry.resolve(owner, "MineBot").getFirst());
+            second = registry.create(owner, "Nova").toCompletableFuture().join();
+            new BodySave(world, first).claim();
+        }
+        var marker = file.resolveSibling(first.body() + ".state");
+        byte[] original = Files.readAllBytes(marker);
+        assertThrows(IOException.class, () -> open("MineBot"));
+        assertEquals(file, open("Nova"));
+        assertEquals(file, LocalRegistration.prepare(world, owner));
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(file, profiles);
+            assertEquals(List.of(first.id(), second), registry.roster(owner));
+            assertEquals(List.of(first.id(), second), registry.registrations().stream().map(BotRegistry.Binding::id).toList());
+            assertEquals(List.of(second), registry.resolve(owner, "all"));
+            assertTrue(registry.frozen(owner, first.id()));
+            assertFalse(registry.frozen(owner, second));
+            assertThrows(IllegalArgumentException.class, () -> registry.binding(owner, first.id()));
+            assertThrows(IllegalArgumentException.class, () -> registry.renameLocal(owner, first.id(), "Takeover"));
+            registry.resetLimit(owner).toCompletableFuture().join();
+            assertTrue(registry.frozen(owner, second));
+            assertThrows(IllegalArgumentException.class, () -> registry.create(owner, "Replacement"));
+        }
+        assertArrayEquals(original, Files.readAllBytes(marker));
+    }
+
     private BotRegistry.Binding loggedOut(Path file) throws IOException {
         try (var profiles = ProfileStore.open(world)) {
             var registry = registry(file, profiles);
             var binding = registry.binding(owner, registry.resolve(owner, "MineBot").getFirst());
-            var save = new BodySave(world, binding);
-            save.claim();
-            var tag = new CompoundTag();
-            tag.store("UUID", UUIDUtil.CODEC, binding.body());
-            tag.putInt("DataVersion", SharedConstants.getCurrentVersion().dataVersion().version());
-            tag.putString("Dimension", "minecraft:overworld");
-            tag.putInt("playerGameType", 0);
-            tag.store("Pos", Vec3.CODEC, new Vec3(3.5, 64, 4.5));
-            tag.putFloat("Health", 7);
-            tag.putInt("foodLevel", 9);
-            var inventory = new ListTag();
-            var stack = new CompoundTag();
-            stack.putString("id", "minecraft:iron_ingot");
-            stack.putInt("count", 7);
-            stack.putByte("Slot", (byte) 0);
-            inventory.add(stack);
-            tag.put("Inventory", inventory);
-            save.stamp(tag, false);
-            Path data = Files.createDirectories(world.resolve(WorldApi.directory(LevelResource.PLAYER_DATA_DIR)));
-            NbtIo.writeCompressed(tag, data.resolve(binding.body() + ".dat"));
-            save.confirm(tag, false);
+            recordLogout(binding);
             return binding;
         }
+    }
+
+    private void recordLogout(BotRegistry.Binding binding) throws IOException {
+        var save = new BodySave(world, binding);
+        save.claim();
+        var tag = new CompoundTag();
+        tag.store("UUID", UUIDUtil.CODEC, binding.body());
+        tag.putInt("DataVersion", SharedConstants.getCurrentVersion().dataVersion().version());
+        tag.putString("Dimension", "minecraft:overworld");
+        tag.putInt("playerGameType", 0);
+        tag.store("Pos", Vec3.CODEC, new Vec3(3.5, 64, 4.5));
+        tag.putFloat("Health", 7);
+        tag.putInt("foodLevel", 9);
+        var inventory = new ListTag();
+        var stack = new CompoundTag();
+        stack.putString("id", "minecraft:iron_ingot");
+        stack.putInt("count", 7);
+        stack.putByte("Slot", (byte) 0);
+        inventory.add(stack);
+        tag.put("Inventory", inventory);
+        save.stamp(tag, false);
+        Path data = Files.createDirectories(world.resolve(WorldApi.directory(LevelResource.PLAYER_DATA_DIR)));
+        NbtIo.writeCompressed(tag, data.resolve(binding.body() + ".dat"));
+        save.confirm(tag, false);
+    }
+
+    @Test void dedicatedFirstImportCannotPinAnotherOwnerOverALegacyLogout() throws IOException {
+        UUID wrong = UUID.randomUUID();
+        var binding = new BotRegistry.Binding(new BotId(UUID.fromString("e31c765a-aed2-4f73-93fb-dd3360f0382f")),
+                owner, UUID.fromString("e31c765a-aed2-8f73-93fb-dd3360f0382f"), "MB-Scout",
+                new BotRegistry.Camp("minecraft:overworld", 1, 64, 2));
+        var file = world.resolve("bots.json");
+        var state = world.resolve("minebot").resolve(binding.body() + ".state");
+        String template = """
+                {"bots":[{"world":"%s","id":"%s","owner":"%s","body":"%s","name":"MB-Scout",
+                 "camp":{"dimension":"minecraft:overworld","x":1,"y":64,"z":2}}]}
+                """;
+        byte[] receipt;
+        try (var profiles = ProfileStore.open(world)) {
+            recordLogout(binding);
+            receipt = Files.readAllBytes(state);
+            Files.writeString(file, template.formatted(world.getFileName(), binding.id().value(), wrong, binding.body()));
+            var registry = registry(file, profiles);
+            assertThrows(IllegalArgumentException.class, () -> registry.binding(wrong, binding.id()));
+            assertFalse(registry.canCreate(wrong));
+            assertTrue(registry.roster(wrong).isEmpty());
+        }
+        Files.writeString(file, template.formatted(world.getFileName(), binding.id().value(), owner, binding.body()));
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(file, profiles);
+            assertEquals(List.of(binding.id()), registry.roster(owner));
+            assertFalse(registry.frozen(owner, binding.id()));
+            assertEquals(binding, registry.binding(owner, binding.id()));
+            assertTrue(registry.roster(wrong).isEmpty());
+        }
+        assertArrayEquals(receipt, Files.readAllBytes(state));
     }
 
     @ParameterizedTest

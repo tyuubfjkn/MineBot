@@ -7,6 +7,8 @@ import java.util.*;
 import java.util.concurrent.CompletionException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.*;
 
 class BotRegistryTest {
@@ -146,6 +148,35 @@ class BotRegistryTest {
             assertTrue(registry.reserves(uuid(21)));
             assertFalse(registry.canCreate(owner));
             assertThrows(IllegalArgumentException.class, () -> registry.create(owner, "Duplicate"));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"malformed", "unverified", "collision"})
+    void firstImportCannotPromoteLaterRowsAroundAnUnresolvedIdentity(String problem) throws IOException {
+        var first = row(11, owner, 21, "Scout");
+        var next = row(12, owner, 22, "Nova");
+        var guest = row(13, friend, 23, "Guest");
+        var broken = switch (problem) {
+            case "malformed" -> first.replace(uuid(11).toString(), "bad-id");
+            case "unverified" -> row(11, owner, 21, "Unknown");
+            default -> first + "," + row(14, owner, 21, "Duplicate");
+        };
+        try (var store = ProfileStore.open(root)) {
+            var registry = BotRegistry.load(config(broken, next, guest), "fixture", store, guard);
+            assertTrue(registry.frozen(owner, nova));
+            assertFalse(registry.canCreate(owner));
+            assertTrue(registry.registrations().stream().noneMatch(b -> b.owner().equals(owner)));
+            assertEquals(List.of(new BotId(uuid(13))), registry.roster(friend));
+            assertFalse(registry.frozen(friend, new BotId(uuid(13))));
+            registry.setLimit(friend, 3).toCompletableFuture().join();
+        }
+        try (var store = ProfileStore.open(root)) {
+            var registry = BotRegistry.load(config(first, next, guest), "fixture", store, guard);
+            assertEquals(List.of(scout, nova), registry.roster(owner));
+            assertFalse(registry.frozen(owner, scout));
+            assertTrue(registry.frozen(owner, nova));
+            assertEquals(3, registry.limit(friend));
         }
     }
 
