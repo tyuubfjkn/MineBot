@@ -1,0 +1,298 @@
+package dev.minebot.preview;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.UUID;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.screens.PauseScreen;
+import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.levelgen.WorldOptions;
+import net.minecraft.world.level.levelgen.presets.WorldPresets;
+import net.minecraft.world.level.storage.LevelResource;
+
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
+
+/** Four independent clients. Only the seed creates a world. Rollback opens a copy of the original seed. */
+public final class MigrationProbe implements ClientModInitializer {
+    private static final String NAME = "MineBotMigration";
+    private static final UUID HOST = UUID.fromString("00000000-0000-4000-8000-000000000971");
+    private enum Step { TITLE, LOAD, FIRST, RENAME, MENU, ADD, LIMIT, DENIED, THAW, SECOND, CHANGE, STATUS, LEAVE }
+    private record Frame(MinecraftServer server, int tick, int online, boolean verified) {}
+
+    private final String phase = System.getProperty("minebot.migration.phase", "");
+    private final boolean seed = phase.equals("seed"), upgrade = phase.equals("upgrade"), restart = phase.equals("restart");
+    private final boolean legacy = seed || phase.equals("rollback");
+    private volatile Step step = Step.TITLE;
+    private volatile Frame frame;
+    private volatile String fault;
+    private volatile boolean ended;
+    private Path root, world, marker;
+    private UUID first, second;
+    private BlockPos point;
+    private boolean verified;
+    private long started;
+    private int since;
+    private String replies = "";
+
+    @Override
+    public void onInitializeClient() {
+        if (!"migrate".equals(System.getProperty("minebot.probe"))) return;
+        root = FabricLoader.getInstance().getGameDir().toAbsolutePath().normalize();
+        if (!marked() || !(legacy || upgrade || restart)) return;
+        started = System.nanoTime();
+        ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
+            if (world != null && !overlay) replies += "\n" + message.getString();
+        });
+        ServerTickEvents.END_SERVER_TICK.register(this::server);
+        ClientTickEvents.END_CLIENT_TICK.register(this::client);
+    }
+
+    private boolean marked() {
+        return Files.isRegularFile(root.resolve(".minebot-probe"), NOFOLLOW_LINKS);
+    }
+
+    private static void check(boolean ok, String reason) {
+        if (!ok) throw new IllegalStateException(reason);
+    }
+
+    private void open(Minecraft mc) throws IOException {
+        var version = FabricLoader.getInstance().getModContainer("minebot").orElseThrow()
+                .getMetadata().getVersion().getFriendlyString();
+        check(version.equals(legacy ? "0.2.0" : "0.3.0"), "unexpected MineBot version " + version);
+        Path saves = mc.getLevelSource().getBaseDir().toAbsolutePath().normalize();
+        check(marked() && mc.gameDirectory.toPath().toAbsolutePath().normalize().equals(root)
+                && mc.level == null && !mc.hasSingleplayerServer() && saves.equals(root.resolve("saves"))
+                && saves.toRealPath().equals(root.toRealPath().resolve("saves")), "unexpected instance");
+        world = saves.resolve(NAME);
+        marker = world.resolve(".minebot-migration");
+        try (var entries = Files.list(saves)) {
+            check(entries.toList().equals(seed ? List.of() : List.of(world)), "isolated saves required");
+        }
+        mc.options.pauseOnLostFocus = false;
+        advance(Step.LOAD);
+        var flow = mc.createWorldOpenFlows();
+        if (seed) {
+            check(Files.notExists(world, NOFOLLOW_LINKS), "seed needs a fresh world");
+            flow.createFreshLevel(NAME, ProbeApi.settings(NAME, false), new WorldOptions(2604001L, false, false),
+                    registries -> registries.lookupOrThrow(Registries.WORLD_PRESET)
+                            .getOrThrow(WorldPresets.FLAT).value().createWorldDimensions(), new TitleScreen());
+        } else {
+            try (var paths = Files.walk(world)) {
+                check(paths.allMatch(p -> Files.isRegularFile(p, NOFOLLOW_LINKS) || Files.isDirectory(p, NOFOLLOW_LINKS)),
+                        "unexpected link in snapshot");
+            }
+            check(world.toRealPath().equals(saves.toRealPath().resolve(NAME)) && Files.isRegularFile(marker, NOFOLLOW_LINKS)
+                    && Files.size(marker) < 256, "unmarked snapshot");
+            var lines = Files.readAllLines(marker);
+            check(lines.size() == 4 && lines.getFirst().equals(NAME), "wrong snapshot");
+            first = UUID.fromString(lines.get(1));
+            second = UUID.fromString(lines.get(2));
+            check(first.version() == 8 && second.version() == 8 && !first.equals(second), "invalid seed identities");
+            point = BlockPos.of(Long.parseLong(lines.get(3)));
+            flow.openWorld(NAME, () -> fault = "open cancelled");
+        }
+    }
+
+    private void advance(Step next) {
+        started = System.nanoTime();
+        since = frame == null ? 0 : frame.tick;
+        replies = "";
+        step = next;
+    }
+
+    private void send(Minecraft mc, Step next, String command) {
+        advance(next);
+        System.out.println("MIGRATION_PROBE " + phase + " /" + command);
+        mc.getConnection().sendCommand(command);
+    }
+
+    private void client(Minecraft mc) {
+        if (ended) return;
+        try {
+            if (fault != null) throw new IllegalStateException(fault);
+            check(System.nanoTime() - started < (frame == null ? 180L : 25L) * 1_000_000_000, "timeout " + replies);
+            if (step == Step.TITLE) {
+                if (ProbeApi.screen(mc) instanceof TitleScreen && !ProbeApi.hasOverlay(mc) && mc.isGameLoadFinished())
+                    open(mc);
+                return;
+            }
+            var f = frame;
+            if (f == null || mc.player == null || mc.player.tickCount < 15 || mc.getConnection() == null) return;
+            check(marked() && mc.getSingleplayerServer() == f.server && !f.server.isPublished()
+                    && mc.getConnection().getConnection().isMemoryConnection() && mc.player.getUUID().equals(HOST),
+                    "unexpected connection");
+            if (step == Step.MENU) {
+                var screen = ProbeApi.screen(mc);
+                if (screen == null) return;
+                boolean pause = screen instanceof PauseScreen;
+                String label = pause ? "MineBot" : Component.translatable("minebot.add").getString();
+                var button = screen.children().stream().filter(Button.class::isInstance).map(Button.class::cast)
+                        .filter(b -> b.active && ProbeWidget.visible(b) && b.getMessage().getString().equals(label))
+                        .findFirst();
+                if (button.isEmpty()) return;
+                if (!pause) advance(Step.ADD);
+                ProbeWidget.press(button.get());
+                return;
+            }
+            if (ProbeApi.screen(mc) != null) return;
+            int age = f.tick - since;
+            switch (step) {
+                case LOAD -> send(mc, Step.FIRST, seed ? "ai MineBot {join}" : legacy ? "ai Atlas {join}"
+                        : "minebot join " + (restart ? "Orion" : "Atlas"));
+                case FIRST -> {
+                    if (f.online != 1 || age < 10) return;
+                    if (seed) send(mc, Step.RENAME, "ai MineBot {rename Atlas}");
+                    else if (legacy) send(mc, Step.SECOND, "ai Nova {join}");
+                    else send(mc, Step.LIMIT, "minebot limit");
+                }
+                case RENAME -> {
+                    if (!replies.contains("Companion name set to Atlas") || age < 12) return;
+                    advance(Step.MENU);
+                    ProbeApi.show(mc, new PauseScreen(true));
+                }
+                case ADD -> {
+                    if (replies.contains("Nova registered")) send(mc, Step.SECOND, "ai Nova {join}");
+                }
+                case LIMIT -> {
+                    if (upgrade && replies.contains("Registered 2 / 1 · Frozen 1"))
+                        send(mc, Step.DENIED, "minebot join Nova");
+                    if (restart && replies.contains("Registered 2 / 2 · Frozen 0"))
+                        send(mc, Step.SECOND, "minebot join Nova");
+                }
+                case DENIED -> {
+                    if (age >= 10 && replies.contains("Companion frozen"))
+                        send(mc, Step.THAW, "minebot limit " + HOST + " 2");
+                }
+                case THAW -> {
+                    if (age >= 15 && replies.contains("Registered 2 / 2 · Frozen 0"))
+                        send(mc, Step.SECOND, "minebot join Nova");
+                }
+                case SECOND -> {
+                    if (!f.verified) return;
+                    if (upgrade) send(mc, Step.CHANGE, "minebot rename Atlas Orion");
+                    else send(mc, Step.STATUS, legacy ? "ai all {status}" : "minebot status all");
+                }
+                case CHANGE -> {
+                    if (replies.contains("Companion name set to Orion")) send(mc, Step.STATUS, "minebot status all");
+                }
+                case STATUS -> {
+                    if (!replies.contains((legacy ? "Atlas" : "Orion") + " is online")
+                            || !replies.contains("Nova is online")) return;
+                    send(mc, Step.LEAVE, legacy ? "ai all {leave}" : "minebot leave all");
+                }
+                case LEAVE -> {
+                    if (f.online != 0 || age < 10 || !saved(f.server, first) || !saved(f.server, second)) return;
+                    ended = true;
+                    mc.disconnectFromWorld(ClientLevel.DEFAULT_QUIT_MESSAGE);
+                    check(Files.isRegularFile(world.resolve("level.dat"), NOFOLLOW_LINKS), "world not saved");
+                    if (seed) Files.write(marker, List.of(NAME, first.toString(), second.toString(),
+                            Long.toString(point.asLong())), StandardOpenOption.CREATE_NEW);
+                    System.out.println("MIGRATION_PROBE_PASS migrate " + phase + " first=" + first + " second=" + second);
+                    mc.stop();
+                }
+                default -> throw new IllegalStateException("unexpected step");
+            }
+        } catch (Exception failure) {
+            ended = true;
+            System.out.println("MIGRATION_PROBE_FAIL migrate " + phase + " " + step + " " + failure);
+            if (frame != null && mc.getSingleplayerServer() == frame.server && mc.level != null)
+                mc.disconnectFromWorld(ClientLevel.DEFAULT_QUIT_MESSAGE);
+            mc.stop();
+        }
+    }
+
+    private boolean saved(MinecraftServer server, UUID id) throws Exception {
+        Path state = world.resolve("minebot").resolve(id + ".state");
+        if (!Files.isRegularFile(state, NOFOLLOW_LINKS)) return false;
+        String receipt = Files.readString(state);
+        if (!receipt.contains(" LEFT ")) return false;
+        Path file = server.getWorldPath(LevelResource.PLAYER_DATA_DIR).resolve(id + ".dat");
+        check(Files.isRegularFile(file, NOFOLLOW_LINKS) && Files.size(file) <= 16L << 20, "missing player save");
+        var digest = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file));
+        check(receipt.contains(" " + id + " " + HOST + " ")
+                && receipt.endsWith(" LEFT " + HexFormat.of().formatHex(digest)), "mismatched logout");
+        return true;
+    }
+
+    private void server(MinecraftServer server) {
+        Step current = step;
+        if (ended || current == Step.TITLE || fault != null) return;
+        try {
+            var level = server.overworld();
+            check(server.isSingleplayer() && !server.isPublished() && level.isFlat()
+                    && server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize().equals(world)
+                    && !server.getWorldData().isAllowCommands() && server.getSingleplayerProfile().id().equals(HOST)
+                    && server.getSingleplayerProfile().name().equals("ProbeHost"), "unexpected world or host");
+            var players = server.getPlayerList();
+            var host = players.getPlayer(HOST);
+            if (host == null) return;
+            int online = players.getPlayers().size() - 1;
+            boolean allowSecond = current == Step.SECOND || current == Step.CHANGE
+                    || current == Step.STATUS || current == Step.LEAVE;
+            check(online <= (current == Step.LOAD ? 0 : allowSecond ? 2 : 1), "unrequested join");
+            for (var p : players.getPlayers()) {
+                check(p.level() == level && p.isAlive() && p.gameMode() == GameType.SURVIVAL
+                        && !players.isOp(p.nameAndId()), "unexpected player state");
+                if (p == host) continue;
+                UUID id = p.getUUID();
+                check(id.version() == 8, "unexpected companion");
+                if (seed && first == null && current == Step.FIRST) first = id;
+                if (seed && second == null && current == Step.SECOND && !id.equals(first)) second = id;
+                check(id.equals(first) || allowSecond && id.equals(second), "wrong companion " + id);
+            }
+            if (online == 2 && !verified) {
+                var a = players.getPlayer(first);
+                var b = players.getPlayer(second);
+                if (seed) {
+                    point = host.blockPosition().above(8);
+                    check(level.isEmptyBlock(point) && host.getInventory().isEmpty() && a.getInventory().isEmpty()
+                            && b.getInventory().isEmpty(), "unexpected initial state");
+                } else {
+                    inspect(host, a, b, restart);
+                }
+                if (seed || upgrade) {
+                    host.getInventory().setItem(4, new ItemStack(Items.EMERALD, upgrade ? 6 : 3));
+                    a.getInventory().setItem(3, new ItemStack(Items.DIAMOND, upgrade ? 11 : 7));
+                    if (seed) b.getInventory().setItem(5, new ItemStack(Items.GOLD_INGOT, 13));
+                    level.setBlockAndUpdate(point, (upgrade ? Blocks.IRON_BLOCK : Blocks.GOLD_BLOCK).defaultBlockState());
+                    inspect(host, a, b, upgrade);
+                }
+                verified = true;
+            }
+            frame = new Frame(server, server.getTickCount(), online, verified);
+        } catch (Exception error) {
+            fault = "server " + error;
+        }
+    }
+
+    private void inspect(ServerPlayer host, ServerPlayer a, ServerPlayer b, boolean changed) {
+        check(host.level().isLoaded(point) && host.level().getBlockState(point)
+                .is(changed ? Blocks.IRON_BLOCK : Blocks.GOLD_BLOCK), "world block mismatch");
+        check(host.getInventory().countItem(Items.EMERALD) == (changed ? 6 : 3)
+                && a.getInventory().countItem(Items.DIAMOND) == (changed ? 11 : 7)
+                && b.getInventory().countItem(Items.GOLD_INGOT) == 13, "inventory mismatch");
+        System.out.println("MIGRATION_PROBE " + phase + " " + (changed ? "iron emeralds=6 diamonds=11"
+                : "gold emeralds=3 diamonds=7") + " ingots=13");
+    }
+}
