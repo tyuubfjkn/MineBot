@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.function.BooleanSupplier;
 import net.minecraft.SharedConstants;
 import net.minecraft.world.level.storage.LevelResource;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
@@ -21,60 +22,96 @@ public final class LocalRegistration {
     static final String DEFAULT_NAME = "MineBot";
     private static final String SECOND_NAME = "Nova";
     static final String FILE = "local.json";
-    private static final int MAX_DOCUMENT_BYTES = 64 * 1024;
+    private static final int PROFILE_BYTES = 64 * 1024;
+    private static final int MAX_DOCUMENT_BYTES = PROFILE_BYTES * OwnerLimits.MAX;
     // Deliberately not a valid dimension identifier in an operator's bots.json.
     static final BotRegistry.Camp CAMP = new BotRegistry.Camp("@owner", 0, 0, 0);
 
     private LocalRegistration() {}
 
+    /** Prepare control commands before the first join. This never allocates a companion. */
+    public static Path prepare(Path world, UUID owner) throws IOException {
+        return open(world, owner, null, true);
+    }
+
     public static Path open(Path world, UUID owner, String selector) throws IOException {
+        return open(world, owner, selector, false);
+    }
+
+    private static Path open(Path world, UUID owner, String selector, boolean prepare) throws IOException {
         world = world.toAbsolutePath().normalize();
-        if (owner == null || owner.equals(new UUID(0, 0)) || selector == null
+        if (owner == null || owner.equals(new UUID(0, 0)) || !prepare && selector == null
                 || world.getFileName() == null || !directory(world)) throw invalid();
         Path dir = world.resolve("minebot");
         Path file = dir.resolve(FILE);
         Path profiles = dir.resolve("profiles.json");
         if (Files.notExists(dir, NOFOLLOW_LINKS)) {
-            if (!DEFAULT_NAME.toLowerCase(Locale.ROOT).equals(selector.toLowerCase(Locale.ROOT))) throw invalid();
-            var first = binding(UUID.randomUUID(), owner, DEFAULT_NAME);
+            if (!prepare && !DEFAULT_NAME.toLowerCase(Locale.ROOT).equals(selector.toLowerCase(Locale.ROOT))) throw invalid();
             checkPlayerDirectories(world, List.of());
-            if (!BodyIdentity.unused(world, first)) throw invalid();
+            var initial = new ArrayList<Binding>();
+            var rows = new JsonArray();
+            if (!prepare) {
+                Binding first = binding(UUID.randomUUID(), owner, DEFAULT_NAME);
+                if (!BodyIdentity.unused(world, first)) throw invalid();
+                initial.add(first);
+                rows.add(ProfileStore.row(first.id(), new Profile(null, null)));
+            }
             // Exclusive directory creation is the claim. A partial write stays quarantined.
             Files.createDirectory(dir);
-            var rows = new JsonArray();
-            rows.add(ProfileStore.row(first.id(), new Profile(null, null)));
             Files.writeString(profiles, ProfileStore.document(rows).toString(), CREATE_NEW);
-            Files.writeString(file, document(world, List.of(first)).toString(), CREATE_NEW);
+            Files.writeString(file, document(world, owner, new OwnerLimits(initial, Map.of()), false).toString(), CREATE_NEW);
         } else {
             var saved = inspect(world);
-            boolean found = false;
-            for (var b : saved.bindings()) {
+            if (!owner.equals(saved.registration.host)) throw invalid();
+            boolean found = prepare;
+            for (var b : saved.registration.limits.registrations()) {
                 if (!owner.equals(b.owner()) || !new BodySave(world, b).available()) throw invalid();
                 String alias = saved.profiles().get(b.id()).alias();
                 String name = alias == null ? b.defaultName() : alias;
-                found |= BotRegistry.key(name).equals(BotRegistry.key(selector));
+                found |= !prepare && BotRegistry.key(name).equals(BotRegistry.key(selector));
+            }
+            if (!found && saved.registration.limits.roster(owner).isEmpty()
+                    && saved.registration.limits.limit(owner) > 0
+                    && DEFAULT_NAME.toLowerCase(Locale.ROOT).equals(selector.toLowerCase(Locale.ROOT))) {
+                // The same writer lock and quota check apply after a settings-only first visit.
+                try (var store = ProfileStore.open(world)) {
+                    var registry = BotRegistry.load(file, world.getFileName().toString(), store, new BodyIdentity(world));
+                    if (!registry.roster(owner).isEmpty()) throw invalid();
+                    registry.create(owner, DEFAULT_NAME).toCompletableFuture().join();
+                    found = true;
+                } catch (RuntimeException unavailable) {
+                    throw invalid();
+                }
             }
             if (!found) throw invalid();
         }
         return file;
     }
 
-    private record Snapshot(List<Binding> bindings, Map<BotId, Profile> profiles) {}
+    record Registration(UUID host, OwnerLimits limits, boolean legacy) {}
+    private record Snapshot(Registration registration, Map<BotId, Profile> profiles) {}
 
     /** Revalidate the exact registration and its profiles under the world writer lock. */
-    static List<Binding> load(Path file, String key, ProfileStore profiles) throws IOException {
+    static Registration load(Path file, String key, ProfileStore profiles, BotRegistry.IdentityGuard guard) throws IOException {
         file = file.toAbsolutePath().normalize();
         var world = file.getParent().getParent();
         if (!key.equals(world.getFileName().toString())) throw invalid();
         var saved = inspect(world);
-        profiles.bindLocal(file, saved.bindings(), saved.profiles());
-        return saved.bindings();
+        var registration = saved.registration;
+        for (var binding : registration.limits.registrations()) {
+            if (guard.check(binding, binding.name()) != BotRegistry.Verdict.VERIFIED) throw invalid();
+        }
+        profiles.bindLocal(file, registration.host, registration.limits, saved.profiles());
+        if (registration.legacy)
+            ProfileStore.replace(file, document(world, registration.host, registration.limits, false));
+        return registration;
     }
 
     private static Snapshot inspect(Path world) throws IOException {
         Path dir = world.resolve("minebot");
         if (!directory(world) || !directory(dir)) throw invalid();
-        var bindings = readBindings(world, read(dir.resolve(FILE)));
+        var registration = readBindings(world, read(dir.resolve(FILE)));
+        var bindings = registration.limits.registrations();
         var allowed = new HashSet<>(Set.of(FILE, "profiles.json", "profiles.lock"));
         for (var b : bindings) allowed.add(b.body() + ".state");
         try (var contents = Files.newDirectoryStream(dir)) {
@@ -84,16 +121,22 @@ public final class LocalRegistration {
             }
         }
         checkPlayerDirectories(world, bindings);
-        return new Snapshot(bindings, readProfiles(read(dir.resolve("profiles.json")), bindings));
+        return new Snapshot(registration, readProfiles(read(dir.resolve("profiles.json")), bindings));
     }
 
     /** A previous failed append or external repair must not be undone by a queued nickname or skin edit. */
-    static void requireUnchanged(Path file, List<Binding> bindings, JsonObject profiles) throws IOException {
+    static void requireUnchanged(Path file, UUID host, OwnerLimits limits, JsonObject profiles) throws IOException {
         var dir = file.toAbsolutePath().normalize().getParent();
         var world = dir.getParent();
         if (!directory(world) || !directory(dir)
-                || !readBindings(world, read(dir.resolve(FILE))).equals(bindings)
                 || !read(file).equals(profiles)) throw invalid();
+        var disk = readBindings(world, read(dir.resolve(FILE)));
+        if (!matches(disk, host, limits)) throw invalid();
+    }
+
+    private static boolean matches(Registration disk, UUID host, OwnerLimits limits) {
+        return !disk.legacy && disk.host.equals(host) && disk.limits.overrides().equals(limits.overrides())
+                && disk.limits.registrations().equals(limits.registrations());
     }
 
     private static boolean directory(Path dir) throws IOException {
@@ -105,63 +148,101 @@ public final class LocalRegistration {
         return ProfileStore.readObject(file);
     }
 
-    private static List<Binding> readBindings(Path world, JsonObject doc) throws IOException {
-        if (!(doc.get("bots") instanceof JsonArray bots) || bots.isEmpty() || bots.size() > 2) throw invalid();
-        var bindings = new ArrayList<Binding>();
+    private static Registration readBindings(Path world, JsonObject doc) throws IOException {
+        int schema = OwnerLimits.integer(doc.get("schema"));
+        boolean legacy = schema == 1;
+        if (!legacy && schema != 2 || !(doc.get("bots") instanceof JsonArray bots)
+                || legacy && (bots.isEmpty() || bots.size() > 2) || bots.size() > OwnerLimits.MAX) throw invalid();
+        UUID host = BotRegistry.parseUuid(BotRegistry.string(doc, "owner"));
+        var bindings = new TreeMap<Integer, Binding>();
+        var sorted = new TreeMap<Integer, JsonObject>();
         for (var element : bots) {
             if (!(element instanceof JsonObject row)) throw invalid();
             UUID id = BotRegistry.parseUuid(BotRegistry.string(row, "id"));
             UUID owner = BotRegistry.parseUuid(BotRegistry.string(row, "owner"));
-            if (id == null || id.version() != 4 || id.variant() != 2 || owner == null
-                    || !bindings.isEmpty() && !owner.equals(bindings.getFirst().owner())) throw invalid();
-            bindings.add(binding(id, owner, bindings.isEmpty() ? DEFAULT_NAME : SECOND_NAME));
+            if (legacy && bindings.isEmpty()) host = owner;
+            if (id == null || id.version() != 4 || id.variant() != 2 || owner == null || !owner.equals(host)) throw invalid();
+            int index = legacy ? bindings.size() : OwnerLimits.integer(row.get("order"));
+            String name = legacy ? (index == 0 ? DEFAULT_NAME : SECOND_NAME) : BotRegistry.string(row, "default");
+            if (name == null || index >= bots.size() || sorted.put(index, row) != null) throw invalid();
+            bindings.put(index, binding(id, owner, name));
         }
-        var expected = document(world, bindings);
+        if (host == null) throw invalid();
+        var ordered = new JsonArray();
+        sorted.values().forEach(ordered::add);
+        doc.add("bots", ordered);
+        OwnerLimits limits;
+        try {
+            for (var b : bindings.values()) {
+                if (!b.defaultName().equals(BotRegistry.alias(b.defaultName()))) throw invalid();
+            }
+            limits = new OwnerLimits(List.copyOf(bindings.values()),
+                    doc.has("limit") ? Map.of(host, OwnerLimits.integer(doc.get("limit"))) : Map.of());
+        } catch (IllegalArgumentException ex) {
+            throw invalid();
+        }
+        var expected = document(world, host, limits, legacy);
         // Gson's numeric equality can round fractional values to an integer.
         if (!expected.equals(doc)
                 || !expected.get("schema").toString().equals(doc.get("schema").toString())
                 || !expected.get("dataVersion").toString().equals(doc.get("dataVersion").toString())) throw invalid();
-        return List.copyOf(bindings);
+        return new Registration(host, limits, legacy);
     }
 
-    private static Binding binding(UUID id, UUID owner, String defaultName) throws IOException {
+    static Binding binding(UUID id, UUID owner, String defaultName) throws IOException {
         UUID body = new UUID((id.getMostSignificantBits() & ~0xf000L) | 0x8000L, id.getLeastSignificantBits());
         String name = "MB-" + id.toString().replace("-", "").substring(0, 13);
         if (owner.equals(id) || owner.equals(body)) throw invalid();
         return new Binding(new BotId(id), owner, body, name, CAMP, defaultName);
     }
 
-    static Binding second(UUID owner) {
+    static Binding create(UUID owner, String name) {
         try {
-            return binding(UUID.randomUUID(), owner, SECOND_NAME);
+            return binding(UUID.randomUUID(), owner, name);
         } catch (IOException collision) {
             throw new IllegalArgumentException("Identity conflict", collision);
         }
     }
 
-    /** Serialized on the profile writer. The first body may be ACTIVE. Never inspect or claim it. */
-    static void append(Path world, List<Binding> pair, Map<BotId, Profile> proposed) throws IOException {
-        var first = pair.getFirst();
-        var next = pair.getLast();
-        var expected = new Snapshot(List.of(first), Map.of(first.id(), proposed.get(first.id())));
-        if (!inspect(world).equals(expected) || !BodyIdentity.unused(world, next)) throw invalid();
+    /** Never inspect or claim existing bodies here. They may already be ACTIVE. */
+    static void commit(Path world, UUID host, OwnerLimits before, OwnerLimits after,
+                       JsonArray existing, BooleanSupplier current) throws IOException {
+        var snapshot = inspect(world);
+        if (!matches(snapshot.registration, host, before)
+                || !snapshot.profiles.equals(readProfiles(ProfileStore.document(existing), before.registrations()))) throw invalid();
         var dir = world.resolve("minebot");
-        var rows = new JsonArray();
-        for (var b : pair) rows.add(ProfileStore.row(b.id(), proposed.get(b.id())));
-        // The registration is the commit point. A crash in between leaves a surplus profile,
-        // which cannot be distinguished from a lost registration. Quarantine it on next open.
-        ProfileStore.replace(dir.resolve("profiles.json"), ProfileStore.document(rows));
-        ProfileStore.replace(dir.resolve(FILE), document(world, pair));
+        var document = document(world, host, after, false);
+        if (document.toString().getBytes(StandardCharsets.UTF_8).length > MAX_DOCUMENT_BYTES) throw invalid();
+        JsonObject metadata = null;
+        if (after.registrations().size() > before.registrations().size()) {
+            var next = after.registrations().getLast();
+            if (!BodyIdentity.unused(world, next)) throw invalid();
+            var proposed = new HashMap<>(snapshot.profiles);
+            proposed.put(next.id(), new Profile(null, null));
+            checkProfiles(after.registrations(), proposed);
+            var rows = existing.deepCopy();
+            rows.add(ProfileStore.row(next.id(), proposed.get(next.id())));
+            metadata = ProfileStore.document(rows);
+        }
+        if (!current.getAsBoolean()) throw invalid();
+        // Registration commits last. A crash leaving a surplus profile quarantines further edits.
+        if (metadata != null) ProfileStore.replace(dir.resolve("profiles.json"), metadata);
+        ProfileStore.replace(dir.resolve(FILE), document);
     }
 
-    private static JsonObject document(Path world, List<Binding> bindings) {
+    private static JsonObject document(Path world, UUID host, OwnerLimits limits, boolean legacy) {
         var doc = new JsonObject();
         var version = SharedConstants.getCurrentVersion();
-        doc.addProperty("schema", 1);
+        doc.addProperty("schema", legacy ? 1 : 2);
         doc.addProperty("game", version.id());
         doc.addProperty("dataVersion", version.dataVersion().version());
+        if (!legacy) {
+            doc.addProperty("owner", host.toString());
+            doc.addProperty("world", world.getFileName().toString());
+            if (limits.overrides().containsKey(host)) doc.addProperty("limit", limits.limit(host));
+        }
         var bots = new JsonArray();
-        for (Binding b : bindings) {
+        for (Binding b : limits.registrations()) {
             var row = new JsonObject();
             row.addProperty("world", world.getFileName().toString());
             row.addProperty("owner", b.owner().toString());
@@ -169,7 +250,8 @@ public final class LocalRegistration {
             row.addProperty("body", b.body().toString());
             row.addProperty("name", b.name());
             row.addProperty("camp", CAMP.dimension());
-            if (b.defaultName().equals(SECOND_NAME)) row.addProperty("default", SECOND_NAME);
+            if (!legacy) row.addProperty("order", limits.position(b.id()));
+            if (!legacy || b.defaultName().equals(SECOND_NAME)) row.addProperty("default", b.defaultName());
             bots.add(row);
         }
         doc.add("bots", bots);
@@ -227,7 +309,8 @@ public final class LocalRegistration {
                 throw new IllegalArgumentException("Invalid local appearance");
             rows.add(ProfileStore.row(b.id(), p));
         }
-        if (ProfileStore.document(rows).toString().getBytes(StandardCharsets.UTF_8).length > MAX_DOCUMENT_BYTES)
+        int budget = Math.max(PROFILE_BYTES, bindings.size() * (PROFILE_BYTES / 2));
+        if (ProfileStore.document(rows).toString().getBytes(StandardCharsets.UTF_8).length > budget)
             throw new IllegalArgumentException("Local profiles too large");
     }
 

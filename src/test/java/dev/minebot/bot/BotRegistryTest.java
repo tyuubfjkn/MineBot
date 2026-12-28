@@ -45,6 +45,158 @@ class BotRegistryTest {
         }
     }
 
+    @Test void removedOrReassignedStaticBodyKeepsItsOriginalOwnerAndSlot() throws IOException {
+        var original = row(11, owner, 21, "Scout");
+        var second = row(12, owner, 22, "Nova");
+        Path file = config(original, second);
+        try (var store = ProfileStore.open(root)) {
+            var registry = BotRegistry.load(file, "fixture", store, guard);
+            assertTrue(registry.canCreate(owner));
+            assertFalse(registry.canCreate(friend));
+            registry.renameAsync(owner, scout, "Sky").toCompletableFuture().join();
+        }
+        for (String changed : List.of("[]", row(11, friend, 21, "Scout"), row(20, friend, 21, "Stolen"))) {
+            config(changed, second);
+            try (var store = ProfileStore.open(root)) {
+                var registry = BotRegistry.load(file, "fixture", store, guard);
+                assertTrue(registry.reserves(uuid(21)));
+                assertEquals(List.of(scout, nova), registry.roster(owner));
+                assertTrue(registry.roster(friend).isEmpty());
+                assertThrows(IllegalArgumentException.class, () -> registry.binding(owner, scout));
+                assertThrows(IllegalArgumentException.class, () -> registry.resolve(friend, "all"));
+                assertTrue(registry.frozen(owner, nova));
+            }
+        }
+        try (var store = ProfileStore.open(root)) {
+            var registry = BotRegistry.load(config(second, original), "fixture", store, guard);
+            assertEquals(List.of(scout, nova), registry.resolve(owner, "all"));
+            assertEquals("Sky", registry.displayName(owner, scout));
+            assertFalse(registry.frozen(owner, scout));
+        }
+    }
+
+    @Test void explicitCreationAndLimitPermissionsAreIndependentAndRecheckedBeforeCommit() throws Exception {
+        String template = """
+                {"bots":[%s],"creators":[%s],"limitAdministrators":["%s"]}
+                """;
+        String staticBot = row(11, owner, 21, "Scout");
+        String grants = template.formatted(staticBot, "\"" + friend + "\"", owner);
+        Path file = Files.writeString(root.resolve("bots.json"), grants);
+        try (var store = ProfileStore.open(root)) {
+            var registry = BotRegistry.load(file, "fixture", store, guard);
+            assertTrue(registry.limitAdministrator(owner));
+            assertFalse(registry.limitAdministrator(friend));
+            assertFalse(registry.canCreate(owner));
+            assertTrue(registry.canCreate(friend));
+            assertThrows(IllegalArgumentException.class, () -> registry.create(owner, "Denied"));
+            assertThrows(IllegalArgumentException.class, () -> registry.create(friend, "Scout"));
+            var gate = new java.util.concurrent.CompletableFuture<Void>();
+            var field = ProfileStore.class.getDeclaredField("writer");
+            field.setAccessible(true);
+            ((java.util.concurrent.Executor) field.get(store)).execute(gate::join);
+            java.util.concurrent.CompletableFuture<BotId> adding;
+            try {
+                adding = registry.create(friend, "River").toCompletableFuture();
+                Files.writeString(file, template.formatted(staticBot, "", owner));
+            } finally {
+                gate.complete(null);
+            }
+            assertThrows(CompletionException.class, adding::join);
+            assertTrue(registry.roster(friend).isEmpty());
+            Files.writeString(file, grants);
+            var river = registry.create(friend, "River").toCompletableFuture().join();
+            assertTrue(BotRegistry.atOwner(registry.binding(friend, river)));
+            assertFalse(BotRegistry.local(registry.binding(friend, river)));
+            registry.renameAsync(friend, river, "Brook").toCompletableFuture().join();
+            assertThrows(IllegalArgumentException.class, () -> registry.rename(owner, scout, "River"));
+            assertThrows(IllegalArgumentException.class, () -> registry.resolve(owner, "Brook"));
+        }
+        Files.writeString(file, template.formatted(staticBot, "", owner));
+        try (var store = ProfileStore.open(root)) {
+            var registry = BotRegistry.load(file, "fixture", store, guard);
+            assertFalse(registry.canCreate(friend));
+            assertEquals(1, registry.resolve(friend, "Brook").size());
+            registry.setLimit(friend, 2).toCompletableFuture().join();
+            assertThrows(IllegalArgumentException.class, () -> registry.create(friend, "No"));
+            assertEquals(List.of(scout), registry.resolve(owner, "Scout"));
+        }
+    }
+
+    @Test void overfullStaticMigrationQuarantinesOnlyAffectedOwnerWithoutTruncatingConfig() throws IOException {
+        var rows = new ArrayList<String>();
+        for (int i = 0; i < 256; i++) rows.add(row(1000 + i, owner, 2000 + i, "Bot" + i));
+        rows.add(row(12, friend, 22, "Nova"));
+        var file = config(rows.toArray(String[]::new));
+        var before = Files.readAllBytes(file);
+        try (var store = ProfileStore.open(root)) {
+            var registry = BotRegistry.load(file, "fixture", store, guard);
+            assertFalse(registry.canCreate(owner));
+            assertThrows(IllegalArgumentException.class, () -> registry.resolve(owner, "all"));
+            assertEquals(List.of(nova), registry.resolve(friend, "Nova"));
+        }
+        assertArrayEquals(before, Files.readAllBytes(file));
+    }
+
+    @Test void malformedOwnerClaimCannotFreeARegistrationSlot() throws IOException {
+        var broken = row(11, owner, 21, "Scout").replace(uuid(11).toString(), "malformed");
+        var file = Files.writeString(root.resolve("bots.json"),
+                "{\"creators\":[\"" + owner + "\"],\"bots\":[" + broken + "]}");
+        try (var store = ProfileStore.open(root)) {
+            var registry = BotRegistry.load(file, "fixture", store, guard);
+            assertTrue(registry.reserves(uuid(21)));
+            assertFalse(registry.canCreate(owner));
+            assertThrows(IllegalArgumentException.class, () -> registry.create(owner, "Duplicate"));
+        }
+    }
+
+    @Test void concurrentOwnersAndCancelledReservationsDoNotStealSlotsOrAliases() throws Exception {
+        var file = Files.writeString(root.resolve("bots.json"),
+                "{\"creators\":[\"" + owner + "\",\"" + friend + "\"],\"bots\":[]}");
+        try (var store = ProfileStore.open(root)) {
+            var registry = BotRegistry.load(file, "fixture", store, guard);
+            var gate = new java.util.concurrent.CompletableFuture<Void>();
+            var field = ProfileStore.class.getDeclaredField("writer");
+            field.setAccessible(true);
+            ((java.util.concurrent.Executor) field.get(store)).execute(gate::join);
+            java.util.concurrent.CompletableFuture<BotId> first;
+            java.util.concurrent.CompletableFuture<BotId> second;
+            try {
+                first = registry.create(owner, "Atlas").toCompletableFuture();
+                assertThrows(IllegalArgumentException.class, () -> registry.create(friend, "Ａｔｌａｓ"));
+                second = registry.create(friend, "Luna").toCompletableFuture();
+                registry.cancelCreation(owner);
+            } finally {
+                gate.complete(null);
+            }
+            assertThrows(CompletionException.class, first::join);
+            assertEquals(List.of(second.join()), registry.roster(friend));
+            assertTrue(registry.roster(owner).isEmpty());
+            registry.create(owner, "Atlas").toCompletableFuture().join();
+            assertThrows(IllegalArgumentException.class, () -> registry.create(owner, "Second"));
+        }
+        try (var store = ProfileStore.open(root)) {
+            var registry = BotRegistry.load(file, "fixture", store, guard);
+            assertEquals(1, registry.resolve(owner, "Atlas").size());
+            assertEquals(1, registry.resolve(friend, "Luna").size());
+        }
+    }
+
+    @Test void malformedQuotaCannotBeRoundedOrOverwrittenByAnotherCommit() throws IOException {
+        var file = config(row(11, owner, 21, "Scout"));
+        var state = root.resolve("minebot/membership.json");
+        try (var store = ProfileStore.open(root)) {
+            var registry = BotRegistry.load(file, "fixture", store, guard);
+            registry.setLimit(owner, 2).toCompletableFuture().join();
+            var corrupt = Files.readString(state).replace("\"" + owner + "\":2", "\"" + owner + "\":2.0000000000000000001");
+            Files.writeString(state, corrupt);
+            assertThrows(CompletionException.class, () -> registry.setLimit(friend, 3).toCompletableFuture().join());
+            assertEquals(corrupt, Files.readString(state));
+        }
+        try (var store = ProfileStore.open(root)) {
+            assertThrows(IOException.class, () -> BotRegistry.load(file, "fixture", store, guard));
+        }
+    }
+
     @Test void rejectIdentityCollision() throws Exception {
         Path file = config(row(11, owner, 21, "Scout"), row(12, owner, 22, "RealPlayer"),
             row(13, owner, 23, "Copy"), row(14, friend, 23, "Twin"), row(15, owner, 25, "ALL"),

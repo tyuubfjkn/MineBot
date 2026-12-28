@@ -41,6 +41,12 @@ class LocalRegistrationTest {
         return BotRegistry.load(file, world.getFileName().toString(), profiles, new BodyIdentity(world));
     }
 
+    private BotRegistry twoSlots(Path file, ProfileStore profiles) throws IOException {
+        var registry = registry(file, profiles);
+        registry.setLimit(owner, 2).toCompletableFuture().join();
+        return registry;
+    }
+
     private CompletableFuture<Void> pauseWriter(ProfileStore profiles) throws ReflectiveOperationException {
         var gate = new CompletableFuture<Void>();
         var writer = ProfileStore.class.getDeclaredField("writer");
@@ -54,6 +60,112 @@ class LocalRegistrationTest {
             assertThrows(IOException.class, () -> open(name));
         assertThrows(IOException.class, () -> LocalRegistration.open(world, new UUID(0, 0), "MineBot"));
         assertTrue(Files.notExists(world.resolve("minebot")));
+    }
+
+    @Test void legacyAddCannotBypassTheDefaultSingleSlot() throws IOException {
+        Path file = open("MineBot");
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(file, profiles);
+            assertThrows(IllegalArgumentException.class, () -> registry.addLocal(owner));
+            assertEquals(List.of("MineBot"), List.copyOf(registry.localRoster(owner).values()));
+        }
+    }
+
+    @Test void emptyHostCanDisableFirstJoinAndLaterChooseANonDefaultName() throws IOException {
+        Path file = LocalRegistration.prepare(world, owner);
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(file, profiles);
+            assertTrue(registry.roster(owner).isEmpty());
+            assertTrue(registry.canCreate(owner));
+            assertFalse(registry.canCreate(UUID.randomUUID()));
+            registry.setLimit(owner, 0).toCompletableFuture().join();
+            assertThrows(IllegalArgumentException.class, () -> registry.create(owner, "MineBot"));
+        }
+        assertThrows(IOException.class, () -> open("MineBot"));
+        assertThrows(IOException.class, () -> LocalRegistration.prepare(world, UUID.randomUUID()));
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(file, profiles);
+            assertTrue(registry.roster(owner).isEmpty());
+            assertEquals(0, registry.limit(owner));
+            registry.resetLimit(owner).toCompletableFuture().join();
+            var first = registry.create(owner, "stop").toCompletableFuture().join();
+            assertEquals(List.of(first), registry.resolve(owner, "stop"));
+            assertThrows(IllegalArgumentException.class, () -> registry.create(owner, "Nova"));
+        }
+        assertEquals(file, open("stop"));
+        assertThrows(IOException.class, () -> open("MineBot"));
+    }
+
+    @Test void pendingSlotIsExclusiveAndInvalidatedByAConcurrentReduction() throws Exception {
+        Path file = open("MineBot");
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = twoSlots(file, profiles);
+            var gate = pauseWriter(profiles);
+            CompletableFuture<BotId> adding;
+            CompletableFuture<Void> lowering;
+            try {
+                adding = registry.create(owner, "Atlas").toCompletableFuture();
+                assertThrows(IllegalArgumentException.class, () -> registry.create(owner, "River"));
+                lowering = registry.setLimit(owner, 1).toCompletableFuture();
+                assertThrows(IllegalArgumentException.class, () -> registry.create(owner, "Echo"));
+            } finally {
+                gate.complete(null);
+            }
+            assertThrows(CompletionException.class, adding::join);
+            lowering.join();
+            assertEquals(List.of("MineBot"), List.copyOf(registry.localRoster(owner).values()));
+        }
+        assertThrows(IOException.class, () -> open("Atlas"));
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = twoSlots(file, profiles);
+            registry.create(owner, "Atlas").toCompletableFuture().join();
+            assertEquals(List.of("MineBot", "Atlas"), List.copyOf(registry.localRoster(owner).values()));
+        }
+    }
+
+    @Test void legacyPairMigrationPinsOrderAndKeepsMetadataAndBody() throws IOException {
+        Path file = open("MineBot");
+        var first = loggedOut(file);
+        var marker = file.resolveSibling(first.body() + ".state");
+        var original = Files.readAllBytes(marker);
+        var second = new BotId(UUID.fromString("12345678-abcd-4eee-8abc-111111111111"));
+        Files.writeString(file, """
+            {"schema":1,"game":"%s","dataVersion":%d,"bots":[
+            {"world":"%s","owner":"%s","id":"%s","body":"%s","name":"%s","camp":"@owner"},
+            {"world":"%s","owner":"%s","id":"%s","body":"12345678-abcd-8eee-8abc-111111111111",
+            "name":"MB-12345678abcd4","camp":"@owner","default":"Nova"}]}
+            """.formatted(SharedConstants.getCurrentVersion().id(), SharedConstants.getCurrentVersion().dataVersion().version(),
+                    world.getFileName(), owner, first.id().value(), first.body(), first.name(),
+                    world.getFileName(), owner, second.value()));
+        var metadata = file.resolveSibling("profiles.json");
+        Files.writeString(metadata, """
+             {"profiles":[{"id":"%s","alias":"Atlas","skin":"Copper"},{"id":"%s","alias":"Luna","skin":null}]}
+             """.formatted(first.id().value(), second.value()));
+        var before = Files.readAllBytes(metadata);
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(open("Atlas"), profiles);
+            assertEquals(List.of(first.id(), second), registry.roster(owner));
+            assertTrue(registry.frozen(owner, second));
+            assertFalse(registry.frozen(owner, first.id()));
+            assertEquals("Copper", profiles.get(first.id()).skin());
+        }
+        assertArrayEquals(before, Files.readAllBytes(metadata));
+        var migrated = ProfileStore.readObject(file);
+        var bots = migrated.getAsJsonArray("bots");
+        bots.add(bots.remove(0));
+        Files.writeString(file, migrated.toString());
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(open("Luna"), profiles);
+            assertEquals(List.of(first.id(), second), registry.roster(owner));
+            registry.setLimit(owner, 3).toCompletableFuture().join();
+            assertFalse(registry.frozen(owner, second));
+            assertEquals("Luna", registry.displayName(owner, second));
+            assertThrows(IllegalArgumentException.class, () -> registry.create(owner, "ＮＯＶＡ"));
+            var third = registry.create(owner, "Echo").toCompletableFuture().join();
+            assertEquals(List.of(first.id(), second, third), registry.roster(owner));
+        }
+        assertArrayEquals(original, Files.readAllBytes(marker));
+        assertEquals(file, open("Echo"));
     }
 
     @Test void reopenRetainsId() throws IOException {
@@ -174,7 +286,7 @@ class LocalRegistrationTest {
         assertThrows(IOException.class, () -> open(internal));
         Files.writeString(metadata, original);
         try (var profiles = ProfileStore.open(world)) {
-            registry(file, profiles).addLocal(owner).toCompletableFuture().join();
+            twoSlots(file, profiles).addLocal(owner).toCompletableFuture().join();
         }
         var pair = ProfileStore.readObject(metadata);
         pair.getAsJsonArray("profiles").get(0).getAsJsonObject().addProperty("alias", internal);
@@ -222,7 +334,7 @@ class LocalRegistrationTest {
         var texture = new ProfileStore.Texture(UUID.randomUUID(), "value", "signature");
         BotRegistry.Binding second;
         try (var profiles = ProfileStore.open(world)) {
-            var registry = registry(file, profiles);
+            var registry = twoSlots(file, profiles);
             profiles.saveTexture(first.id(), "Copper", texture);
             registry.rename(owner, first.id(), "Atlas");
             var gate = pauseWriter(profiles);
@@ -269,9 +381,9 @@ class LocalRegistrationTest {
 
     @Test void collisionOrForeignSaveFailsClosed() throws IOException {
         Path file = open("MineBot");
-        byte[] before = Files.readAllBytes(file);
         try (var profiles = ProfileStore.open(world)) {
-            var registry = registry(file, profiles);
+            var registry = twoSlots(file, profiles);
+            byte[] before = Files.readAllBytes(file);
             var first = registry.resolve(owner, "MineBot").getFirst();
             registry.rename(owner, first, "Ｎｏｖａ");
             assertThrows(IllegalArgumentException.class, () -> registry.addLocal(owner));
@@ -306,7 +418,7 @@ class LocalRegistrationTest {
     @Test void activeFirstIsNotReopenedByAppend() throws IOException {
         Path file = open("MineBot");
         try (var profiles = ProfileStore.open(world)) {
-            var registry = registry(file, profiles);
+            var registry = twoSlots(file, profiles);
             var first = registry.binding(owner, registry.resolve(owner, "MineBot").getFirst());
             var save = new BodySave(world, first);
             var claim = save.claim();
@@ -324,7 +436,7 @@ class LocalRegistrationTest {
     void appendCallbackCanCloseAndDrainLaterWrites(boolean edit) throws Exception {
         Path file = open("MineBot");
         var profiles = ProfileStore.open(world);
-        var registry = registry(file, profiles);
+        var registry = twoSlots(file, profiles);
         var gate = pauseWriter(profiles);
         var added = registry.addLocal(owner);
         var ready = edit ? added.thenAccept(id -> profiles.save(id, "Luna", null)) : added;
@@ -340,9 +452,9 @@ class LocalRegistrationTest {
 
     @Test void queuedAddCannotCreateCompanionAfterCloseStarts() throws Exception {
         Path file = open("MineBot");
-        byte[] original = Files.readAllBytes(file);
         var profiles = ProfileStore.open(world);
-        var registry = registry(file, profiles);
+        var registry = twoSlots(file, profiles);
+        byte[] original = Files.readAllBytes(file);
         var first = registry.resolve(owner, "MineBot").getFirst();
         var gate = pauseWriter(profiles);
         var adding = registry.addLocal(owner).toCompletableFuture();
@@ -397,6 +509,7 @@ class LocalRegistrationTest {
             assertEquals("MineBot", roster.get(first));
             assertEquals(List.of(first), registry.resolve(owner, "Atlas"));
             blocked.add("Nova");
+            registry.setLimit(owner, 2).toCompletableFuture().join();
             assertThrows(IllegalArgumentException.class, () -> registry.addLocal(owner));
             assertThrows(IllegalArgumentException.class, () -> registry.renameLocal(owner, first, "Nova"));
             blocked.add(registry.binding(owner, first).name());
@@ -408,7 +521,7 @@ class LocalRegistrationTest {
     @Test void combinedProfileLimitIncludesTextureAndBothAliases() throws IOException {
         Path file = open("MineBot");
         try (var profiles = ProfileStore.open(world)) {
-            var registry = registry(file, profiles);
+            var registry = twoSlots(file, profiles);
             var first = registry.resolve(owner, "MineBot").getFirst();
             var second = registry.addLocal(owner).toCompletableFuture().join();
             registry.rename(owner, first, "星".repeat(11_000));

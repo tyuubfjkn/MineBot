@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.BooleanSupplier;
 import org.slf4j.LoggerFactory;
 import static java.nio.file.StandardOpenOption.*;
 
@@ -40,16 +41,19 @@ public final class ProfileStore implements AutoCloseable {
     private boolean tickBound;
     private boolean routingFailed;
     private boolean closed;
-    private List<Binding> local = List.of();
+    private UUID host;
+    private OwnerLimits local;
     private boolean adding;
 
     /** Blocking startup IO. One active writer is allowed per save directory across processes. */
     public static ProfileStore open(Path worldRoot) throws IOException {
         Path directory = Files.createDirectories(worldRoot.resolve("minebot"));
-        var lock = FileChannel.open(directory.resolve("profiles.lock"), CREATE, WRITE);
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Invalid world directory");
+        var lock = FileChannel.open(directory.resolve("profiles.lock"), CREATE, WRITE, LinkOption.NOFOLLOW_LINKS);
         try {
             if (lock.tryLock() == null) throw new IOException("World profiles already open");
             Path file = directory.resolve("profiles.json");
+            if (Files.isSymbolicLink(file)) throw new IOException("Invalid world profiles");
             JsonArray rows;
             try {
                 rows = readRows(file, "profiles");
@@ -106,37 +110,34 @@ public final class ProfileStore implements AutoCloseable {
         return appearance(row, alias == null ? null : BotRegistry.alias(alias));
     }
 
-    synchronized void bindLocal(Path config, List<Binding> bindings, Map<BotId, Profile> expected) throws IOException {
+    Path world() { return file.toAbsolutePath().normalize().getParent().getParent(); }
+
+    synchronized void bindLocal(Path config, UUID owner, OwnerLimits limits, Map<BotId, Profile> expected) throws IOException {
         if (!config.equals(file.toAbsolutePath().normalize().resolveSibling(LocalRegistration.FILE))
-                || closed || !local.isEmpty() || !quarantined.isEmpty() || !current.equals(expected))
+                || closed || local != null || !quarantined.isEmpty() || !current.equals(expected))
             throw new IOException("Local profiles do not match this world");
-        local = bindings;
+        host = owner;
+        local = limits;
     }
 
-    synchronized CompletionStage<Void> appendLocal(Binding next) {
-        if (adding || local.size() != 1 || failed()) throw new IllegalArgumentException("Cannot add companion");
-        var first = local.getFirst();
-        var pair = List.of(first, next);
-        var proposed = Map.of(first.id(), get(first.id()), next.id(), DEFAULT);
-        LocalRegistration.checkProfiles(pair, proposed);
-        adding = true;
+    @FunctionalInterface
+    interface Change { void write() throws IOException; }
+
+    /** Both permissions and registration commits share the profile writer and shutdown barrier. */
+    synchronized CompletionStage<Void> membership(boolean append, Change change) {
+        if (closed || failed() || append && adding) throw new IllegalArgumentException("Cannot change registration");
+        if (append) adding = true;
         var commit = tail.thenRunAsync(() -> {
             synchronized (this) {
                 if (closed) throw new IllegalStateException("World profiles closed");
             }
             try {
-                LocalRegistration.append(file.toAbsolutePath().normalize().getParent().getParent(), pair, proposed);
+                change.write();
             } catch (IOException ex) {
                 throw new UncheckedIOException(ex);
             }
-            synchronized (this) {
-                positions.put(next.id(), rows.size());
-                rows.add(row(next.id(), DEFAULT));
-                current.put(next.id(), DEFAULT);
-                local = pair;
-            }
         }, writer).whenComplete((ok, error) -> {
-            synchronized (this) { adding = false; }
+            if (append) synchronized (this) { adding = false; }
         });
         // Rejecting an append must not disable the original companion. Preserve any pre-existing
         // failed profile write, and make close() drain this attempt before releasing the lock.
@@ -147,6 +148,23 @@ public final class ProfileStore implements AutoCloseable {
         // A synchronous continuation may enqueue another save and immediately close the store.
         // Publish only after the drain marker completes, off the writer that must run that save.
         return tail.thenComposeAsync(ignored -> commit).minimalCompletionStage();
+    }
+
+    synchronized boolean writable() { return !closed && !failed(); }
+
+    /** Only the writer sees the exact disk generation. Later in-memory edits may already be queued. */
+    void commitLocal(OwnerLimits after, BooleanSupplier authorized) throws IOException {
+        var before = local;
+        LocalRegistration.commit(world(), host, before, after, rows, authorized);
+        synchronized (this) {
+            if (after.registrations().size() > before.registrations().size()) {
+                BotId id = after.registrations().getLast().id();
+                positions.put(id, rows.size());
+                rows.add(row(id, DEFAULT));
+                current.put(id, DEFAULT);
+            }
+            local = after;
+        }
     }
 
     static JsonArray readRows(Path file, String field) throws IOException {
@@ -235,10 +253,10 @@ public final class ProfileStore implements AutoCloseable {
                 || skin.codePoints().anyMatch(c -> Character.getType(c) == Character.SURROGATE)))
             throw new IllegalArgumentException("Invalid skin");
         var next = new Profile(alias == null ? null : BotRegistry.alias(alias), skin, texture);
-        if (!local.isEmpty()) {
+        if (local != null) {
             var proposed = new HashMap<>(current);
             proposed.put(id, next);
-            LocalRegistration.checkProfiles(local, proposed);
+            LocalRegistration.checkProfiles(local.registrations(), proposed);
         }
         // The in-memory value can precede its atomic move. Never borrow a different bot's receipt.
         if (next.equals(old)) return receipts.getOrDefault(id, CompletableFuture.completedStage(null));
@@ -286,7 +304,7 @@ public final class ProfileStore implements AutoCloseable {
     }
 
     private void persist(BotId id, Profile next) throws IOException {
-        if (!local.isEmpty()) LocalRegistration.requireUnchanged(file, local, document(rows));
+        if (local != null) LocalRegistration.requireUnchanged(file, host, local, document(rows));
         var row = row(id, next);
         Integer position = positions.putIfAbsent(id, rows.size());
         if (position == null) rows.add(row);
