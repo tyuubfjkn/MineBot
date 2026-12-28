@@ -31,6 +31,7 @@ import net.minecraft.world.level.block.RespawnAnchorBlock;
 import net.minecraft.world.level.block.state.properties.BedPart;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.gamerules.GameRules;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.storage.LevelData;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.AABB;
@@ -291,8 +292,11 @@ public final class RestoreTest {
         var server = level.getServer();
         var originalSpawn = server.getRespawnData();
         int originalRadius = rules.get(GameRules.RESPAWN_RADIUS);
-        // Vanilla's world-spawn finder selects the top surface. Keep this point above the test ceiling.
-        var worldPoint = camp.east().above(48);
+        // Vanilla selects the top surface. Build our own temporary floor above any elevated
+        // course from an earlier batch in this column before checking the exact spawn point.
+        var column = camp.east();
+        int surface = level.getHeight(Heightmap.Types.WORLD_SURFACE, column.getX(), column.getZ());
+        var worldPoint = column.above(Math.max(48, surface + 1 - column.getY()));
         sequence.thenExecute(() -> {
             // A temporarily occupied world spawn must not overlap the owner.
             var originalFloor = level.getBlockState(worldPoint.below());

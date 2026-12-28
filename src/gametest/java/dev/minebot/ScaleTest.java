@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.StringJoiner;
@@ -27,6 +28,7 @@ import net.minecraft.world.entity.Mob;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.storage.LevelData;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
@@ -76,12 +78,13 @@ public final class ScaleTest {
             return;
         }
         test.assertTrue(server instanceof GameTestServer, "Requires an isolated GameTest server");
-        // Other exclusive batches share the save. Keep clear of their elevated courses.
+        // The arena sits above the automatic structure reset. A leftover floor changes the
+        // top surface used for world respawns in later batches of this same GameTest save.
         center = test.absolutePos(new BlockPos(16, 110, 16)).immutable();
         var min = center.offset(-14, -1, -5);
         var max = center.offset(14, -1, 17);
-        for (var pos : BlockPos.betweenClosed(min, max))
-            test.getLevel().setBlockAndUpdate(pos, Blocks.STONE.defaultBlockState());
+        var level = test.getLevel();
+        var original = new LinkedHashMap<BlockPos, BlockState>();
         boolean authenticated = server.usesAuthentication();
         boolean whitelisted = server.isUsingWhitelist();
         boolean enforced = server.isEnforceWhitelist();
@@ -89,8 +92,17 @@ public final class ScaleTest {
             server.setEnforceWhitelist(enforced);
             server.setUsingWhitelist(whitelisted);
             server.setUsesAuthentication(authenticated);
+            original.forEach(level::setBlockAndUpdate);
         };
         try {
+            for (var pos : BlockPos.betweenClosed(min, max)) {
+                original.put(pos.immutable(), level.getBlockState(pos));
+                level.setBlockAndUpdate(pos, Blocks.STONE.defaultBlockState());
+            }
+            for (int i = -8; i <= 8; i++) {
+                var cell = center.offset(i, 0, -4);
+                original.put(cell, level.getBlockState(cell));
+            }
             server.setUsesAuthentication(true);
             server.setUsingWhitelist(true);
             server.setEnforceWhitelist(true);
