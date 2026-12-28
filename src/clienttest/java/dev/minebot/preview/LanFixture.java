@@ -4,6 +4,7 @@ import com.mojang.authlib.GameProfile;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.embedded.EmbeddedChannel;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.network.Connection;
@@ -44,22 +45,23 @@ final class LanFixture {
         return controls().getMethod("snapshot", ServerPlayer.class).invoke(null, player);
     }
 
-    private static void act(ServerPlayer player, String action, String value) throws ReflectiveOperationException {
-        controls().getMethod("act", ServerPlayer.class, String.class, int.class, String.class)
-                .invoke(null, player, action, 0, value);
+    private static Object zone(ServerPlayer host) throws ReflectiveOperationException {
+        Object manager = ((Optional<?>) Class.forName("dev.minebot.MineBot").getMethod("sessions", MinecraftServer.class)
+                .invoke(null, host.level().getServer())).orElseThrow();
+        return manager.getClass().getMethod("workZone").invoke(manager);
     }
 
-    private static String work(ServerPlayer host) throws ReflectiveOperationException {
-        var state = panel(host);
-        return (String) state.getClass().getMethod("work").invoke(state);
+    static String work(ServerPlayer host) throws ReflectiveOperationException {
+        var area = zone(host);
+        return (String) area.getClass().getMethod("status", ServerPlayer.class).invoke(area, host);
     }
 
     static void allowWork(ServerPlayer host) throws ReflectiveOperationException {
         check(work(host).equals("Off"), "work permit carried across worlds");
-        act(host, "preview", "");
-        var preview = work(host);
-        check(preview.startsWith("Preview"), "work preview missing");
-        act(host, "confirm", preview);
+        var area = zone(host);
+        area.getClass().getMethod("preview", ServerPlayer.class).invoke(area, host);
+        check(work(host).startsWith("Preview"), "work preview missing");
+        area.getClass().getMethod("confirm", ServerPlayer.class).invoke(area, host);
         check(work(host).startsWith("Active"), "work permit missing");
     }
 
@@ -91,12 +93,14 @@ final class LanFixture {
                 "guest did not join via the normal callback");
         check(guest.permissions().hasPermission(Permissions.COMMANDS_MODERATOR), "guest cheats unavailable");
         check(panel(guest) == null, "guest acquired host controls");
-        act(guest, "preview", "");
-        act(guest, "rename", "Stolen");
+        for (String tail : List.of("work preview", "rename MineBot Stolen", "limit " + host.nameAndId().name() + " 0",
+                "model setup", "stop all"))
+            guest.connection.handleChatCommand(new ServerboundChatCommandPacket("minebot " + tail));
+        check(Class.forName("dev.minebot.panel.PanelServer").getMethod("takeSetup", MinecraftServer.class)
+                .invoke(null, server) == null, "guest requested host model setup");
         check(work(host).equals("Off"), "guest opened work area");
         // Positive control through the exact same command packet path as the denied order.
         guest.connection.handleChatCommand(new ServerboundChatCommandPacket("give @s minecraft:apple 1"));
-        guest.connection.handleChatCommand(new ServerboundChatCommandPacket("ai MineBot {stop}"));
     }
 
     void leave(MinecraftServer server) {
@@ -109,10 +113,6 @@ final class LanFixture {
                 "missing guest leave callback");
         guest = null;
         link = null;
-    }
-
-    static void renameOffline(ServerPlayer host) throws ReflectiveOperationException {
-        act(host, "rename", "Orion");
     }
 
     private static void check(boolean condition, String reason) {

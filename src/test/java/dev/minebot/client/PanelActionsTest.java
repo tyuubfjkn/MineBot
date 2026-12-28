@@ -11,8 +11,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class PanelActionsTest {
     private static final PanelState.Entry BOT = new PanelState.Entry("小明", "Idle", true);
-    private static final PanelState LOCAL = new PanelState(true, false, List.of(BOT), "Off", "", List.of("Copper"));
-    private static final PanelState REMOTE = new PanelState(false, false, List.of(BOT), "", "", List.of());
+    private static final PanelState LOCAL = new PanelState(true, false, List.of(BOT), false, "Off", 10);
+    private static final PanelState REMOTE = PanelState.remote(List.of(BOT));
 
     @Test void rejectsForgedHostAndMissingOrChangedSession() {
         Object first = new Object();
@@ -25,44 +25,14 @@ class PanelActionsTest {
         assertTrue(PanelActions.allowed(first, first, REMOTE, false));
     }
 
-    @Test void emitsOnlyFixedCommandsForTheCurrentEntry() {
-        assertNull(PanelActions.command(null, 0, "小明", "follow", ""));
-        assertEquals("ai 小明 {follow}", PanelActions.command(REMOTE, 0, "小明", "follow", ""));
-        assertEquals("ai 小明 {stop}", PanelActions.command(REMOTE, 0, "小明", "stop", ""));
-        assertNull(PanelActions.command(REMOTE, 0, "小明", "rename", "Alex"));
-        assertNull(PanelActions.command(REMOTE, 0, "Alex", "join", ""));
-        assertNull(PanelActions.command(LOCAL, 0, "小明", "dig iron", ""));
-        assertNull(PanelActions.command(LOCAL, 0, "小明", "rename", "all"));
-        assertNull(PanelActions.command(LOCAL, 0, "小明", "rename", "A} {stop"));
-        assertEquals("ai 小明 {rename 晨星}", PanelActions.command(LOCAL, 0, "小明", "rename", "晨星"));
-        assertEquals("ai 小明 {skin set Copper}", PanelActions.command(LOCAL, 0, "小明", "skin set", "Copper"));
-        assertNull(PanelActions.command(LOCAL, 0, "小明", "skin set", "Other"));
-        var blank = new PanelState(true, false, List.of(), "Off", "", List.of());
-        assertEquals("ai Atlas {join}", PanelActions.command(blank, 0, "Atlas", "join", ""));
-        assertNull(PanelActions.command(blank, 0, "all", "join", ""));
-        assertNull(PanelActions.command(blank, 0, "Atlas", "follow", ""));
-    }
-
-    @Test void confirmsOnlyTheDisplayedLocalPreview() {
-        var preview = new PanelState(true, false, List.of(BOT),
-                "Preview · 10 min after confirmation · #7 · here", "", List.of());
-        assertFalse(PanelActions.canConfirm(REMOTE, ""));
-        assertFalse(PanelActions.canConfirm(LOCAL, "Off"));
-        assertFalse(PanelActions.canConfirm(null, "Preview here"));
-        assertFalse(PanelActions.canConfirm(preview, "Preview · 10 min after confirmation · #7 · elsewhere"));
-        assertFalse(PanelActions.canConfirm(preview, "Preview · 10 min after confirmation · #6 · here"));
-        assertTrue(PanelActions.canConfirm(preview, "Preview · 10 min after confirmation · #7 · here"));
-        var malformed = new PanelState(true, false, List.of(BOT), "Previewing", "", List.of());
-        assertFalse(PanelActions.canConfirm(malformed, "Previewing"));
-    }
-
-    @Test void pendingJoinAndOfflineRepairCannotBeUsedToSendAnOrder() {
-        var pending = new PanelState(true, false, List.of(), "Off", "Off", List.of(), PanelState.Mode.PREPARING);
-        assertNull(PanelActions.command(pending, 0, "MineBot", "join", ""));
-        var entry = new PanelState.Entry("MB-123456789abc4", "Unavailable", false);
-        var repair = new PanelState(true, false, List.of(entry), "Off", "Off", List.of(), PanelState.Mode.RENAME_ONLY);
-        assertNull(PanelActions.command(repair, 0, entry.name(), "join", ""));
-        assertNull(PanelActions.command(repair, 0, entry.name(), "skin reset", ""));
+    @Test void emergencyNeverInterpolatesRemoteNamesAndCannotBeSentFromAHostSnapshot() {
+        var entry = new PanelState.Entry("name {command}", "bad", true);
+        assertEquals("minebot stop all", PanelActions.remoteStop(PanelState.remote(List.of(entry))));
+        assertNull(PanelActions.remoteStop(LOCAL));
+        assertNull(PanelActions.remoteStop(null));
+        assertNull(PanelActions.remoteStop(PanelState.remote(List.of())));
+        assertFalse(PanelActions.canStop(new PanelState(true, false, List.of(), false, "Off", 10)));
+        assertTrue(PanelActions.canStop(new PanelState(true, false, List.of(), true, "Off", 10)));
     }
 
     @Test void modelReviewValidatesTargetAndBudgetBeforeEnabling() {
@@ -75,47 +45,21 @@ class PanelActionsTest {
         assertTrue(PanelActions.review(url, "demo", "test", "1000"));
     }
 
-    @Test void aDraftOrFailedReviewCannotChargeThePreviouslyEnabledService() {
-        var active = new PanelState(true, false, List.of(BOT), "Off",
-                "Enabled · 4 left · Configured, unverified", List.of());
-        assertTrue(PanelActions.canTest(active, "", "", "", ""));
-        String b = "https://b.invalid/v1";
-        assertFalse(PanelActions.canTest(active, b, "", "", ""));
-        assertFalse(PanelActions.canTest(active, "", "model-b", "", ""));
-        assertFalse(PanelActions.canTest(active, "", "", "***", ""));
-        assertFalse(PanelActions.canTest(active, "", "", "", "2"));
-        assertFalse(PanelActions.review(b, "model-b", "abc", "0"));
-        assertFalse(PanelActions.canTest(active, b, "model-b", "***", "0"));
-        assertTrue(PanelActions.canDisable(active));
-        assertTrue(PanelActions.review(b, "model-b", "abc", "2"));
-        assertFalse(PanelActions.canTest(active, b, "model-b", "***", "2"));
-        assertTrue(PanelActions.canTest(active, "", "", "", ""));
+    @Test void setupShowsConnectionStateEvenWhenCommandStatusIncludesUsageAndInterval() {
+        assertEquals(Component.translatable("minebot.model.off"),
+                PanelActions.modelText("Off · Used 1 / 10 · Remaining 9 · Interval 10s"));
+        assertEquals(Component.translatable("minebot.model.enabled", "9", Component.translatable("minebot.model.testing")),
+                PanelActions.modelText("Enabled · 9 left · Testing · Used 1 / 10 · Remaining 9 · Interval 10s"));
     }
 
-    @Test void testRequiresActiveLocalServiceWithQuotaAtClickTime() {
-        assertFalse(PanelActions.canTest(null, "", "", "", ""));
-        assertFalse(PanelActions.canDisable(null));
-        assertFalse(PanelActions.canDisable(REMOTE));
-        assertTrue(PanelActions.canDisable(new PanelState(true, false, List.of(BOT), "Off", "Starting", List.of())));
-        assertFalse(PanelActions.canTest(new PanelState(false, false, List.of(BOT), "",
-                "Enabled · 1 left · Last request succeeded", List.of()), "", "", "", ""));
-        for (String status : List.of("Off", "Starting", "Enabled", "Enabled · 0 left · Last request succeeded",
-                "Enabled · 1 left · Testing")) {
-            var current = new PanelState(true, false, List.of(BOT), "Off", status, List.of());
-            assertFalse(PanelActions.canTest(current, "", "", "", ""), status);
-        }
-    }
-
-    @Test void translatesStateWithoutChangingTheWorkScopeOrModelQuota() {
-        String scope = "minecraft:overworld (-1, 62, 32) X -17..15 · 小明, Nova";
-        assertEquals(Component.translatable("minebot.work.preview", "#7 · " + scope),
-                PanelActions.workText("Preview · 10 min after confirmation · #7 · " + scope));
-        assertEquals(Component.translatable("minebot.work.active", "593", scope),
-                PanelActions.workText("Active · 593s left · " + scope));
-        assertEquals(Component.translatable("minebot.model.enabled", "4", Component.translatable("minebot.model.testing")),
-                PanelActions.modelText("Enabled · 4 left · Testing"));
-        assertEquals(Component.translatable("minebot.model.off"), PanelActions.modelText("Off"));
-        assertEquals(Component.translatable("minebot.work.off"), PanelActions.workText("Off"));
+    @Test void changingTheEndpointDiscardsTheMaskedDraft() {
+        var key = secretField();
+        key.insertText("canary");
+        key.endpointChanged("https://a.invalid", "https://a.invalid");
+        assertEquals("******", key.getValue());
+        key.endpointChanged("https://a.invalid", "https://b.invalid");
+        assertTrue(key.secret().isEmpty());
+        assertTrue(key.getValue().isEmpty());
     }
 
     @Test void pauseButtonAvoidsVisibleWidgetsEvenWhenDisabled() {

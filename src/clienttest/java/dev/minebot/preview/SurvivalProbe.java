@@ -26,6 +26,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ServerboundChatCommandPacket;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.Permissions;
@@ -71,7 +72,6 @@ public final class SurvivalProbe implements ClientModInitializer {
     private ServerPlayer bot;
     private BlockPos start, ore, lip;
     private int breaks, uses;
-    private String preview;
 
     @Override
     public void onInitializeClient() {
@@ -149,11 +149,11 @@ public final class SurvivalProbe implements ClientModInitializer {
                 if (renamedPanel != null) {
                     checkButtons(mc);
                     renamedPanel = null;
-                    mc.getConnection().sendCommand("ai Atlas! {resetname}");
+                    mc.getConnection().sendCommand("minebot resetname Atlas!");
                 }
                 if (outbound == null) return;
                 replies = "";
-                mc.getConnection().sendCommand("ai MineBot {" + outbound + "}");
+                mc.getConnection().sendCommand("minebot " + outbound);
                 outbound = null;
                 return;
             }
@@ -183,12 +183,10 @@ public final class SurvivalProbe implements ClientModInitializer {
                 ProbeApi.rules(server).set(GameRules.SPAWN_MOBS, false, server);
                 // Capture immutable snapshots in one callback, before the loader can win a tick race.
                 idlePanel = snapshot();
-                Class.forName("dev.minebot.MineBot").getMethod("handleLocal", ServerPlayer.class, String.class)
-                        .invoke(null, host, "MineBot {join}");
+                host.connection.handleChatCommand(new ServerboundChatCommandPacket("minebot join MineBot"));
                 preparingPanel = snapshot();
-                Class.forName(PANEL).getMethod("act", ServerPlayer.class, String.class, int.class, String.class)
-                        .invoke(null, host, "stop", -1, "");
-                until("preparation cancelled", () -> replies.contains("Companion join cancelled."));
+                Class.forName(PANEL).getMethod("emergency", ServerPlayer.class).invoke(null, host);
+                until("preparation cancelled", () -> replies.contains("Companion request cancelled."));
                 command("join");
                 until("companion joined", () -> bot != null && bot.tickCount >= 5);
                 command("rename Atlas!", "Companion name set to Atlas!");
@@ -229,7 +227,9 @@ public final class SurvivalProbe implements ClientModInitializer {
     }
 
     private void command(String order, String... receipts) {
-        then("/ai MineBot {" + order + "}", () -> outbound = order);
+        var parts = order.split(" ", 2);
+        String tail = parts[0].equals("work") ? order : parts[0] + " MineBot" + (parts.length == 2 ? " " + parts[1] : "");
+        then("/minebot " + tail, () -> outbound = tail);
         for (String receipt : receipts) until("received " + receipt, () -> replies.contains(receipt));
     }
 
@@ -240,8 +240,7 @@ public final class SurvivalProbe implements ClientModInitializer {
     }
 
     private String work() throws ReflectiveOperationException {
-        Object panel = snapshot();
-        return (String) panel.getClass().getMethod("work").invoke(panel);
+        return LanFixture.work(host);
     }
 
     // The probe has no compile-time dependency on MineBot. Build native widgets on the client thread.
@@ -268,27 +267,26 @@ public final class SurvivalProbe implements ClientModInitializer {
         boolean idle = enabled(home(mc, idlePanel), "stop_all");
         boolean preparing = enabled(home(mc, preparingPanel), "stop_all");
         var renamed = home(mc, renamedPanel);
-        var actions = List.of("leave", "status", "follow", "wait").stream()
-                .filter(key -> enabled(renamed, key)).toList();
-        log("Stop everyone idle=" + idle + " preparing=" + preparing + " Atlas! orders=" + actions);
-        check(!idle && preparing && actions.isEmpty() && enabled(renamed, "stop") && enabled(renamed, "stop_all"),
+        var actions = renamed.children().stream().filter(Button.class::isInstance).count();
+        log("Stop everyone idle=" + idle + " preparing=" + preparing + " Atlas! controls=" + actions);
+        check(!idle && preparing && actions == 5 && enabled(renamed, "help") && enabled(renamed, "stop_all"),
                 "unexpected panel controls");
     }
 
     private void area(String action) {
-        then("area " + action, () -> {
-            Class.forName(PANEL).getMethod("act", ServerPlayer.class, String.class, int.class, String.class)
-                    .invoke(null, host, action, 0, action.equals("confirm") ? preview : "");
+        String setting = action.equals("revoke") ? "off" : action;
+        command("work " + setting, switch (setting) {
+            case "preview" -> "Preview · ";
+            case "confirm" -> "Active · ";
+            default -> "Work area closed.";
+        });
+        then("area " + setting, () -> {
             String status = work();
             log("area " + status);
-            if (action.equals("revoke")) {
-                check(status.equals("Off"), "area still active");
-            } else {
-                if (action.equals("preview")) preview = status;
-                check(status.startsWith(action.equals("preview") ? "Preview · " : "Active · ")
-                        && status.contains("minecraft:overworld (" + start.below().toShortString() + ")")
-                        && status.endsWith("MineBot"), "unexpected area " + status);
-            }
+            if (setting.equals("off")) check(status.equals("Off"), "area still active");
+            else check(status.startsWith(setting.equals("preview") ? "Preview · " : "Active · ")
+                    && status.contains("minecraft:overworld (" + start.below().toShortString() + ")")
+                    && status.endsWith("MineBot"), "unexpected area " + status);
         });
     }
 
@@ -307,7 +305,7 @@ public final class SurvivalProbe implements ClientModInitializer {
         standBot(start.east(2));
         moveHost(Vec3.atBottomCenterOf(start));
         aim(ore);
-        command("attack", "I cannot attack players or creatures.");
+        command("attack", "/minebot help");
         command("mine iron 2", DENIED);
         area("preview");
         command("mine iron 2", DENIED);
@@ -358,7 +356,7 @@ public final class SurvivalProbe implements ClientModInitializer {
             check(host.gameMode() == GameType.SURVIVAL, "survival restore rejected");
             Object panel = snapshot();
             String model = (String) panel.getClass().getMethod("model").invoke(panel);
-            check(work().equals("Off") && model.equals("Off"), "retained grants " + work() + " / " + model);
+            check(work().equals("Off") && model.startsWith("Off"), "retained grants " + work() + " / " + model);
             Object follow = Class.forName("dev.minebot.task.Step").getConstructor(String.class, String.class, int.class)
                     .newInstance("follow", "owner", 0);
             check(!(boolean) slot.getClass().getMethod("accept", ticket.getClass(), List.class)
@@ -379,7 +377,7 @@ public final class SurvivalProbe implements ClientModInitializer {
         command("mine iron 2", "Mining up to 2 iron ore.", "stone pickaxe or better");
         command("resume", "stone pickaxe or better");
         then("supply one pickaxe", () -> bot.getInventory().setItem(14, new ItemStack(Items.STONE_PICKAXE)));
-        until("supplied, awaiting explicit resume", () -> replies.contains("Ready. Use /ai MineBot {resume}."));
+        until("supplied, awaiting explicit resume", () -> replies.contains("Ready. Use /minebot resume MineBot."));
         then("no automatic mining", () -> check(breaks == 0 && bot.getInventory().getItem(14).getDamageValue() == 0,
                 "mined before resume"));
         command("resume", "Mining finished. Mined 2 of 2. Collected 2 items.");
@@ -434,10 +432,10 @@ public final class SurvivalProbe implements ClientModInitializer {
         command("resume", "No task is paused for supplies.");
         command("bridge 3", "Paused for cobblestone.");
         then("supply last stone", () -> bot.getInventory().setItem(15, new ItemStack(Items.COBBLESTONE)));
-        until("bridge refill ready", () -> replies.contains("Ready. Use /ai MineBot {resume}."));
+        until("bridge refill ready", () -> replies.contains("Ready. Use /minebot resume MineBot."));
         command("confirm", NO_PREVIEW);
         String span = "Bridge east from (" + lip.east().toShortString() + ") to (" + lip.east(3).toShortString()
-                + "), 3 cobblestone. Use /ai MineBot {confirm}";
+                + "), 3 cobblestone. Use /minebot confirm MineBot";
         command("resume", span);
         command("status", "Awaiting confirmation", "Bridge 0/3");
         area("revoke");

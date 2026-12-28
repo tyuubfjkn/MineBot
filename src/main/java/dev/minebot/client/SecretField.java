@@ -18,6 +18,10 @@ final class SecretField extends SecretInput {
 
     String secret() { return secret; }
 
+    void endpointChanged(String previous, String current) {
+        if (!previous.equals(current)) setValue("");
+    }
+
     @Override public void setValue(String value) {
         secret = value.matches("[!-~]{0,4096}") ? value : "";
         super.setValue("*".repeat(secret.length()));

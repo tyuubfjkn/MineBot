@@ -1,6 +1,5 @@
 package dev.minebot.client;
 
-import dev.minebot.panel.HostControls;
 import dev.minebot.panel.PanelState;
 import java.util.List;
 import net.minecraft.client.gui.components.Button;
@@ -29,10 +28,12 @@ abstract class PanelPage extends PanelSurface {
         return Component.translatable("minebot." + key, args);
     }
 
+    boolean currentSession() { return true; }
+
     @Override final PanelState state() {
         if (invalidated) return null;
         var state = MineBotClient.current(minecraft, session);
-        if (state == null || initialized && state.lan() != lan) invalidated = true;
+        if (state == null || !currentSession() || initialized && state.lan() != lan) invalidated = true;
         return invalidated ? null : state;
     }
 
@@ -68,14 +69,6 @@ abstract class PanelPage extends PanelSurface {
         box.setHint(label(key));
         box.setMaxLength(max);
         return box;
-    }
-
-    final void host(String action, int index, String value) {
-        var current = state();
-        if (current == null || !current.host()) return;
-        // Queue urgent controls on the server before dismissing a real pause.
-        if (PanelConnection.onHost(session, player -> HostControls.act(player, action, index, value))
-                && !action.equals("preview")) ClientApi.setScreen(minecraft, null);
     }
 
     final void lines(Canvas g, List<FormattedCharSequence> lines, int y, int max) {

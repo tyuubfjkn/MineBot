@@ -6,12 +6,18 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PanelServerTest {
+    @Test void noSetupWithoutAnAuthorizedIntegratedPlayer() {
+        assertThrows(IllegalArgumentException.class, () -> PanelServer.openSetup(null));
+        assertNull(PanelServer.takeSetup(null));
+        assertFalse(PanelServer.currentSetup(null, null));
+    }
+
     @Test
     void onlyAnAuthorizedSubscriberGetsChangesAndOneClearOnRevocation() {
         var first = new PanelServer.Subscription();
         var second = new PanelServer.Subscription();
         var entry = new PanelState.Entry("MineBot", "idle", true);
-        var state = new PanelState(false, false, List.of(entry), "", "", List.of());
+        var state = PanelState.remote(List.of(entry));
         assertNull(first.change(null));
         assertEquals(state, first.change(state).state());
         assertNull(first.change(state));

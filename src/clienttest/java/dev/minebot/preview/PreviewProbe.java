@@ -17,7 +17,12 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.DeathScreen;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.PauseScreen;
+import net.minecraft.network.chat.Component;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.server.IntegratedServer;
@@ -52,6 +57,7 @@ public final class PreviewProbe implements ClientModInitializer {
     private enum Phase {
         TITLE, LOAD, TYPO, QUERY, JOIN, MOVE_HOST, FOLLOW, STATUS, STOP, SETTLE, REST,
         RENAME, SEED, LEAVE, OLD_ALIAS, REJOIN, REOPEN, RESTORE, VERIFY, FINISH,
+        SETUP, LIMIT, CREATE, TEAM, PAUSED, TEAM_STOP, FREEZE, THAW,
         INDIRECT, CANCEL, DUPLICATE, DAMAGE, DEATH, RESPAWN, KEEP_DEATH, KEEP_RESPAWN, RETURN_B, STATUS_B,
         STAND_NEAR, AIM, ACTIVE_TASK, BEFORE_LAN, LAN_STATUS, REAUTHORIZE, OLD_CONFIRM, FRESH_FOLLOW, FRESH_STATUS,
         VISIT, VISIT_STATUS, COLLISION, CONFLICT_JOIN, GUEST_GONE, RECOVER, RECOVER_JOIN,
@@ -61,11 +67,11 @@ public final class PreviewProbe implements ClientModInitializer {
 
     private enum Fixture {
         MOVE_HOST, SEED, DAMAGE, KILL, KEEP_KILL, STAND_NEAR, ALLOW_WORK, BRIDGE, BEFORE_LAN, REAUTHORIZE,
-        VISITOR, COLLIDE, DEPART, RECOVER, AIR, CLEARING, PORTAL, KILL_HOST, NETHER, BACK
+        VISITOR, COLLIDE, DEPART, AIR, CLEARING, PORTAL, KILL_HOST, NETHER, BACK
     }
     private record Bot(UUID id, Vec3 pos, float hp, int food, int diamonds, int cobble, boolean moving) {}
     private record Frame(MinecraftServer server, int tick, Vec3 host, Bot bot, int dropped, boolean cheats,
-                         boolean alive, ResourceKey<Level> dimension) {}
+                         boolean alive, ResourceKey<Level> dimension, int companions) {}
 
     private static final String A = "MineBotProbeA";
     private static final String B = "MineBotProbeB";
@@ -111,7 +117,8 @@ public final class PreviewProbe implements ClientModInitializer {
     private long started;
     private int sinceTick;
     private int rounds;
-    private UUID identity;
+    private volatile UUID identity;
+    private volatile boolean multiple;
     private UUID second;
     private String secondAlias = "MineBot";
     private volatile UUID departed;
@@ -175,7 +182,7 @@ public final class PreviewProbe implements ClientModInitializer {
     }
 
     private void command(Minecraft mc, String args, Phase next) {
-        send(mc, next, "ai " + args);
+        send(mc, next, "minebot " + args);
     }
 
     private void send(Minecraft mc, Phase next, String... commands) {
@@ -252,6 +259,14 @@ public final class PreviewProbe implements ClientModInitializer {
             Frame f = frame;
             if (f == null || mc.player == null || mc.level == null || mc.getConnection() == null
                     || mc.getSingleplayerServer() != f.server) return;
+            if (phase == Phase.SETUP && ProbeApi.screen(mc) != null) {
+                verifySetup(mc, ProbeApi.screen(mc));
+                return;
+            }
+            if (phase == Phase.PAUSED && ProbeApi.screen(mc) != null) {
+                if (mc.isPaused()) stopFromPanel(mc, ProbeApi.screen(mc));
+                return;
+            }
             if (ProbeApi.screen(mc) != null && !(phase == Phase.HOST_DEATH && ProbeApi.screen(mc) instanceof DeathScreen))
                 return;
             if (natural) runNatural(mc, f);
@@ -281,16 +296,16 @@ public final class PreviewProbe implements ClientModInitializer {
                 if (age < 15 || mc.player.tickCount < 10) return;
                 log("server survival cheats=" + f.cheats);
                 if (f.cheats && second == null) {
-                    send(mc, Phase.INDIRECT, "execute as @s run ai MineBot {join}");
-                } else if (f.cheats) command(mc, alias(f) + " {join}", Phase.RETURN_B);
-                else if (identity == null) command(mc, "MineBto {join}", Phase.TYPO);
-                else command(mc, "Atlas {join}", Phase.RESTORE);
+                    send(mc, Phase.INDIRECT, "execute as @s run minebot join MineBot");
+                } else if (f.cheats) command(mc, "join " + alias(f), Phase.RETURN_B);
+                else if (identity == null) command(mc, "join MineBto", Phase.TYPO);
+                else command(mc, "join Atlas", Phase.RESTORE);
             }
             case TYPO, QUERY -> {
                 check(b == null && Files.notExists(world.resolve("minebot")), "unrequested creation");
                 if (age < 10) return;
-                if (phase == Phase.TYPO) command(mc, "MineBot {status}", Phase.QUERY);
-                else command(mc, "MineBot {join}", Phase.JOIN);
+                if (phase == Phase.TYPO) command(mc, "status MineBot", Phase.QUERY);
+                else command(mc, "join MineBot", Phase.JOIN);
             }
             case JOIN -> {
                 if (b == null || !visible(mc, b, "")) return;
@@ -302,17 +317,17 @@ public final class PreviewProbe implements ClientModInitializer {
                 advance(Phase.MOVE_HOST);
             }
             case MOVE_HOST -> {
-                if (origin.distanceTo(f.host) > 9) command(mc, "MineBot {follow}", Phase.FOLLOW);
+                if (origin.distanceTo(f.host) > 9) command(mc, "follow MineBot", Phase.FOLLOW);
             }
             case FOLLOW -> {
                 if (b == null || origin.distanceTo(f.host) - b.pos.distanceTo(f.host) < 1
                         || !visible(mc, b, "Following")) return;
                 log("server approach=" + (origin.distanceTo(f.host) - b.pos.distanceTo(f.host)));
-                command(mc, "MineBot {status}", Phase.STATUS);
+                command(mc, "status MineBot", Phase.STATUS);
             }
             case STATUS -> {
                 if (replies.contains("HP ") && replies.contains("Food ") && replies.contains("Following"))
-                    command(mc, "MineBot {stop}", Phase.STOP);
+                    command(mc, "stop MineBot", Phase.STOP);
             }
             case STOP -> {
                 if (replies.toLowerCase(Locale.ROOT).contains("stopped")) advance(Phase.SETTLE);
@@ -326,7 +341,7 @@ public final class PreviewProbe implements ClientModInitializer {
             }
             case REST -> {
                 check(b != null && !b.moving && saved.distanceTo(b.pos) < 0.05, "stop drift");
-                if (age >= 12) command(mc, "MineBot {rename Atlas}", Phase.RENAME);
+                if (age >= 12) command(mc, "rename MineBot Atlas", Phase.RENAME);
             }
             case RENAME -> {
                 if (!replies.contains("Atlas")) return;
@@ -337,40 +352,69 @@ public final class PreviewProbe implements ClientModInitializer {
                 if (b == null || b.diamonds != 7) return;
                 saved = b.pos;
                 log("server baseline " + b);
-                command(mc, "Atlas {leave}", Phase.LEAVE);
+                command(mc, "leave Atlas", Phase.LEAVE);
             }
             case LEAVE -> {
-                if (b == null && age >= 8) command(mc, "MineBot {join}", Phase.OLD_ALIAS);
+                if (b == null && age >= 8) command(mc, "join MineBot", Phase.OLD_ALIAS);
             }
             case OLD_ALIAS -> {
                 check(b == null, "old alias admitted");
-                if (age >= 10) command(mc, "Atlas {join}", Phase.REJOIN);
+                if (age >= 10) command(mc, "join Atlas", Phase.REJOIN);
             }
             case REJOIN, RESTORE -> {
                 if (b == null || !visible(mc, b, "")) return;
                 restored(b);
                 log("server " + phase + " " + b);
                 if (phase == Phase.REJOIN) switchTo(mc, A);
-                else command(mc, "Atlas {status}", Phase.VERIFY);
+                else command(mc, "status Atlas", Phase.VERIFY);
             }
             case VERIFY -> {
                 restored(b);
                 if (!replies.contains("Atlas") || !replies.contains("HP ") || age < 10) return;
                 check(!replies.contains("Following"), "task replayed");
-                if (mode.equals("smoke")) command(mc, "Atlas {leave}", Phase.FINISH);
+                if (mode.equals("smoke")) command(mc, "model setup", Phase.SETUP);
                 else if (rounds == 0 || rounds == ROUNDS - 2) {
                     request.set(rounds == 0 ? Fixture.STAND_NEAR : Fixture.ALLOW_WORK);
                     advance(Phase.STAND_NEAR);
                 } else switchTo(mc, B);
             }
+            case SETUP, PAUSED -> { /* the client screen handler completes this phase */ }
+            case LIMIT -> {
+                if (!replies.contains("Registered 1 / 2")) return;
+                multiple = true;
+                command(mc, "create Nova", Phase.CREATE);
+            }
+            case CREATE -> {
+                if (f.companions == 2 && age >= 8) command(mc, "follow Atlas,Nova", Phase.TEAM);
+            }
+            case TEAM -> {
+                if (f.companions != 2 || !replies.contains("Atlas") || !replies.contains("Nova")) return;
+                ProbeApi.show(mc, new PauseScreen(true));
+                advance(Phase.PAUSED);
+            }
+            case TEAM_STOP -> {
+                if (!replies.toLowerCase(Locale.ROOT).contains("stopped") || !replies.contains("Nova")
+                        || !replies.contains("Atlas") || age < 3) return;
+                check(b != null && !b.moving && f.companions == 2, "paused stop failed");
+                command(mc, "limit " + mc.player.getUUID() + " reset", Phase.FREEZE);
+            }
+            case FREEZE -> {
+                if (!replies.contains("Registered 2 / 1") || f.companions != 1 || b == null) return;
+                check(b.id.equals(identity), "freeze ignored registration order");
+                command(mc, "limit " + mc.player.getUUID() + " 2", Phase.THAW);
+            }
+            case THAW -> {
+                check(f.companions == 1 && b != null && b.id.equals(identity), "unexpected automatic thaw admission");
+                if (age >= 15 && replies.contains("Registered 2 / 2")) command(mc, "leave all", Phase.FINISH);
+            }
             case INDIRECT -> {
                 check(b == null && Files.notExists(world.resolve("minebot")), "indirect command admitted");
-                if (age >= 12) send(mc, Phase.CANCEL, "ai MineBot {join}", "ai MineBot {leave}");
+                if (age >= 12) send(mc, Phase.CANCEL, "minebot join MineBot", "minebot leave MineBot");
             }
             case CANCEL -> {
                 if (age < 10) return;
                 check(b == null, "cancelled admission replayed");
-                if (age >= 35) send(mc, Phase.DUPLICATE, "ai MineBot {join}", "ai MineBot {join}");
+                if (age >= 35) send(mc, Phase.DUPLICATE, "minebot join MineBot", "minebot join MineBot");
             }
             case DUPLICATE -> {
                 if (age < 12 || b == null || !visible(mc, b, "")) return;
@@ -388,10 +432,10 @@ public final class PreviewProbe implements ClientModInitializer {
                 advance(Phase.DEATH);
             }
             case DEATH -> {
-                if (b != null || age < 25) return;
+                if (age < 25 || b == null || b.hp <= 0) return;
                 check(f.dropped == 3, "missing or duplicated death drop");
-                log("server death offline diamonds=" + f.dropped);
-                command(mc, "MineBot {join}", Phase.RESPAWN);
+                log("automatic respawn diamonds=" + f.dropped);
+                advance(Phase.RESPAWN);
             }
             case RESPAWN, KEEP_RESPAWN, RETURN_B -> {
                 if (b == null || !visible(mc, b, "")) return;
@@ -405,12 +449,12 @@ public final class PreviewProbe implements ClientModInitializer {
                 if (phase == Phase.RESPAWN) {
                     request.set(Fixture.KEEP_KILL);
                     advance(Phase.KEEP_DEATH);
-                } else command(mc, alias(f) + " {status}", Phase.STATUS_B);
+                } else command(mc, "status " + alias(f), Phase.STATUS_B);
             }
             case KEEP_DEATH -> {
-                if (b != null || age < 25) return;
+                if (age < 25 || b == null || b.hp <= 0) return;
                 check(f.dropped == 3, "keepInventory added drops or removed earlier drops");
-                command(mc, "MineBot {join}", Phase.KEEP_RESPAWN);
+                advance(Phase.KEEP_RESPAWN);
             }
             case STATUS_B -> {
                 if (!replies.contains(alias(f)) || !replies.contains("HP ")) return;
@@ -431,7 +475,7 @@ public final class PreviewProbe implements ClientModInitializer {
             }
             case STAND_NEAR -> {
                 if (age < 2 || request.get() != null || b == null || b.pos.distanceTo(f.host) >= 3) return;
-                if (!bridge) command(mc, alias(f) + " {follow}", Phase.ACTIVE_TASK);
+                if (!bridge) command(mc, "follow " + alias(f), Phase.ACTIVE_TASK);
                 else if (mc.player.position().distanceTo(f.host) < 0.01) {
                     // The top of the grass lip is 2.5 blocks east and 1.62 below the host's eyes.
                     mc.player.setYRot(-90);
@@ -440,11 +484,11 @@ public final class PreviewProbe implements ClientModInitializer {
                 }
             }
             case AIM -> {
-                if (age >= 5) command(mc, "MineBot {bridge 1}", Phase.ACTIVE_TASK);
+                if (age >= 5) command(mc, "bridge MineBot 1", Phase.ACTIVE_TASK);
             }
             case ACTIVE_TASK -> {
                 if (b == null || !visible(mc, b, bridge ? "Awaiting confirmation" : "Following")) return;
-                if (bridge && !replies.contains("{confirm}")) return;
+                if (bridge && !replies.contains("/minebot confirm MineBot")) return;
                 if (rounds == 1) switchTo(mc, A);
                 else {
                     beforeSwitch = b;
@@ -459,7 +503,7 @@ public final class PreviewProbe implements ClientModInitializer {
                 check(beforeSwitch.equals(b), "publication changed body, inventory or position " + b);
                 if (age < 3 || request.get() != null) return;
                 request.set(Fixture.MOVE_HOST);
-                command(mc, alias(f) + " {status}", Phase.LAN_STATUS);
+                command(mc, "status " + alias(f), Phase.LAN_STATUS);
             }
             case LAN_STATUS -> {
                 check(beforeSwitch.equals(b) && !b.id.equals(departed), "old follow resumed or body changed " + b);
@@ -472,7 +516,7 @@ public final class PreviewProbe implements ClientModInitializer {
                 advance(bridge ? Phase.REAUTHORIZE : Phase.FRESH_FOLLOW);
             }
             case REAUTHORIZE -> {
-                if (age >= 3 && request.get() == null) command(mc, "MineBot {confirm}", Phase.OLD_CONFIRM);
+                if (age >= 3 && request.get() == null) command(mc, "confirm MineBot", Phase.OLD_CONFIRM);
             }
             case OLD_CONFIRM -> {
                 check(beforeSwitch.equals(b) && b.cobble == 1, "old bridge continued");
@@ -484,7 +528,7 @@ public final class PreviewProbe implements ClientModInitializer {
             }
             case FRESH_FOLLOW -> {
                 check(beforeSwitch.equals(b), "unexpected movement before new order");
-                if (b.pos.distanceTo(f.host) < 3) command(mc, alias(f) + " {follow}", Phase.FRESH_STATUS);
+                if (b.pos.distanceTo(f.host) < 3) command(mc, "follow " + alias(f), Phase.FRESH_STATUS);
             }
             case FRESH_STATUS -> {
                 check(beforeSwitch.equals(b) && !b.id.equals(departed), "body changed accepting fresh order");
@@ -497,7 +541,7 @@ public final class PreviewProbe implements ClientModInitializer {
             }
             case VISIT -> {
                 check(beforeSwitch.equals(b), "ordinary visitor changed the companion");
-                if (age >= 10) command(mc, "MineBot {status}", Phase.VISIT_STATUS);
+                if (age >= 10) command(mc, "status MineBot", Phase.VISIT_STATUS);
             }
             case VISIT_STATUS -> {
                 check(beforeSwitch.equals(b), "visitor removed or changed the companion");
@@ -512,7 +556,7 @@ public final class PreviewProbe implements ClientModInitializer {
                         || !receipt(beforeSwitch).contains(" LEFT ")) return;
                 check(second.equals(departed), "conflicting body did not leave");
                 log("nickname collision saved original companion; conflicting visitor stayed online");
-                command(mc, "MineBot {join}", Phase.CONFLICT_JOIN);
+                command(mc, "join MineBot", Phase.CONFLICT_JOIN);
             }
             case CONFLICT_JOIN -> {
                 check(b == null, "conflicting selector admitted");
@@ -523,15 +567,13 @@ public final class PreviewProbe implements ClientModInitializer {
             case GUEST_GONE -> {
                 check(b == null, "automatic join after visitor left");
                 if (age < 12 || request.get() != null) return;
-                replies = "";
-                request.set(Fixture.RECOVER);
-                advance(Phase.RECOVER);
+                command(mc, "rename MineBot Orion", Phase.RECOVER);
             }
             case RECOVER -> {
                 check(b == null, "renaming alone joined the companion");
-                if (replies.contains("name saved")) {
+                if (replies.contains("Saving profile.")) {
                     secondAlias = "Orion";
-                    command(mc, secondAlias + " {join}", Phase.RECOVER_JOIN);
+                    command(mc, "join " + secondAlias, Phase.RECOVER_JOIN);
                 }
             }
             case RECOVER_JOIN -> {
@@ -542,10 +584,43 @@ public final class PreviewProbe implements ClientModInitializer {
                 switchTo(mc, B);
             }
             case FINISH -> {
-                if (b == null && age >= 8) finish(mc, null);
+                if (b == null && f.companions == 0 && age >= 8) finish(mc, null);
             }
             default -> throw new IllegalStateException("unexpected phase " + phase);
         }
+    }
+
+    private void verifySetup(Minecraft mc, Screen screen) {
+        check(screen.getClass().getName().equals("dev.minebot.client.ModelScreen"), "wrong setup screen");
+        var fields = screen.children().stream().filter(EditBox.class::isInstance).map(EditBox.class::cast).toList();
+        check(fields.size() == 4, "missing setup inputs");
+        var key = fields.get(2);
+        fields.getFirst().setValue("https://example.invalid");
+        key.insertText("canary");
+        check(key.getValue().equals("******"), "unmasked setup key");
+        fields.getFirst().setValue("https://other.invalid");
+        check(key.getValue().isEmpty(), "changing the destination retained the draft");
+        screen.onClose();
+        check(!replies.contains("canary"), "setup contents reached chat");
+        command(mc, "limit " + mc.player.getUUID() + " 2", Phase.LIMIT);
+    }
+
+    private void stopFromPanel(Minecraft mc, Screen panel) throws ReflectiveOperationException {
+        boolean menu = panel instanceof PauseScreen;
+        check(menu || panel.getClass().getName().equals("dev.minebot.client.MineBotScreen"), "wrong pause screen");
+        String caption = menu ? "MineBot" : Component.translatable("minebot.stop_all").getString();
+        var action = panel.children().stream().filter(Button.class::isInstance).map(Button.class::cast)
+                .filter(button -> button.active && ProbeWidget.visible(button) && button.getMessage().getString().equals(caption))
+                .findFirst().orElseThrow(() -> new IllegalStateException("Missing button " + caption));
+        if (!menu) {
+            var state = Class.forName("dev.minebot.client.PanelConnection").getMethod("state").invoke(null);
+            check(state != null && (int) state.getClass().getMethod("online").invoke(state) == 2,
+                    "unexpected number of companions on pause panel");
+            replies = "";
+            advance(Phase.TEAM_STOP);
+        }
+        ProbeWidget.press(action);
+        check(ProbeApi.screen(mc) != panel, "pause control did not respond");
     }
 
     private String receipt(Bot b) throws IOException {
@@ -574,7 +649,7 @@ public final class PreviewProbe implements ClientModInitializer {
                 // Gravity sync can arrive after teleport. Stop any residual descent while waiting for the refusal.
                 mc.player.setDeltaMovement(Vec3.ZERO);
                 log("no-floor host server=" + f.host + " client=" + mc.player.position());
-                command(mc, "MineBot {join}", Phase.NO_FLOOR);
+                command(mc, "join MineBot", Phase.NO_FLOOR);
             }
             case NO_FLOOR -> {
                 check(b == null && aboveClearing(f.host) && aboveClearing(mc.player.position()),
@@ -588,7 +663,7 @@ public final class PreviewProbe implements ClientModInitializer {
                 if (age < 8 || f.host.distanceTo(clearing) > 0.01 || mc.player.position().distanceTo(clearing) > 0.01
                         || !mc.player.onGround() || !openPair(mc.level, BlockPos.containing(clearing), mc.player)) return;
                 log("client host on natural clearing " + floor(mc.level, f.host));
-                command(mc, "MineBot {join}", Phase.JOIN);
+                command(mc, "join MineBot", Phase.JOIN);
             }
             case JOIN -> {
                 if (b == null || !mc.level.isLoaded(BlockPos.containing(b.pos)) || !visible(mc, b, "Idle")) return;
@@ -598,7 +673,7 @@ public final class PreviewProbe implements ClientModInitializer {
                 advance(Phase.SEED);
             }
             case SEED -> {
-                if (b != null && b.diamonds == 7) command(mc, "MineBot {follow}", Phase.PORTAL_FOLLOW);
+                if (b != null && b.diamonds == 7) command(mc, "follow MineBot", Phase.PORTAL_FOLLOW);
             }
             case PORTAL_FOLLOW -> {
                 if (b == null || !visible(mc, b, "Following")) return;
@@ -609,10 +684,10 @@ public final class PreviewProbe implements ClientModInitializer {
                 if (age < 12 || b == null || !visible(mc, b, "Stopped")) return;
                 check(!b.moving && b.hp == 15 && b.food == 14 && b.diamonds == 7, "portal changed companion");
                 saved = b.pos;
-                command(mc, "MineBot {leave}", Phase.LEAVE);
+                command(mc, "leave MineBot", Phase.LEAVE);
             }
             case LEAVE -> {
-                if (b == null && age >= 8) command(mc, "MineBot {join}", Phase.REJOIN);
+                if (b == null && age >= 8) command(mc, "join MineBot", Phase.REJOIN);
             }
             case FOLLOW, ACTIVE_TASK -> {
                 if (b == null || !visible(mc, b, "Following")) return;
@@ -630,15 +705,15 @@ public final class PreviewProbe implements ClientModInitializer {
                 check(b == null, "automatic join on host return");
                 if (!home || !f.alive || !mc.player.isAlive() || !mc.player.onGround() || age < 15) return;
                 log("host back in overworld after " + phase);
-                command(mc, "MineBot {join}", phase == Phase.HOST_RESPAWN ? Phase.HOST_REJOIN : Phase.BACK_REJOIN);
+                command(mc, "join MineBot", phase == Phase.HOST_RESPAWN ? Phase.HOST_REJOIN : Phase.BACK_REJOIN);
             }
             case REJOIN, HOST_REJOIN, BACK_REJOIN -> {
                 if (b == null || !visible(mc, b, "Idle")) return;
                 restored(b);
                 log("server " + phase + " same companion, position and inventory " + b);
-                if (phase == Phase.REJOIN) command(mc, "MineBot {follow}", Phase.FOLLOW);
-                else if (phase == Phase.HOST_REJOIN) command(mc, "MineBot {follow}", Phase.ACTIVE_TASK);
-                else command(mc, "MineBot {leave}", Phase.FINISH);
+                if (phase == Phase.REJOIN) command(mc, "follow MineBot", Phase.FOLLOW);
+                else if (phase == Phase.HOST_REJOIN) command(mc, "follow MineBot", Phase.ACTIVE_TASK);
+                else command(mc, "leave MineBot", Phase.FINISH);
             }
             case NETHER -> {
                 if (f.dimension != Level.NETHER || mc.level.dimension() != Level.NETHER
@@ -740,12 +815,18 @@ public final class PreviewProbe implements ClientModInitializer {
             // Keep random slimes and animals out of the repeated position/health checks.
             if (ProbeApi.rules(server).get(GameRules.SPAWN_MOBS))
                 ProbeApi.rules(server).set(GameRules.SPAWN_MOBS, false, server);
-            check(players.getPlayers().size() <= (lan.visiting() ? 3 : 2), "extra player");
+            check(players.getPlayers().size() <= (lan.visiting() || multiple ? 3 : 2), "extra player");
             ServerPlayer host = null, bot = null;
+            int companions = 0;
             for (var p : players.getPlayers()) {
                 if (lan.isVisitor(p)) continue;
                 if (server.isSingleplayerOwner(p.nameAndId())) host = p;
                 else {
+                    companions++;
+                    check(p.getUUID().version() == 8 && p.gameMode() == GameType.SURVIVAL
+                            && !players.isOp(p.nameAndId()) && !p.permissions().hasPermission(Permissions.COMMANDS_MODERATOR),
+                            "unverified or privileged companion");
+                    if (multiple && !p.getUUID().equals(identity)) continue;
                     check(bot == null, "duplicate companion");
                     bot = p;
                 }
@@ -763,8 +844,7 @@ public final class PreviewProbe implements ClientModInitializer {
                 bot = null;
             } else if (action == Fixture.DEPART) {
                 lan.leave(server);
-            } else if (action == Fixture.RECOVER) {
-                LanFixture.renameOffline(host);
+
             } else if (action == Fixture.AIR) {
                 check(host.level() == server.overworld() && bot == null && !host.level().isFlat(), "unexpected spawn");
                 clearing = findClearing(host);
@@ -876,7 +956,7 @@ public final class PreviewProbe implements ClientModInitializer {
                     if (item.getItem().is(Items.DIAMOND)) dropped += item.getItem().getCount();
             }
             frame = new Frame(server, server.getTickCount(), host.position(), snapshot, dropped, cheats,
-                    host.isAlive(), host.level().dimension());
+                    host.isAlive(), host.level().dimension(), companions);
         } catch (Exception error) {
             fault = "server " + error;
         }

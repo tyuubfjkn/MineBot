@@ -17,6 +17,7 @@ final class ProbeApi {
     static LevelSettings settings(String name, boolean cheats) { return ProbeWorld.settings(name, cheats); }
     static GameRules rules(MinecraftServer server) { return ProbeWorld.rules(server); }
     static Screen screen(Minecraft mc) { return mc.gui.screen(); }
+    static void show(Minecraft mc, Screen screen) { mc.gui.setScreen(screen); }
     static boolean hasOverlay(Minecraft mc) { return mc.gui.overlay() != null; }
 
     static void beforePublish(Method handler, IntegratedServer server) throws ReflectiveOperationException {

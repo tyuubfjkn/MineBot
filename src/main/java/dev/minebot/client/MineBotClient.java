@@ -1,6 +1,7 @@
 package dev.minebot.client;
 
 import com.mojang.blaze3d.platform.InputConstants;
+import dev.minebot.panel.PanelServer;
 import dev.minebot.panel.PanelState;
 import java.util.List;
 import net.fabricmc.api.ClientModInitializer;
@@ -21,6 +22,13 @@ public final class MineBotClient implements ClientModInitializer {
         var open = ClientApi.registerPanelKey(new KeyMapping("key.minebot.panel",
                 InputConstants.UNKNOWN.getValue(), KeyMapping.Category.MISC));
         ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+            var connection = mc.getConnection();
+            if (connection != null && mc.hasSingleplayerServer() && ClientApi.screen(mc) == null
+                    && connection.getConnection().isMemoryConnection()) {
+                var request = PanelServer.takeSetup(mc.getSingleplayerServer());
+                if (request != null && current(mc, connection) != null)
+                    ClientApi.setScreen(mc, new ModelScreen(connection, request));
+            }
             while (open.consumeClick()) {
                 var session = mc.getConnection();
                 if (ClientApi.screen(mc) == null && current(mc, session) != null)

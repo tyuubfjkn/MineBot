@@ -1,10 +1,13 @@
 package dev.minebot.panel;
 
+import dev.minebot.MineBot;
+import dev.minebot.bot.SessionManager;
 import dev.minebot.compat.FabricHooks;
 import dev.minebot.panel.PanelProtocol.Subscribe;
 import dev.minebot.panel.PanelProtocol.Update;
 import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
@@ -78,13 +81,18 @@ public final class PanelServer {
         final MinecraftServer server;
         final ServerPlayer owner;
         final ServerGamePacketListenerImpl handler;
+        final SessionManager manager;
+        final long generation;
         volatile PanelState state;
+        volatile Setup setup;
 
-        Local(MinecraftServer server, ServerPlayer owner, PanelState state) {
+        Local(MinecraftServer server, ServerPlayer owner, PanelState state, SessionManager manager) {
             this.server = server;
             this.owner = owner;
             this.handler = owner.connection;
             this.state = state;
+            this.manager = manager;
+            generation = manager == null ? -1 : manager.generation();
         }
     }
 
@@ -92,12 +100,49 @@ public final class PanelServer {
         var profile = server.getSingleplayerProfile();
         var player = profile == null ? null : server.getPlayerList().getPlayer(profile.id());
         var state = player == null ? null : HostControls.snapshot(player);
+        var manager = MineBot.sessions(server).orElse(null);
         var current = local;
         if (state == null || !state.host()) local = null;
         else if (current == null || current.server != server || current.owner != player
-                || current.handler != player.connection || current.state.lan() != state.lan())
-            local = new Local(server, player, state);
+                || current.handler != player.connection || current.state.lan() != state.lan()
+                || current.manager != manager || manager != null && current.generation != manager.generation())
+            local = new Local(server, player, state, manager);
         else current.state = state;
+    }
+
+    /** In-process signal only. There is no payload or remote receiver for requesting a setup dialog. */
+    public static final class Setup {
+        private final AtomicBoolean pending = new AtomicBoolean(true);
+        private final long created = System.nanoTime();
+        private Setup() {}
+    }
+
+    public static void openSetup(ServerPlayer player) {
+        if (player == null || !MineBot.localOwner(player)) throw unavailable();
+        var server = player.level().getServer();
+        if (!server.isSameThread() || server.isDedicatedServer()) throw unavailable();
+        publishLocal(server);
+        var current = local;
+        if (current == null || current.owner != player || current.manager == null) throw unavailable();
+        current.setup = new Setup();
+    }
+
+    private static IllegalArgumentException unavailable() {
+        return new IllegalArgumentException("Model setup requires the original local host.");
+    }
+
+    public static Setup takeSetup(MinecraftServer server) {
+        var current = local;
+        if (current == null || current.server != server) return null;
+        var request = current.setup;
+        return request != null && System.nanoTime() - request.created < 5_000_000_000L
+                && request.pending.compareAndSet(true, false) ? request : null;
+    }
+
+    public static boolean currentSetup(MinecraftServer server, Setup request) {
+        var current = local;
+        return request != null && current != null && current.server == server
+                && current.setup == request && !request.pending.get();
     }
 
     public static PanelState localState(MinecraftServer server) {
@@ -105,13 +150,15 @@ public final class PanelServer {
         return current != null && current.server == server ? current.state : null;
     }
 
-    public static boolean onHost(MinecraftServer server, BooleanSupplier connected, Consumer<ServerPlayer> action) {
+    public static boolean onHost(MinecraftServer server, Setup request, BooleanSupplier connected,
+                                 Consumer<ServerPlayer> action) {
         var session = local;
-        if (session == null || session.server != server) return false;
+        if (session == null || session.server != server || request != null && !currentSetup(server, request)) return false;
         server.execute(() -> {
             if (!server.isSameThread() || session != local || !connected.getAsBoolean()) return;
             publishLocal(server);
-            if (session != local) return;
+            if (session != local || request != null && !currentSetup(server, request)) return;
+            if (request != null) session.setup = null;
             action.accept(session.owner);
             publishLocal(server);
         });

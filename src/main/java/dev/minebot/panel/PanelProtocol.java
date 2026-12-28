@@ -10,8 +10,8 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.Identifier;
 
 public final class PanelProtocol {
-    private static final int VERSION = 1;
-    private static final int MAX_ENTRIES = 64, MAX_NAME = 64, MAX_STATUS = 256;
+    private static final int VERSION = 2;
+    private static final int MAX_ENTRIES = 255, MAX_NAME = 64, MAX_STATUS = 256;
 
     private PanelProtocol() {}
 
@@ -28,8 +28,11 @@ public final class PanelProtocol {
     }
 
     private static boolean valid(PanelState.Entry entry) {
-        var status = entry.status();
-        return validName(entry.name()) && status != null && status.length() <= MAX_STATUS
+        return validName(entry.name()) && validStatus(entry.status());
+    }
+
+    private static boolean validStatus(String status) {
+        return status != null && status.length() <= MAX_STATUS
                 && status.codePoints().noneMatch(c -> c == '§' || c == 0xfffd || Character.isISOControl(c)
                         || Character.getType(c) == Character.FORMAT || Character.getType(c) == Character.SURROGATE
                         || Character.getType(c) == Character.LINE_SEPARATOR || Character.getType(c) == Character.PARAGRAPH_SEPARATOR);
@@ -57,12 +60,14 @@ public final class PanelProtocol {
 
         static Update from(PanelState state) {
             if (state == null || state.host()) return CLEAR;
-            // Chat aliases support more characters than panel commands. Filter only at the sender.
-            return new Update(state.entries().stream().filter(PanelProtocol::valid).toList());
+            // A chat-only alias must not remove a member from the count or hide the emergency stop.
+            return new Update(state.entries().stream().map(e -> valid(e) ? e : new PanelState.Entry(
+                    validName(e.name()) ? e.name() : "-", validStatus(e.status()) ? e.status() : "Use /minebot status",
+                    e.online(), e.alert())).toList());
         }
 
         public PanelState state() {
-            return entries.isEmpty() ? null : new PanelState(false, false, entries, "", "", List.of());
+            return entries.isEmpty() ? null : PanelState.remote(entries);
         }
 
         private void write(FriendlyByteBuf buf) {
@@ -71,6 +76,7 @@ public final class PanelProtocol {
                 buf.writeUtf(entry.name(), MAX_NAME);
                 buf.writeUtf(entry.status(), MAX_STATUS);
                 buf.writeBoolean(entry.online());
+                buf.writeBoolean(entry.alert());
             }
         }
 
@@ -84,8 +90,9 @@ public final class PanelProtocol {
                     var name = buf.readUtf(MAX_NAME);
                     var status = buf.readUtf(MAX_STATUS);
                     int online = buf.readUnsignedByte();
-                    if (online > 1) return CLEAR;
-                    entries.add(new PanelState.Entry(name, status, online == 1));
+                    int alert = buf.readUnsignedByte();
+                    if (online > 1 || alert > 1) return CLEAR;
+                    entries.add(new PanelState.Entry(name, status, online == 1, alert == 1));
                 }
                 return buf.isReadable() ? CLEAR : new Update(entries);
             } catch (RuntimeException malformed) {

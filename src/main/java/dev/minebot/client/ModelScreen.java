@@ -1,10 +1,10 @@
 package dev.minebot.client;
 
 import dev.minebot.panel.HostControls;
+import dev.minebot.panel.PanelServer;
 import dev.minebot.panel.PanelState;
 import java.util.ArrayList;
 import java.util.List;
-import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.chat.Component;
@@ -18,10 +18,15 @@ final class ModelScreen extends PanelPage {
     private boolean invalid;
     private int page;
     private final List<FormattedCharSequence> review = new ArrayList<>();
-    private Button test, disable;
+    private final PanelServer.Setup request;
 
-    ModelScreen(ClientPacketListener session, MineBotScreen parent) {
-        super(session, parent, "model");
+    ModelScreen(ClientPacketListener session, PanelServer.Setup request) {
+        super(session, null, "model");
+        this.request = request;
+    }
+
+    @Override boolean currentSession() {
+        return PanelServer.currentSetup(minecraft.getSingleplayerServer(), request);
     }
 
     @Override void populate(PanelState state) {
@@ -31,36 +36,18 @@ final class ModelScreen extends PanelPage {
         model = input(94, 96, 206, 257, "model.name");
         key = addRenderableWidget(new SecretField(font, left + 94, top + 120, 206, label("model.key")));
         limit = input(94, 144, 206, 5, "model.limit");
-        test = button(0, 180, 94, label("model.test"), () -> {
-            if (canTest(state())) host("test", 0, "");
-        });
-        disable = button(98, 180, 50, label("model.disable"), () -> host("disable", 0, ""));
+        if (state.modelLimit() > 0) limit.setValue(Integer.toString(state.modelLimit()));
         button(152, 180, 148, label("model.review"), this::reviewTarget);
         button(0, 206, 300, label("back"), this::onClose);
         endpoint.setResponder(value -> {
-            if (!lastEndpoint.equals(value)) {
-                lastEndpoint = value;
-                key.setValue("");
-            }
+            key.endpointChanged(lastEndpoint, value);
+            lastEndpoint = value;
             edited();
         });
         for (var field : List.of(model, key, limit)) field.setResponder(value -> edited());
-        updateButtons(state);
     }
 
-    private void edited() {
-        invalid = false;
-        updateButtons(state());
-    }
-
-    private boolean canTest(PanelState state) {
-        return PanelActions.canTest(state, endpoint.getValue(), model.getValue(), key.getValue(), limit.getValue());
-    }
-
-    private void updateButtons(PanelState state) {
-        test.active = canTest(state);
-        disable.active = PanelActions.canDisable(state);
-    }
+    private void edited() { invalid = false; }
 
     private boolean valid() {
         return PanelActions.review(endpoint.getValue(), model.getValue(), key.secret(), limit.getValue());
@@ -92,7 +79,7 @@ final class ModelScreen extends PanelPage {
         if (current == null || !current.host() || review.isEmpty() || !valid()) return;
         String target = endpoint.getValue(), id = model.getValue(), secret = key.secret();
         int max = Integer.parseInt(limit.getValue());
-        if (PanelConnection.onHost(session, player -> HostControls.enable(player, target, id, secret, max))) {
+        if (PanelConnection.onHost(session, request, player -> HostControls.enable(player, target, id, secret, max))) {
             ClientApi.setScreen(minecraft, null);
         }
     }
@@ -122,7 +109,6 @@ final class ModelScreen extends PanelPage {
         if (!state.host()) return;
         lines(g, font.split(label("model.warning"), 296), 28, 2);
         if (review.isEmpty()) {
-            updateButtons(state);
             lines(g, font.split(invalid ? label("model.invalid") : PanelActions.modelText(state.model()), 296), 50, 2);
             String[] labels = {"model.endpoint", "model.name", "model.key", "model.limit"};
             for (int i = 0; i < labels.length; i++) {

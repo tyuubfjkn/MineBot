@@ -67,11 +67,11 @@ public final class PanelConnection {
     }
 
     /** Return true if queued. The server revalidates the original connection and host before applying the action. */
-    public static boolean onHost(ClientPacketListener expected, Consumer<ServerPlayer> action) {
+    static boolean onHost(ClientPacketListener expected, PanelServer.Setup request, Consumer<ServerPlayer> action) {
         var client = Minecraft.getInstance();
         if (expected == null || expected != current || client.getConnection() != expected
                 || !expected.isAcceptingMessages() || !expected.getConnection().isMemoryConnection()) return false;
-        return PanelServer.onHost(client.getSingleplayerServer(), () -> current == expected, action);
+        return PanelServer.onHost(client.getSingleplayerServer(), request, () -> current == expected, action);
     }
 
     /** Each registration captures its own receiver so delayed packets cannot update a new session. */
