@@ -51,9 +51,9 @@ public final class MineIronTest {
         server.setUsesAuthentication(true);
         server.setUsingWhitelist(true);
         server.setEnforceWhitelist(true);
-        // Earlier batches share this flat world. Even the deepest shaft must stay out of
-        // sight range of ground mobs that were already present before the rule changed.
-        int floorY = 23;
+        // Other batches share this flat world. Keep the ten-block shaft and its sightlines
+        // above existing ground mobs, both navigation courses, and the Y=110 load arena.
+        int floorY = 150;
         for (int x = 0; x <= 4; x++)
             for (int z = 0; z <= 4; z++) test.setBlock(x, floorY, z, Blocks.STONE);
         var feet = test.absolutePos(new BlockPos(0, floorY + 1, 0)).immutable();
