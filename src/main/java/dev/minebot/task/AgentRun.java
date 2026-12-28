@@ -103,8 +103,9 @@ public final class AgentRun {
         // the report is being sent, so mentioning ore later cannot require an item receipt.
         private static final String ITEMS =
                 "(?:all\\s+(?:of\\s+)?)?(?:(?:the|these|those|your|my|any)\\s+)?"
-                        + "(?:drops?|items?|loot|(?:raw\\s+)?iron(?:\\s+ore)?(?:\\s+(?:blocks?|drops?))?|ore"
-                        + "|materials?|it|them|everything|whatever|what\\s+you\\s+(?:collect|find|mine|pick\\s+up))"
+                        + "(?:(?:collected\\s+)?(?:drops?|items?|loot|materials?|ore"
+                        + "|(?:raw\\s+)?iron(?:\\s+ore)?(?:\\s+(?:blocks?|drops?))?)"
+                        + "|it|them|everything|whatever|what\\s+you\\s+(?:collect|find|mine|pick\\s+up))"
                         + "(?=\\s*(?:[.!?,;]|$)|\\s+(?:back|over|to|here|please|now|and|then|when|you|that|from)\\b)";
         private static final Pattern HANDOFF = Pattern.compile(
                 "\\b(?:deliver|bring|give|hand|pass|toss|send)\\s+(?:(?:back|over|me)\\s+){0,2}" + ITEMS

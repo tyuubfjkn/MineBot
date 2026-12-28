@@ -289,6 +289,7 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
 
     @Test void bringingEverythingCollectedIsAnItemHandoff() {
         for (String goal : List.of("Mine three iron blocks. Bring me everything you collect.",
+                "Mine three iron blocks. Bring me the collected drops.",
                 "Mine three blocks from this iron vein, then come back and give me the drops.",
                 "挖三块铁矿，把捡到的矿物带给我。", "把那三块挖了送过来",
                 "Mine three iron blocks. Bring me back all the iron ore.", "Mine three and bring it to me.")) {
@@ -312,6 +313,15 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
             talk("Mine three iron blocks and " + command);
             finishWithUndeliveredOre();
             assertEquals("Task complete.", messages.getLast(), command);
+        }
+    }
+
+    @Test void discussingCollectedDropsDoesNotRequireAnItemHandoff() {
+        for (String aside : List.of("Bring me a report about the collected drops.",
+                "Send me the collected drops count.", "Where are the collected drops?")) {
+            talk("Mine three iron blocks. " + aside);
+            finishWithUndeliveredOre();
+            assertEquals("Task complete.", messages.getLast(), aside);
         }
     }
 
