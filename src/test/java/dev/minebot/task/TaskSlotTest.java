@@ -16,6 +16,18 @@ class TaskSlotTest {
     private final List<Step> bridge = List.of(new Step("bridge", "pointed", 3));
     private final TaskSlot slot = new TaskSlot(id, () -> {});
 
+    @Test void cancellingAnInterruptedOrderNeverTouchesTheNewerPendingOrRunningTicket() {
+        var old = slot.begin(UUID.randomUUID());
+        assertTrue(slot.accept(old, follow));
+        var replacement = slot.begin(UUID.randomUUID());
+        slot.cancelOrder(old, "cancelled");
+        assertTrue(slot.active().isEmpty());
+        assertEquals(replacement, slot.pending().orElseThrow());
+        assertTrue(slot.accept(replacement, follow));
+        slot.cancelOrder(old, "late cancellation");
+        assertTrue(slot.isCurrent(replacement));
+    }
+
     @Test void revokeWorkCancelsBridgeConfirmationSupplyPauseAndFutureConstruction() {
         var waiting = slot.begin(UUID.randomUUID());
         assertTrue(slot.accept(waiting, bridge));

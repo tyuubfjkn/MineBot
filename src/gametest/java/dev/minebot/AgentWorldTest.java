@@ -8,6 +8,7 @@ import dev.minebot.model.PlanCodec;
 import dev.minebot.model.WorldSummary;
 import dev.minebot.task.Outcome.State;
 import dev.minebot.task.TaskSlot;
+import dev.minebot.task.Ticket;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -51,6 +52,7 @@ public final class AgentWorldTest {
     private WorldSummary.Role role;
     private int calls, initial;
     private long priorOrders;
+    private Ticket mining;
     private Mob threat;
     private boolean passed;
 
@@ -137,6 +139,7 @@ public final class AgentWorldTest {
             dialogue(seq);
             refused(seq);
             hostile(seq);
+            fixedOrders(seq);
             complete(seq);
             seq.thenExecute(() -> {
                 var stats = manager.stats().snapshot();
@@ -293,8 +296,96 @@ public final class AgentWorldTest {
             command("stop " + name);
             test.assertTrue(slot.active().isEmpty() && manager.agents().status(ID).isEmpty(), slot.status());
             test.assertValueEqual(calls, before, "Fixed commands called the model");
-            priorOrders = manager.stats().snapshot().orders().attempts();
             threat.discard();
+        });
+    }
+
+    private void mine() {
+        owner.player.snapTo(Vec3.atBottomCenterOf(lip.above()).add(-2.25, 0, 0), -90, 26);
+        command("mine " + name + " iron 3");
+        test.assertTrue(slot.active().isPresent() && slot.plan().getFirst().action().equals("mine_iron"), owner.message);
+        mining = slot.active().orElseThrow();
+    }
+
+    private void interject(String message) {
+        initial = calls + 1;
+        command("talk " + name + " " + message);
+        test.assertValueEqual(calls, initial, owner.message);
+        test.assertTrue(manager.agents().suspended(ID), "Fixed order kept moving while waiting");
+    }
+
+    private void fixedOrders(GameTestSequence seq) {
+        var ore = lip.above();
+        var level = test.getLevel();
+        String reply = "{\"decision\":\"reply\",\"message\":\"No hostiles nearby.\"}";
+        seq.thenExecuteAfter(2, () -> {
+            bot.snapTo(Vec3.atBottomCenterOf(ore.west().south(2)), 0, 0);
+            bot.setOnGround(true);
+            bot.setDeltaMovement(Vec3.ZERO);
+            bot.getInventory().setItem(1, new ItemStack(Items.IRON_PICKAXE));
+            for (int i = 0; i < 3; i++) {
+                var pos = ore.south(i);
+                var before = level.getBlockState(pos);
+                owner.fixture.defer(() -> level.setBlockAndUpdate(pos, before));
+                level.setBlockAndUpdate(pos, Blocks.IRON_ORE.defaultBlockState());
+            }
+            mine();
+            interject("不要挖铁矿，告诉我附近的情况");
+            test.assertTrue(pending.complete(decode(reply)), "Negated reply missing");
+        }).thenExecuteAfter(6, () -> {
+            idle();
+            for (int i = 0; i < 3; i++)
+                test.assertTrue(level.getBlockState(ore.south(i)).is(Blocks.IRON_ORE), "Mined after negation");
+            mine();
+            interject("告诉我附近的情况");
+            test.assertTrue(pending.complete(decode(reply)), "Harmless reply missing");
+        }).thenExecuteAfter(2, () -> {
+            test.assertTrue(manager.agents().status(ID).isEmpty() && slot.isCurrent(mining),
+                    "Harmless chat displaced the original order: " + slot.status());
+            interject("Still safe?");
+            level.removeBlock(ore, false);
+            level.setBlockAndUpdate(ore, Blocks.IRON_ORE.defaultBlockState());
+            test.assertTrue(pending.complete(decode(reply)), "Changed site reply missing");
+        }).thenExecuteAfter(2, () -> {
+            idle();
+            test.assertTrue(slot.outcome().state() == State.CANCELLED, "Restored a replaced target");
+            mine();
+            interject("Anyone nearby?");
+            test.assertTrue(pending.completeExceptionally(new IllegalStateException()), "No pending decision");
+        }).thenExecuteAfter(2, () -> {
+            idle();
+            mine();
+            interject("Is that safe?");
+            test.assertTrue(pending.complete(decode(HOLD)), "No pending decision");
+            command("follow " + name);
+        }).thenExecuteAfter(2, () -> {
+            test.assertTrue(slot.active().isPresent() && slot.plan().getFirst().action().equals("follow"),
+                    "Late response displaced a newer order: " + slot.status());
+            command("stop " + name);
+            bot.getInventory().clearContent();
+            bot.getInventory().setItem(0, new ItemStack(Items.COBBLESTONE, 5));
+            mine();
+        }).thenWaitUntil(() -> test.assertTrue(slot.pause().isPresent(), "Expected missing pickaxe"))
+                .thenExecute(() -> {
+            interject("Are there mobs?");
+            bot.getInventory().setItem(1, new ItemStack(Items.IRON_PICKAXE));
+            command("resume " + name);
+            test.assertTrue(slot.pause().isPresent(), "Resume bypassed a pending conversation");
+            test.assertTrue(pending.complete(decode(reply)), "Missing reply during supply pause");
+        }).thenExecuteAfter(2, () -> {
+            test.assertTrue(slot.pause().isPresent() && slot.active().filter(mining::equals).isPresent(),
+                    "Chat restarted a supply pause");
+            interject("不要再挖");
+            test.assertTrue(slot.active().isEmpty() && slot.pause().isEmpty(), "Negation kept a paused order");
+            test.assertTrue(pending.complete(decode(reply)), "Missing reply after cancellation");
+        }).thenExecuteAfter(2, () -> {
+            idle();
+            command("stop " + name);
+            for (int i = 0; i < 3; i++) level.removeBlock(ore.south(i), false);
+            bot.snapTo(Vec3.atBottomCenterOf(lip.above()), 0, 0);
+            bot.setOnGround(true);
+            bot.setDeltaMovement(Vec3.ZERO);
+            priorOrders = manager.stats().snapshot().orders().attempts();
         });
     }
 

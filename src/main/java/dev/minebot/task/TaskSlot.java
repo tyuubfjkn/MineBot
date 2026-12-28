@@ -380,6 +380,12 @@ public final class TaskSlot {
     public Optional<SupplyPause> pause() { requireThread(); return Optional.ofNullable(pause); }
     public Optional<Ticket> active() { requireThread(); return Optional.ofNullable(executing); }
 
+    /** An interrupted conversation cannot cancel a replacement, including a separately pending order. */
+    void cancelOrder(Ticket ticket, String reason) {
+        requireThread();
+        if (ticket.equals(executing)) retirePlan(State.CANCELLED, reason);
+    }
+
     public void stop() { hold(State.CANCELLED, "stopped"); }
 
     public void waitHere() { hold(State.IDLE, "waiting"); }

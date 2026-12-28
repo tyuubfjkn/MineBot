@@ -71,6 +71,27 @@ class LocalRegistrationTest {
         }
     }
 
+    @Test void liveEditsDuringBodyPublicationStillRejectOrphanTemps() throws Exception {
+        Path file = open("MineBot");
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(file, profiles);
+            var first = registry.binding(owner, registry.resolve(owner, "MineBot").getFirst());
+            var save = new BodySave(world, first);
+            try (var staged = save.new StagedMarker()) {
+                registry.setLimit(owner, 2).toCompletableFuture().get(5, java.util.concurrent.TimeUnit.SECONDS);
+                registry.create(owner, "Nova").toCompletableFuture().get(5, java.util.concurrent.TimeUnit.SECONDS);
+                assertThrows(IOException.class, () -> LocalRegistration.prepare(world, owner));
+                var orphan = Files.createTempFile(file.getParent(), "body-", ".tmp");
+                var blocked = registry.setLimit(owner, 3).toCompletableFuture();
+                assertThrows(CompletionException.class, blocked::join);
+                assertEquals(2, registry.limit(owner));
+                assertTrue(Files.exists(orphan));
+                Files.delete(orphan);
+            }
+        }
+        assertEquals(file, open("Nova"));
+    }
+
     @Test void emptyHostCanDisableFirstJoinAndLaterChooseANonDefaultName() throws IOException {
         Path file = LocalRegistration.prepare(world, owner);
         try (var profiles = ProfileStore.open(world)) {

@@ -10,7 +10,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
@@ -211,7 +213,9 @@ final class BodySave {
     void cancel(Admission admission, Publication publication) throws IOException {
         requireActive();
         if (paid) throw new IOException("Paid anchor cannot be replayed");
-        if (admission.previous() == null) Files.delete(marker);
+        if (admission.previous() == null) {
+            synchronized (StagedMarker.class) { Files.delete(marker); }
+        }
         else if (admission.respawn() && publication != null)
             publish(admission.previous().substring(0, (identity + "DEAD ").length() + 64),
                     admission.death().id(), publication);
@@ -294,14 +298,47 @@ final class BodySave {
     }
 
     private void write(String text, Publication publication, String manual) throws IOException {
-        Path temp = Files.createTempFile(marker.getParent(), "body-", ".tmp");
-        try {
-            stage(temp, text);
-            // A racing leave wins until the instant we commit. No intermediate AUTO marker is ever visible.
-            if (publication != null && !publication.automatic()) stage(temp, manual);
-            Files.move(temp, marker, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } finally {
-            Files.deleteIfExists(temp);
+        try (var staged = new StagedMarker()) {
+            stage(staged.temp, text);
+            if (!staged.publish(publication)) {
+                stage(staged.temp, manual);
+                staged.publish(null);
+            }
+        }
+    }
+
+    /** Only workers take this monitor. Directory scans must see a stable set of names,
+     * but slow writes and fsyncs can proceed in parallel with registration. */
+    final class StagedMarker implements AutoCloseable {
+        private static final Map<Path, String> writing = new HashMap<>();
+        private final Path temp;
+
+        StagedMarker() throws IOException {
+            synchronized (StagedMarker.class) {
+                temp = Files.createTempFile(marker.getParent(), "body-", ".tmp").toAbsolutePath().normalize();
+                writing.put(temp, marker.getFileName().toString());
+            }
+        }
+
+        static String destination(Path path) {
+            assert Thread.holdsLock(StagedMarker.class);
+            return writing.get(path.toAbsolutePath().normalize());
+        }
+
+        private boolean publish(Publication publication) throws IOException {
+            synchronized (StagedMarker.class) {
+                // A racing leave wins right up to the move, including while a directory scan completes.
+                if (publication != null && !publication.automatic()) return false;
+                Files.move(temp, marker, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                writing.remove(temp);
+                return true;
+            }
+        }
+
+        @Override public void close() throws IOException {
+            synchronized (StagedMarker.class) {
+                if (writing.remove(temp) != null) Files.deleteIfExists(temp);
+            }
         }
     }
 

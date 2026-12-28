@@ -58,7 +58,7 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
     @Override public Progress progress(UUID run, BotId id) {
         return run.equals(jobs.get(id)) ? progress.get(id) : Progress.idle();
     }
-    @Override public void suspend(BotId id) { suspended.add(id); }
+    @Override public AgentRun.FixedOrder suspend(BotId id) { suspended.add(id); return null; }
     @Override public boolean resume(UUID run, BotId id) {
         suspended.remove(id);
         return !failResume && Objects.equals(run, jobs.get(id));

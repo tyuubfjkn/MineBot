@@ -88,7 +88,7 @@ class ScaleSimulationTest implements AgentRun.Access, AgentTransport {
         assertEquals(run, captured.get(id));
         return following.contains(id) ? new Progress(1, Phase.RUNNING, "follow", 0, 0, 0, 0) : Progress.idle();
     }
-    @Override public void suspend(BotId id) { assertFalse(following.contains(id)); }
+    @Override public AgentRun.FixedOrder suspend(BotId id) { assertFalse(following.contains(id)); return null; }
     @Override public boolean resume(UUID run, BotId id) { return fail("Unexpected resume"); }
     @Override public boolean install(UUID run, UUID owner, Map<BotId, List<Step>> plans) {
         assertEquals(OWNER, owner);

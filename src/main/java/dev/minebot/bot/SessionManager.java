@@ -523,6 +523,7 @@ public final class SessionManager {
     public String resume(UUID owner, BotId id) {
         registry().binding(owner, id);
         if (agents.resume(owner, id)) return null;
+        if (agents.suspended(id)) throw new IllegalArgumentException("Wait for the current conversation to finish.");
         var pause = task(id).flatMap(TaskSlot::pause).orElseThrow(() ->
                 new IllegalArgumentException("No task is paused for supplies."));
         if (!pause.resume(owner, pause.ticket())) {

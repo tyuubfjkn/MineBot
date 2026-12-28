@@ -61,7 +61,7 @@ public final class LocalRegistration {
             Files.writeString(profiles, ProfileStore.document(rows).toString(), CREATE_NEW);
             Files.writeString(file, document(world, owner, new OwnerLimits(initial, Map.of()), false).toString(), CREATE_NEW);
         } else {
-            var saved = inspect(world);
+            var saved = inspect(world, false);
             if (!owner.equals(saved.registration.host)) throw invalid();
             boolean found = prepare;
             for (var b : saved.registration.limits.registrations()) {
@@ -100,7 +100,7 @@ public final class LocalRegistration {
         file = file.toAbsolutePath().normalize();
         var world = file.getParent().getParent();
         if (!key.equals(world.getFileName().toString())) throw invalid();
-        var saved = inspect(world);
+        var saved = inspect(world, false);
         var registration = saved.registration;
         for (var binding : registration.limits.registrations()) {
             switch (guard.check(binding, binding.name())) {
@@ -115,17 +115,20 @@ public final class LocalRegistration {
         return registration;
     }
 
-    private static Snapshot inspect(Path world) throws IOException {
+    private static Snapshot inspect(Path world, boolean live) throws IOException {
         Path dir = world.resolve("minebot");
         if (!directory(world) || !directory(dir)) throw invalid();
         var registration = readBindings(world, read(dir.resolve(FILE)));
         var bindings = registration.limits.registrations();
         var allowed = new HashSet<>(Set.of(FILE, "profiles.json", "profiles.lock"));
         for (var b : bindings) allowed.add(b.body() + ".state");
-        try (var contents = Files.newDirectoryStream(dir)) {
-            for (Path path : contents) {
-                if (!allowed.contains(path.getFileName().toString())
-                        || !Files.isRegularFile(path, NOFOLLOW_LINKS)) throw invalid();
+        synchronized (BodySave.StagedMarker.class) {
+            try (var contents = Files.newDirectoryStream(dir)) {
+                for (Path path : contents) {
+                    var name = path.getFileName().toString();
+                    if (live && !allowed.contains(name)) name = BodySave.StagedMarker.destination(path);
+                    if (!allowed.contains(name) || !Files.isRegularFile(path, NOFOLLOW_LINKS)) throw invalid();
+                }
             }
         }
         checkPlayerDirectories(world, bindings);
@@ -215,7 +218,7 @@ public final class LocalRegistration {
     /** Never inspect or claim existing bodies here. They may already be ACTIVE. */
     static void commit(Path world, UUID host, OwnerLimits before, OwnerLimits after,
                        JsonArray existing, BooleanSupplier current) throws IOException {
-        var snapshot = inspect(world);
+        var snapshot = inspect(world, true);
         if (!matches(snapshot.registration, host, before)
                 || !snapshot.profiles.equals(readProfiles(ProfileStore.document(existing), before.registrations()))) throw invalid();
         var dir = world.resolve("minebot");

@@ -25,14 +25,19 @@ public final class AgentRun {
         int work() { return broken + placed; }
     }
 
+    /** A fixed order pinned to its exact task slot and ticket for the duration of an interjection. */
+    public interface FixedOrder {
+        boolean safeToResume();
+        void cancel();
+    }
+
     /** All methods are synchronous and game-thread only. No callback is ever passed to an HTTP worker. */
     public interface Access {
         boolean valid(UUID owner, BotId id);
         void capture(UUID run, UUID owner, BotId id);
         WorldSummary.Actor observe(UUID run, BotId id);
         Progress progress(UUID run, BotId id);
-        void suspend(BotId id);
-        /** A null run denotes an independent fixed order. Check the old site and owner before resuming. */
+        FixedOrder suspend(BotId id);
         boolean resume(UUID run, BotId id);
         /** Preflight all roles against the captured targets and versions before installing any step. */
         boolean install(UUID run, UUID owner, Map<BotId,List<Step>> plans);
@@ -59,6 +64,7 @@ public final class AgentRun {
         final String role;
         final Run run;
         Member previous;
+        FixedOrder fixed;
         long revision;
         Progress progress = Progress.idle();
         boolean installed, stalled, rechecking, needsPlan, progressed;
@@ -247,6 +253,7 @@ public final class AgentRun {
         if (answering) {
             // Answering a question cannot silently move the original site, even before the first plan.
             prior.clarify(text);
+            if (prior.negated) List.copyOf(prior.members.values()).forEach(this::discardPrevious);
             send(prior);
             return "Received.";
         }
@@ -275,13 +282,17 @@ public final class AgentRun {
                 if (!old.installed) {
                     m.previous = old.previous;
                     old.previous = null;
+                    m.fixed = old.fixed;
+                    old.fixed = null;
                     retire(old);
                 } else {
                     m.previous = old;
                     discardIfIdle(old.run);
                 }
             }
-            access.suspend(m.id);
+            var fixed = access.suspend(m.id);
+            if (old == null) m.fixed = fixed;
+            if (run.negated) discardPrevious(m);
         }
         send(run);
         return "Received.";
@@ -313,7 +324,16 @@ public final class AgentRun {
         if (run.members.isEmpty()) runs.remove(run);
         discardIfIdle(run);
         access.release(run.id, member.id);
-        if (member.previous != null) retire(member.previous);
+        discardPrevious(member);
+    }
+
+    private void discardPrevious(Member member) {
+        var old = member.previous;
+        var fixed = member.fixed;
+        member.previous = null;
+        member.fixed = null;
+        if (old != null) retire(old);
+        if (fixed != null) fixed.cancel();
     }
 
     private boolean active(Member m) {
@@ -556,10 +576,7 @@ public final class AgentRun {
             throw new IllegalArgumentException("Cannot start the plan. Check the original target and supplies.");
         for (var m : members) {
             if (!active(m)) continue;
-            if (m.previous != null) {
-                retire(m.previous);
-                m.previous = null;
-            }
+            discardPrevious(m);
             m.installed = true;
             m.rechecking = false;
             m.needsPlan = false;
@@ -573,15 +590,21 @@ public final class AgentRun {
 
     private void restore(Member member) {
         var old = member.previous;
+        var fixed = member.fixed;
+        if (old == null && fixed == null) {
+            retire(member);
+            return;
+        }
+        if (!access.valid(member.run.owner, member.id)
+                || !(old == null ? fixed.safeToResume() : access.resume(old.run.id, member.id))) {
+            retire(member);
+            access.tell(member.run.owner, "The previous task is no longer safe to resume.");
+            return;
+        }
         member.previous = null;
+        member.fixed = null;
         retire(member);
         if (old != null) current.put(old.id, old);
-        if (!access.valid(member.run.owner, member.id) || !access.resume(old == null ? null : old.run.id, member.id)) {
-            if (old != null) {
-                retire(old);
-                access.tell(member.run.owner, "The previous task is no longer safe to resume.");
-            }
-        }
     }
 
     private void stop(Run run, String reason) {

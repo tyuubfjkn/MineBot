@@ -31,6 +31,7 @@ public final class WorldActions implements AgentRun.Access {
 
     private static final class Sample implements AutoCloseable {
         final TaskSlot life;
+        final long version;
         final TargetLock iron;
         final TargetLock bridge;
         final Set<Event> last = EnumSet.noneOf(Event.class);
@@ -40,6 +41,7 @@ public final class WorldActions implements AgentRun.Access {
         boolean construction;
         Sample(TaskSlot life, TargetLock iron, TargetLock bridge) {
             this.life = life;
+            this.version = life.version();
             this.iron = iron;
             this.bridge = bridge;
         }
@@ -157,21 +159,33 @@ public final class WorldActions implements AgentRun.Access {
                 actor.collected, totals.delivered());
     }
 
-    @Override public void suspend(BotId id) {
-        sessions.task(id).flatMap(TaskSlot::active).ifPresent(sessions.guard()::release);
+    @Override public AgentRun.FixedOrder suspend(BotId id) {
+        var slot = sessions.task(id).orElseThrow();
+        var ticket = slot.active().orElse(null);
+        if (ticket != null) sessions.guard().release(ticket);
         sessions.body(id).ifPresent(ActionDriver::release);
         sessions.runner().suspend(id);
+        if (ticket == null || groups.containsKey(ticket.requestId())) return null;
+        return new AgentRun.FixedOrder() {
+            @Override public boolean safeToResume() {
+                return sessions.task(id).orElse(null) == slot && slot.pending().isEmpty()
+                        && ticket.equals(slot.active().orElse(null))
+                        && sessions.guard().safeToResume(id) && sessions.runner().canContinue(id);
+            }
+
+            @Override public void cancel() {
+                slot.cancelOrder(ticket, "stopped after a change of orders");
+            }
+        };
     }
 
     @Override public boolean resume(UUID run, BotId id) {
-        if (run != null) require(groups.get(run), id);
-        if (sessions.task(id).isEmpty()) return false;
-        var slot = sessions.task(id).orElseThrow();
+        var slot = require(groups.get(run), id).life;
         if (slot.active().isEmpty()) return true;
         var ticket = slot.active().orElseThrow();
-        if (run != null && !run.equals(ticket.requestId())) return false;
+        if (!run.equals(ticket.requestId())) return false;
         if (!sessions.guard().safeToResume(id) || !sessions.runner().canContinue(id)) {
-            slot.interrupt("the original order is no longer safe");
+            slot.cancelOrder(ticket, "the original order is no longer safe");
             return false;
         }
         return true;
@@ -188,6 +202,7 @@ public final class WorldActions implements AgentRun.Access {
         try {
             for (var id : plans.keySet()) {
                 var actor = require(group, id);
+                if (!actor.installed && actor.version != actor.life.version()) return false;
                 if (!sessions.guard().safeToResume(id)) return false;
                 actor.life.active().ifPresent(replacing::add);
                 tickets.put(id, actor.life.prepare(run));
@@ -246,7 +261,8 @@ public final class WorldActions implements AgentRun.Access {
         if (group.actors.isEmpty()) groups.remove(run);
         if (actor == null) return;
         actor.close();
-        if (actor.life.active().filter(t -> t.requestId().equals(run)).isPresent()) actor.life.stop();
+        actor.life.active().filter(t -> t.requestId().equals(run))
+                .ifPresent(t -> actor.life.cancelOrder(t, "AI task stopped"));
     }
 
     /** A fresh area permit may never turn a prior, unapproved look into a legal target. */
