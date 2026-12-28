@@ -15,6 +15,18 @@ class LocalOrderTest {
     private final UUID owner = UUID.randomUUID();
     private static final String TAIL = "MineBot {join}";
 
+    @Test void onlyTheExactOperationFirstOrderCanBeConsumedOnce() {
+        String command = "minebot follow stop";
+        LocalOrder.fromPacket(owner, command, () -> {
+            assertFalse(LocalOrder.consume(owner, "minebot stop all"));
+            assertFalse(LocalOrder.consume(UUID.randomUUID(), command));
+            assertTrue(LocalOrder.consume(owner, command));
+            assertFalse(LocalOrder.consume(owner, command));
+        });
+        LocalOrder.fromPacket(owner, "execute run " + command, () ->
+                assertFalse(LocalOrder.consume(owner, command)));
+    }
+
     @Test void onlyOneExactPlayerPacketCanStartTheOrder() {
         assertFalse(LocalOrder.consume(owner, TAIL));
         LocalOrder.fromPacket(owner, "ai " + TAIL, () -> {
