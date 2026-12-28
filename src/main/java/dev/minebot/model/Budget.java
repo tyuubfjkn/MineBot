@@ -21,10 +21,10 @@ import static java.nio.file.StandardOpenOption.*;
 /** Worker-only charges. Dedicated servers share a UTC allowance. Local sessions never touch disk. */
 public final class Budget {
     private final Path directory;
-    private final int limit;
+    private volatile int limit;
     private final Clock clock;
     private final boolean local;
-    private volatile int remaining;
+    private volatile int used;
 
     public Budget(Path directory, int limit, Clock clock) {
         this.directory = directory;
@@ -33,16 +33,23 @@ public final class Budget {
         this.local = false;
     }
 
-    Budget(int sessionLimit) {
-        if (sessionLimit < 1 || sessionLimit > 1000) throw new IllegalArgumentException();
+    public Budget(int sessionLimit) {
         directory = null;
         clock = null;
         local = true;
-        limit = remaining = sessionLimit;
+        limit(sessionLimit);
     }
 
     boolean local() { return local; }
-    int remaining() { return remaining; }
+    public int remaining() { return local ? Math.max(0, limit - used) : 0; }
+    public int used() { return used; }
+    public int limit() { return limit; }
+
+    /** Local only. The game thread never waits for HTTP, file access or a dedicated budget lock. */
+    public void limit(int value) {
+        if (!local || value < 1 || value > 1000) throw new IllegalArgumentException("Expected 1–1000 requests.");
+        synchronized (this) { limit = value; }
+    }
 
     /** A dispatch attempt is charged even if the transport fails. Never persist player or request IDs. */
     public boolean tryAcquire(UUID owner, UUID requestId) {
@@ -54,14 +61,20 @@ public final class Budget {
     }
 
     /** Keep the worker-only file lock through dispatch so an undone reservation cannot erase another charge. */
-    synchronized boolean dispatch(UUID owner, UUID requestId, BooleanSupplier claim, Runnable send) {
+    boolean dispatch(UUID owner, UUID requestId, BooleanSupplier claim, Runnable send) {
         if (owner == null || requestId == null || limit <= 0) return false;
         if (local) {
-            if (remaining == 0 || !claim.getAsBoolean()) return false;
-            remaining--;
+            synchronized (this) {
+                if (used >= limit || !claim.getAsBoolean()) return false;
+                used++;
+            }
             send.run();
             return true;
         }
+        return daily(claim, send);
+    }
+
+    private synchronized boolean daily(BooleanSupplier claim, Runnable send) {
         try {
             if (directory.getFileSystem().supportedFileAttributeViews().contains("posix")) {
                 Files.createDirectories(directory, PosixFilePermissions.asFileAttribute(
@@ -84,6 +97,7 @@ public final class Budget {
                 next.addProperty("requests", count + 1);
                 persist(file, next);
                 if (claim.getAsBoolean()) {
+                    used = count + 1;
                     send.run();
                     return true;
                 }

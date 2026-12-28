@@ -13,8 +13,22 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
-/** Immutable request. Only roles().keySet() and modelMessage() are for the provider. */
+/** Free text admission for talk. Legacy envelope parsing is only used by the old ticket API. */
 public final class IntentInput {
+    private static final Pattern CREDENTIAL = Pattern.compile(
+            "(?iu)(?:\\b(?:bearer\\s+|sk[-_][\\w-]{8,}|AIza[\\w-]{20,}|gh[pousr]_[\\w-]{12,})"
+                    + "|(?:api[-_ ]?key|token|password|密钥|秘钥|密码|authorization)\\s*[:=： ]"
+                    + "|https?://[^\\s/]+@|-----BEGIN [^\\n]*PRIVATE KEY-----)");
+
+    /** Preserve the exact text. Never expand a selector, command or credential in the body. */
+    public static String talk(String text) {
+        if (text == null || text.isBlank() || text.length() > 4096 || text.codePoints().anyMatch(c ->
+                Character.isISOControl(c) || Character.getType(c) == Character.SURROGATE)
+                || CREDENTIAL.matcher(Normalizer.normalize(text, Normalizer.Form.NFKC)).find())
+            throw new IllegalArgumentException("Use a short message without credentials or control characters.");
+        return text;
+    }
+
     private static final List<String> NUMBERS = List.of("one", "two", "three", "four", "five", "six", "seven", "eight");
     private static final String NUMBER = "([1-8]|" + String.join("|", NUMBERS) + ")";
     private static final Pattern IRON = Pattern.compile("(?:mine|dig out|extract) " + NUMBER

@@ -141,10 +141,10 @@ class ModelClientTest {
             server.replies.add(new FakeEndpoint.Reply(503, CANARY, null, null));
             server.replies.add(new FakeEndpoint.Reply(200, CANARY, null, null));
             server.replies.add(new FakeEndpoint.Reply(200,
-                    "{\"choices\":[{\"message\":{\"content\":\"" + CANARY + "\"}}]}", null, null));
+                    "{\"choices\":[{\"message\":{\"content\":\"{\\\"decision\\\":\\\"reply\\\",\\\"message\\\":\\\"OK\\\"}\"}}]}", null, null));
             int left = 5;
             for (var expected : List.of("Authentication failed", "Connection failed", "Connection failed",
-                    "Connection failed")) {
+                    "Invalid response format")) {
                 assertFalse(client.testConnection(PLAYER).toCompletableFuture().get(5, TimeUnit.SECONDS));
                 assertEquals(expected, client.status(PLAYER).orElseThrow());
                 assertEquals(--left, client.remaining());
@@ -156,9 +156,11 @@ class ModelClientTest {
             assertTrue(other.requests.isEmpty());
             for (var request : server.requests) {
                 assertTrue(("Bearer " + CANARY).equals(request.bearer()));
-                assertEquals(JsonParser.parseString("""
-                        {"model":"test-v1","max_tokens":8,"messages":[{"role":"user","content":"Reply OK."}]}
-                        """), JsonParser.parseString(request.body()));
+                assertFalse(request.body().contains(CANARY));
+                var body = JsonParser.parseString(request.body()).getAsJsonObject();
+                assertEquals(32, body.get("max_tokens").getAsInt());
+                assertTrue(body.getAsJsonArray("messages").get(0).getAsJsonObject()
+                        .get("content").getAsString().contains("\"decision\":\"reply\""));
             }
         }
     }
@@ -278,7 +280,7 @@ class ModelClientTest {
             assertEquals("a537913c64a1f679f7afc73f0037a763e2a46327938c3ca2f3007576c485e59f",
                     HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                             .digest(instructions.getBytes(StandardCharsets.UTF_8))));
-            try (var resource = ModelClient.class.getResourceAsStream("/prompts/intent-en.txt")) {
+            try (var resource = ModelClient.class.getResourceAsStream("/prompts/legacy-intent-en.txt")) {
                 assertNotNull(resource);
                 assertEquals(new String(resource.readAllBytes(), StandardCharsets.UTF_8).replace("\r\n", "\n").stripTrailing()
                         + " b1, b2", instructions);

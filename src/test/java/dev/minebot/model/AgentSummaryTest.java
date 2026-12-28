@@ -1,0 +1,100 @@
+package dev.minebot.model;
+
+import com.google.gson.JsonParser;
+import java.net.http.HttpClient;
+import java.nio.file.Path;
+import java.util.*;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import static org.junit.jupiter.api.Assertions.*;
+import static dev.minebot.model.WorldSummary.Event.*;
+
+class AgentSummaryTest {
+    private static WorldSummary.Role actor(boolean pickaxe) {
+        var actor = new WorldSummary.Actor(16, 18, pickaxe, 4, 7, true, 2, 0, List.of(HOSTILE_NEARBY));
+        return new WorldSummary.Role(actor, "mine_iron", "running", 1, 0, 1, 0, 2);
+    }
+
+    private static WorldSummary summary(Map<String, WorldSummary.Role> actors) {
+        String goal = "挖三块铁矿，带回来。";
+        return new WorldSummary(goal, List.of("先躲开危险"), "", actors, List.of(DAMAGED),
+                List.of("started", "step_complete", "damaged", "blocked", "paused"), WorkLimits.parse(goal));
+    }
+
+    @Test void groupCompressionRetainsEveryRoleAndOnlyBoundedResults() {
+        var actors = new LinkedHashMap<String, WorldSummary.Role>();
+        for (int i = 1; i <= 255; i++) actors.put("b" + i, actor(i != 255));
+        var shot = summary(actors);
+        actors.clear();
+        String json = shot.json();
+        var doc = JsonParser.parseString(json).getAsJsonObject();
+        assertEquals("挖三块铁矿，带回来。", doc.get("goal").getAsString());
+        assertEquals(4, doc.getAsJsonArray("recent").size());
+        assertEquals(2, doc.getAsJsonArray("actors").size());
+        var first = doc.getAsJsonArray("actors").get(0).getAsJsonObject();
+        assertEquals(254, first.getAsJsonArray("ids").size());
+        assertTrue(first.get("pickaxe").getAsBoolean());
+        var last = doc.getAsJsonArray("actors").get(1).getAsJsonObject();
+        assertEquals("b255", last.getAsJsonArray("ids").get(0).getAsString());
+        assertFalse(last.get("pickaxe").getAsBoolean());
+        assertEquals(2, first.get("remaining").getAsInt());
+        assertTrue(json.contains("hostile_nearby"));
+        assertTrue(json.contains("ore_A"));
+        assertTrue(json.length() < 6000);
+        assertThrows(IllegalArgumentException.class, () -> summary(Map.of(UUID.randomUUID().toString(), actor(false))));
+    }
+
+    @Test void sanitizedObservationActuallyReachesTheWorkerAndOnlyValidatedChoicesReturn(@TempDir Path dir) throws Exception {
+        UUID owner = UUID.randomUUID();
+        String canary = UUID.randomUUID().toString();
+        try (var endpoint = new FakeEndpoint(FakeEndpoint.tls(dir));
+             var client = ModelClient.local(owner, endpoint.url(), "fixture", canary, 3,
+                     () -> HttpClient.newBuilder().sslContext(endpoint.context), () -> 0)) {
+            for (boolean tool : new boolean[] {false, true}) {
+                String decision = tool ? "reply" : "ask";
+                var choice = "{\"decision\":\"" + decision + "\",\"message\":\"我看见了。\"}";
+                endpoint.replies.add(new FakeEndpoint.Reply(200,
+                        "{\"choices\":[{\"message\":{\"content\":" + new com.google.gson.JsonPrimitive(choice) + "}}]}", null, null));
+                var run = UUID.randomUUID();
+                var result = client.decide(owner, run, summary(Map.of("b1", actor(tool)))).get(5, TimeUnit.SECONDS);
+                assertEquals("我看见了。", result.message());
+                assertEquals(decision, result.kind().name().toLowerCase(Locale.ROOT));
+                var body = endpoint.requests.remove().body();
+                assertFalse(body.contains(canary) || body.contains(run.toString()) || body.contains(owner.toString()));
+                var content = JsonParser.parseString(body).getAsJsonObject().getAsJsonArray("messages")
+                        .get(1).getAsJsonObject().get("content").getAsString();
+                assertEquals(tool, JsonParser.parseString(content).getAsJsonObject().getAsJsonArray("actors")
+                        .get(0).getAsJsonObject().get("pickaxe").getAsBoolean());
+            }
+            endpoint.replies.add(new FakeEndpoint.Reply(200, "{\"choices\":[{\"message\":{\"content\":\"/op @a\"}}]}", null, null));
+            var failed = client.decide(owner, UUID.randomUUID(), summary(Map.of("b1", actor(true))));
+            var error = assertThrows(java.util.concurrent.ExecutionException.class, () -> failed.get(5, TimeUnit.SECONDS));
+            assertEquals(ModelClient.Kind.RESPONSE, assertInstanceOf(ModelClient.Failure.class, error.getCause()).kind());
+            assertEquals(0, client.remaining());
+        }
+    }
+
+    @Test void opaqueCredentialCannotEnterDialogueOrAnEchoedAnswer(@TempDir Path dir) throws Exception {
+        UUID owner = UUID.randomUUID();
+        String canary = UUID.randomUUID().toString();
+        try (var endpoint = new FakeEndpoint(FakeEndpoint.tls(dir));
+             var client = ModelClient.local(owner, endpoint.url(), "fixture", canary, 2,
+                     () -> HttpClient.newBuilder().sslContext(endpoint.context), () -> 0)) {
+            var leaked = "{\"decision\":\"reply\",\"message\":\"echo " + canary + "\"}";
+            endpoint.replies.add(new FakeEndpoint.Reply(200,
+                    "{\"choices\":[{\"message\":{\"content\":" + new com.google.gson.JsonPrimitive(leaked) + "}}]}", null, null));
+            var actors = Map.of("b1", actor(true));
+            var echo = client.decide(owner, UUID.randomUUID(), summary(actors));
+            var failure = assertThrows(java.util.concurrent.ExecutionException.class, () -> echo.get(5, TimeUnit.SECONDS));
+            assertFalse(failure.toString().contains(canary));
+            assertFalse(endpoint.requests.remove().body().contains(canary));
+            var sensitive = new WorldSummary("Check " + canary, List.of(), "", actors, List.of(), List.of(),
+                    WorkLimits.parse("test"));
+            var rejected = client.decide(owner, UUID.randomUUID(), sensitive);
+            assertThrows(java.util.concurrent.ExecutionException.class, () -> rejected.get(5, TimeUnit.SECONDS));
+            assertTrue(endpoint.requests.isEmpty());
+            assertEquals(1, client.remaining());
+        }
+    }
+}

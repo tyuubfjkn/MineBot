@@ -1,0 +1,44 @@
+package dev.minebot.model;
+
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+class AgentIntentTest {
+    @Test void semanticDecisionsStayWithTheModelWithinAnIndependentFiniteBound() {
+        for (var text : List.of("挖两块", "这里能挖２块吗？", "挖二块铁矿", "采集2个铁矿", "帮忙挖兩塊鐵礦",
+                "Please bring two iron ore blocks", "mine 2", "dig out two blocks here.")) {
+            assertEquals(2, WorkLimits.parse(text).iron(), text);
+        }
+        for (var text : List.of("搭三格桥", "请搭一座三格的圆石桥", "build a 3-block bridge",
+                "Can you make a bridge three blocks long?", "搭桥 3 格")) {
+            assertEquals(3, WorkLimits.parse(text).bridge(), text);
+        }
+        assertEquals(1, WorkLimits.parse("先挖点铁矿带回来").iron());
+        assertTrue(WorkLimits.parse("给我搭一座桥").defaulted());
+        assertEquals(1, WorkLimits.parse("build a bridge").bridge());
+        assertEquals(8, WorkLimits.parse("mine eight ore").iron());
+        assertEquals(5, WorkLimits.parse("搭五格桥").bridge());
+    }
+
+    @Test void conflictingQuantitiesAndUnrelatedNumbersNeverIncreaseAWorkLimit() {
+        for (var text : List.of("别挖三块铁矿", "我不想你挖矿", "不要搭桥", "Don't mine the iron.",
+                "Never mine", "do not build a bridge", "搭六格桥", "挖九块铁矿", "mine zero blocks",
+                "mine a dozen iron blocks", "mine ten", "挖二十块铁矿", "挖两块还是三块铁矿",
+                "mine 2 or 3 ore", "Mine 2.5 iron", "挖-2块铁矿", "mine 9", "mine 3 stacks of iron",
+                "mine 4 diamonds", "mine iron in 2 minutes", "挖3组铁矿", "3分钟后挖矿",
+                "挖八块并搭桥", "I have 7 torches. Mine iron.", "你好，附近安全吗？")) {
+            var bound = WorkLimits.parse(text);
+            assertEquals(0, bound.iron() + bound.bridge(), text);
+        }
+    }
+
+    @Test void freeTextIsPreservedAndSuspectedCredentialsAreNotAdmitted() {
+        String text = "这里 安全吗？  Can you see any danger, Nova?";
+        assertEquals(text, IntentInput.talk(text));
+        for (var invalid : List.of("", " ", "hello\nworld", "Bearer abcdef0123456789",
+                "api_key = sample", "sk-proj-fixtureNotARealKey01234567890", "密钥：abc123",
+                "https://user:pass@example.com", "x".repeat(4097), "\udc00"))
+            assertThrows(IllegalArgumentException.class, () -> IntentInput.talk(invalid));
+    }
+}

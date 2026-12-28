@@ -102,6 +102,11 @@ public final class ProviderPair {
             throw new IllegalArgumentException();
     }
 
+    /** Check untrusted dialogue without exposing the stored credential to callers or diagnostics. */
+    public boolean containsCredential(String text) {
+        return text.contains(key);
+    }
+
     public HttpRequest.Builder request() {
         return HttpRequest.newBuilder(endpoint).header("Authorization", "Bearer " + key)
                 .header("Content-Type", "application/json");

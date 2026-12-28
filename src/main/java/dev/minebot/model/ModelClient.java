@@ -20,10 +20,10 @@ import java.util.function.Supplier;
 import javax.net.ssl.SSLException;
 
 /** One startup snapshot and one reusable HTTP client per server. Never accepts live game objects. */
-public final class ModelClient implements AutoCloseable {
+public final class ModelClient implements AutoCloseable, AgentTransport {
     public enum Kind {
         DISABLED, DENIED, BUSY, BUDGET, CLOSED, AUTHENTICATION, RATE_LIMITED, RESPONSE,
-        CONNECTION, TIMEOUT, TEMPORARY
+        CONNECTION, TIMEOUT, TEMPORARY, CAPACITY
     }
 
     /** No URL, response body, headers or underlying exception may cross this boundary. */
@@ -39,7 +39,8 @@ public final class ModelClient implements AutoCloseable {
         }
     }
 
-    private static final String INSTRUCTIONS = instructions();
+    private static final String INSTRUCTIONS = instructions("legacy-intent-en.txt");
+    private static final String AGENT = instructions("intent-en.txt");
     private static final String SUCCESS = "Last request succeeded";
     private final ProviderConfig.Policy policy;
     private final ProviderPair provider;
@@ -51,8 +52,8 @@ public final class ModelClient implements AutoCloseable {
     private volatile String status;
     private volatile boolean closed;
 
-    private static String instructions() {
-        try (var resource = ModelClient.class.getResourceAsStream("/prompts/intent-en.txt")) {
+    private static String instructions(String name) {
+        try (var resource = ModelClient.class.getResourceAsStream("/prompts/" + name)) {
             if (resource == null) return null;
             var prompt = new String(resource.readAllBytes(), StandardCharsets.UTF_8).replace("\r\n", "\n").stripTrailing();
             return prompt.isEmpty() ? null : prompt + " ";
@@ -75,10 +76,30 @@ public final class ModelClient implements AutoCloseable {
 
     static ModelClient local(UUID owner, String endpoint, String model, String secret, int limit,
                              Supplier<HttpClient.Builder> builder, LongSupplier millis) {
-        if (owner == null || owner.equals(new UUID(0, 0)) || INSTRUCTIONS == null)
+        return local(owner, endpoint, model, secret, new Budget(limit), builder, millis);
+    }
+
+    /** Replacing credentials or a provider never creates a new world-session allowance. */
+    public static ModelClient local(UUID owner, String endpoint, String model, String secret, Budget budget) {
+        return local(owner, endpoint, model, secret, budget, HttpClient::newBuilder, () -> System.nanoTime() / 1_000_000);
+    }
+
+    public static ModelClient local(UUID owner, String endpoint, String model, String secret, int limit, Budget budget) {
+        var client = local(owner, endpoint, model, secret, budget);
+        try {
+            client.limit(limit);
+            return client;
+        } catch (IllegalArgumentException invalid) {
+            client.close();
+            throw invalid;
+        }
+    }
+
+    private static ModelClient local(UUID owner, String endpoint, String model, String secret, Budget budget,
+                                     Supplier<HttpClient.Builder> builder, LongSupplier millis) {
+        if (owner == null || owner.equals(new UUID(0, 0)) || AGENT == null || budget == null || !budget.local())
             throw new IllegalArgumentException();
         var provider = ProviderPair.temporary(endpoint, model, secret);
-        var budget = new Budget(limit);
         var policy = new ProviderConfig.Policy(Set.of(owner), Set.of(owner), 1, 0, 512, 5000, 60000);
         return new ModelClient(policy, provider, http(builder, policy), budget, millis);
     }
@@ -99,7 +120,7 @@ public final class ModelClient implements AutoCloseable {
         var policy = ProviderConfig.Policy.load(file);
         var budget = new Budget(data, policy.daily(), Clock.systemUTC());
         LongSupplier millis = () -> System.nanoTime() / 1_000_000;
-        if (INSTRUCTIONS != null && !policy.players().isEmpty()) {
+        if (AGENT != null && !policy.players().isEmpty()) {
             try {
                 var provider = ProviderConfig.load(directory.get());
                 return new ModelClient(policy, provider, http(builder, policy), budget, millis);
@@ -132,8 +153,14 @@ public final class ModelClient implements AutoCloseable {
     public RunStats stats() { return stats; }
 
     public int remaining() { return closed || budget == null ? 0 : budget.remaining(); }
+    public int used() { return budget == null ? 0 : budget.used(); }
+    public int limit() { return budget == null ? 0 : budget.limit(); }
+    public void limit(int value) {
+        if (closed || budget == null) throw new IllegalArgumentException("Enable the model first.");
+        budget.limit(value);
+    }
 
-    /** Explicit local probe, once only. A valid completion is enough. Never return its contents. */
+    /** Explicit local protocol probe, once only. Never return provider contents. */
     public synchronized CompletionStage<Boolean> testConnection(UUID owner) {
         if (!allowed(owner) || !budget.local()) return CompletableFuture.completedFuture(false);
         var attempt = enqueue(new Attempt(owner, UUID.randomUUID(), null));
@@ -155,6 +182,30 @@ public final class ModelClient implements AutoCloseable {
         if (!allowed(owner) || requestId == null || input == null || input.requiresClarification())
             return CompletableFuture.failedFuture(new Failure(Kind.DENIED));
         return enqueue(new Attempt(owner, requestId, input));
+    }
+
+    @Override public synchronized boolean available() {
+        return !closed && (active.size() < policy.concurrent() || active.stream().anyMatch(attempt ->
+                attempt.result.cancelled() && (attempt.next == null || attempt.next.result.cancelled())));
+    }
+
+    @Override public boolean exhausted() { return budget != null && budget.local() && remaining() == 0; }
+
+    @Override public synchronized CompletableFuture<AgentDecision> decide(UUID owner, UUID request, WorldSummary summary) {
+        if (!allowed(owner) || request == null || summary == null)
+            return CompletableFuture.failedFuture(new Failure(Kind.DENIED));
+        var attempt = new Attempt(owner, request, null, summary);
+        var transfer = enqueue(attempt);
+        var decoded = new CompletableFuture<AgentDecision>();
+        transfer.whenComplete((ignored, failure) -> {
+            if (transfer.isCancelled()) decoded.cancel(false);
+            else if (failure != null) decoded.completeExceptionally(failure);
+            else decoded.complete(attempt.decision);
+        });
+        decoded.whenComplete((ignored, failure) -> {
+            if (decoded.isCancelled()) transfer.cancel(true);
+        });
+        return decoded;
     }
 
     private CompletableFuture<String> enqueue(Attempt attempt) {
@@ -209,6 +260,8 @@ public final class ModelClient implements AutoCloseable {
     private final class Attempt implements Runnable {
         final UUID owner, requestId;
         final IntentInput input;
+        final WorldSummary summary;
+        AgentDecision decision;
         final Result result = new Result(stats);
         final AtomicInteger statusCode = new AtomicInteger();
         final LimitedBody body = new LimitedBody();
@@ -217,9 +270,14 @@ public final class ModelClient implements AutoCloseable {
         long started;
 
         Attempt(UUID owner, UUID requestId, IntentInput input) {
+            this(owner, requestId, input, null);
+        }
+
+        Attempt(UUID owner, UUID requestId, IntentInput input, WorldSummary summary) {
             this.owner = owner;
             this.requestId = requestId;
             this.input = input;
+            this.summary = summary;
         }
 
         @Override public void run() {
@@ -227,7 +285,7 @@ public final class ModelClient implements AutoCloseable {
             Failure failure = null;
             try {
                 if (result.cancelled() || closed) return;
-                var request = request(input);
+                var request = request(input, summary);
                 if (!budget.dispatch(owner, requestId, this::claim, () -> send(request))) throw new Failure(Kind.BUDGET);
                 reply = await();
             } catch (Failure rejected) {
@@ -270,7 +328,14 @@ public final class ModelClient implements AutoCloseable {
                 var response = transport.getNow(null);
                 if (response == null) throw new Failure(Kind.CLOSED);
                 if (response.statusCode() != 200) throw httpError(response.statusCode());
-                return decode(response.body());
+                var text = decode(response.body());
+                if (summary != null) {
+                    decision = new PlanCodec().decision(text, summary.actors().keySet());
+                    if (provider.containsCredential(decision.message())) throw new Failure(Kind.RESPONSE);
+                    if (!decision.message().isEmpty()) IntentInput.talk(decision.message());
+                } else if (input == null && new PlanCodec().decision(text, Set.of()).kind() != AgentDecision.Kind.REPLY)
+                    throw new Failure(Kind.RESPONSE);
+                return text;
             } catch (InterruptedException cancelled) {
                 Thread.currentThread().interrupt();
                 throw new Failure(Kind.CLOSED);
@@ -297,22 +362,33 @@ public final class ModelClient implements AutoCloseable {
         status = failure == null ? SUCCESS : switch (failure.kind()) {
             case AUTHENTICATION -> "Authentication failed";
             case RATE_LIMITED -> "Rate limited";
+            case RESPONSE -> attempt.input == null && attempt.statusCode.get() == 200
+                    ? "Invalid response format" : "Connection failed";
             case BUDGET -> status;
             default -> "Connection failed";
         };
     }
 
-    private HttpRequest request(IntentInput input) {
+    private HttpRequest request(IntentInput input, WorldSummary summary) {
         var messages = new JsonArray();
-        if (input == null) {
-            messages.add(message("user", "Reply OK."));
+        if (summary != null) {
+            if (provider.containsCredential(summary.goal()) || provider.containsCredential(summary.question())
+                    || summary.corrections().stream().anyMatch(provider::containsCredential))
+                throw new Failure(Kind.DENIED);
+            var json = summary.json();
+            if (json.getBytes(StandardCharsets.UTF_8).length > 32_768) throw new Failure(Kind.CAPACITY);
+            messages.add(message("system", AGENT));
+            messages.add(message("user", json));
+        } else if (input == null) {
+            messages.add(message("user", "Return only this JSON: {\"decision\":\"reply\",\"message\":\"OK\"}"));
         } else {
+            if (provider.containsCredential(input.modelMessage())) throw new Failure(Kind.DENIED);
             messages.add(message("system", INSTRUCTIONS + String.join(", ", input.roles().keySet())));
             messages.add(message("user", input.modelMessage()));
         }
         var body = new JsonObject();
         body.addProperty("model", provider.model);
-        body.addProperty("max_tokens", input == null ? 8 : policy.tokens());
+        body.addProperty("max_tokens", input == null && summary == null ? 32 : policy.tokens());
         body.add("messages", messages);
         return provider.request().timeout(Duration.ofMillis(policy.responseMs()))
                 .POST(HttpRequest.BodyPublishers.ofString(body.toString())).build();

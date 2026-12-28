@@ -149,6 +149,8 @@ public final class RunStats {
     }
 
     public Order order() { return new Order(); }
+    /** First model response of a talk, independent of subsequent Runner orders or periodic check-ins. */
+    public void modelLatency(long nanos) { model.add(nanos); }
     public void requestStarted() { requests.attempts++; }
     public void requestEnded(Result result) { requests.finish(result); }
 
