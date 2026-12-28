@@ -1,7 +1,5 @@
 package dev.minebot;
 
-import carpet.patches.FakeClientConnection;
-import com.mojang.authlib.GameProfile;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.bot.SurvivalRestore;
@@ -16,11 +14,9 @@ import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTestHelper;
-import net.minecraft.network.protocol.PacketFlow;
-import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.level.TicketType;
-import net.minecraft.server.network.CommonListenerCookie;
+import net.minecraft.world.entity.ExperienceOrb;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -60,7 +56,7 @@ public final class RestoreTest {
     // A distinct environment serializes these managers, each of which owns the world profile lock.
     @GameTest(environment = "minebot-gametest:boundary_bed", maxTicks = 1200)
     public void boundaryBedNeedsLoadedNeighbour(GameTestHelper test) throws ReflectiveOperationException {
-        start(test, new Actors(BED_ID, "00000000-0000-8000-8000-000000000098", "MB-Edge", "BedKeeper",
+        start(test, new Actors(BED_ID, "00000000-0000-8000-8000-000000000098", "MB-BedEdge", "BedKeeper",
                 "boundary-bed-test.json"), this::boundaryBed);
     }
 
@@ -149,6 +145,14 @@ public final class RestoreTest {
         }
     }
 
+    private static String progress(SessionManager manager, ServerPlayer owner, BotId id) {
+        var settlement = pending(manager, id);
+        return " [" + manager.state(id) + ", " + manager.inactiveReason(owner.getUUID(), id).orElse("no recovery")
+                + ", save=" + (settlement == null ? "none" : settlement.state())
+                + ", body=" + manager.body(id).map(body -> body.level().dimension().identifier()
+                        + " " + body.position()).orElse("absent") + "]";
+    }
+
     private void start(GameTestHelper test, Actors actors, Joined joined) throws ReflectiveOperationException {
         var level = test.getLevel();
         var server = level.getServer();
@@ -158,13 +162,11 @@ public final class RestoreTest {
         var camp = test.absolutePos(new BlockPos(2, 1, 2));
         for (int x = 1; x <= 3; x++) test.setBlock(x, 0, 2, Blocks.STONE);
         test.setBlock(2, 0, 1, Blocks.STONE);
-        var profile = new GameProfile(UUID.randomUUID(), actors.owner());
-        var owner = new ServerPlayer(server, level, profile, ClientInformation.createDefault());
-        var fixture = new SessionFixture(test, owner);
-        owner.snapTo(Vec3.atBottomCenterOf(camp.west()), 0, 0);
-        server.getPlayerList().placeNewPlayer(new FakeClientConnection(PacketFlow.SERVERBOUND), owner,
-                CommonListenerCookie.createInitial(profile, false));
-        owner.setGameMode(GameType.SURVIVAL);
+        // Automatic revival requires a live human owner connection, just like command dispatch.
+        var viewer = new OverheadTest.Viewer(test, camp.west(), actors.owner());
+        var owner = viewer.player;
+        var fixture = viewer.fixture;
+        var ownerId = owner.getUUID();
         var world = server.getWorldPath(LevelResource.ROOT);
         var loaded = CompletableFuture.supplyAsync(() -> {
             try {
@@ -172,12 +174,12 @@ public final class RestoreTest {
                 String extra = !actors.id().equals(ID) ? "" : """
                         ,{"world":"%s","id":"%s","owner":"%s","body":"00000000-0000-8000-8000-000000000095",
                           "name":"MB-Rival","camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}}
-                        """.formatted(key, RIVAL.value(), profile.id(), camp.getX(), camp.getY(), camp.getZ() - 1);
+                        """.formatted(key, RIVAL.value(), ownerId, camp.getX(), camp.getY(), camp.getZ() - 1);
                 var config = Files.writeString(world.resolve(actors.config()), """
                         {"bots":[{"world":"%s","id":"%s","owner":"%s",
                          "body":"%s","name":"%s",
                          "camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}}%s]}
-                        """.formatted(key, actors.id().value(), profile.id(), actors.body(), actors.name(),
+                        """.formatted(key, actors.id().value(), ownerId, actors.body(), actors.name(),
                                 camp.getX(), camp.getY(), camp.getZ(), extra));
                 return SessionFixture.prepareSession(config, world);
             } catch (IOException ex) {
@@ -243,7 +245,7 @@ public final class RestoreTest {
                 ServerLivingEntityEvents.AFTER_DEATH.invoker().afterDeath(bot, level.damageSources().genericKill());
                 manager.stop(owner.getUUID(), ID);
             }).thenWaitUntil(() -> test.assertTrue(manager.body(ID).filter(p -> p.blockPosition().equals(respawn))
-                    .isPresent(), "Automatic respawn at owner point"))
+                    .isPresent(), "Automatic respawn at owner point" + progress(manager, owner, ID)))
                     .thenExecute(() -> {
                         var bot = manager.body(ID).orElseThrow();
                         test.assertValueEqual(owner.getRespawnConfig().respawnData().pos(), respawn, "Owner point");
@@ -256,30 +258,37 @@ public final class RestoreTest {
         var server = level.getServer();
         var originalSpawn = server.getRespawnData();
         int originalRadius = rules.get(GameRules.RESPAWN_RADIUS);
+        // Vanilla's world-spawn finder selects the top surface. Keep this point above the test ceiling.
+        var worldPoint = camp.east().above(48);
         sequence.thenExecute(() -> {
             // A temporarily occupied world spawn must not overlap the owner.
+            var originalFloor = level.getBlockState(worldPoint.below());
             fixture.defer(() -> {
                 server.setRespawnData(originalSpawn);
                 rules.set(GameRules.RESPAWN_RADIUS, originalRadius, server);
+                level.setBlockAndUpdate(worldPoint.below(), originalFloor);
             });
-            server.setRespawnData(LevelData.RespawnData.of(level.dimension(), camp.east(), 0, 0));
+            level.setBlockAndUpdate(worldPoint.below(), Blocks.STONE.defaultBlockState());
+            server.setRespawnData(LevelData.RespawnData.of(level.dimension(), worldPoint, 0, 0));
             rules.set(GameRules.RESPAWN_RADIUS, 0, server);
-            owner.snapTo(Vec3.atBottomCenterOf(camp.east()), 0, 0);
+            owner.snapTo(Vec3.atBottomCenterOf(worldPoint), 0, 0);
             var bot = manager.body(ID).orElseThrow();
             owner.setRespawnPosition(null, false);
-            bot.hurtServer(level, level.damageSources().genericKill(), Float.MAX_VALUE);
+            test.assertTrue(bot.hurtServer(level, level.damageSources().genericKill(), Float.MAX_VALUE),
+                    "Death without a personal spawn");
         }).thenExecuteAfter(25, () -> {
                     test.assertTrue(manager.body(ID).isEmpty(), "Obstructed world spawn");
                     owner.snapTo(Vec3.atBottomCenterOf(camp.west()), 0, 0);
-                }).thenWaitUntil(() -> test.assertValueEqual(manager.state(ID), SessionManager.State.ONLINE, "No bed"))
+                }).thenWaitUntil(() -> test.assertValueEqual(manager.state(ID), SessionManager.State.ONLINE,
+                        "No bed" + progress(manager, owner, ID)))
                 .thenExecute(() -> {
-                    test.assertValueEqual(manager.body(ID).orElseThrow().blockPosition(), camp.east(), "World spawn");
-                    anchor(test, owner, manager, fixture, camp);
+                    test.assertValueEqual(manager.body(ID).orElseThrow().blockPosition(), worldPoint, "World spawn");
+                    anchor(test, owner, manager, fixture, worldPoint);
                 });
     }
 
     private void anchor(GameTestHelper test, ServerPlayer owner, SessionManager manager,
-                        SessionFixture fixture, BlockPos camp) {
+                        SessionFixture fixture, BlockPos worldPoint) {
         var nether = owner.level().getServer().getLevel(Level.NETHER);
         test.assertTrue(nether != null, "Nether dimension missing");
         var point = new BlockPos(8, 100, 8);
@@ -307,28 +316,30 @@ public final class RestoreTest {
                 ServerLivingEntityEvents.AFTER_DEATH.invoker().afterDeath(bot, bot.level().damageSources().genericKill());
             }).thenWaitUntil(() -> test.assertTrue(manager.body(ID).filter(b -> b.level() == nether
                     && nether.getBlockState(point).getValue(RespawnAnchorBlock.CHARGE) == charge).isPresent(),
-                    "One anchor charge per respawn"))
+                    "One anchor charge per respawn" + progress(manager, owner, ID)))
                     .thenExecute(() -> manager.leave(owner.getUUID(), ID))
                     .thenExecute(() -> manager.join(owner.getUUID(), ID))
                     .thenWaitUntil(() -> test.assertTrue(manager.body(ID).filter(b -> b.level() == nether)
-                            .isPresent(), "Rejoin in saved Nether dimension"))
+                            .isPresent(), "Rejoin in saved Nether dimension" + progress(manager, owner, ID)))
                     .thenExecute(() -> test.assertValueEqual(nether.getBlockState(point)
                             .getValue(RespawnAnchorBlock.CHARGE), charge, "No charge on rejoin"));
         }
         sequence.thenExecute(() -> {
             var bot = manager.body(ID).orElseThrow();
-            bot.hurtServer(nether, nether.damageSources().genericKill(), Float.MAX_VALUE);
+            test.assertTrue(bot.hurtServer(nether, nether.damageSources().genericKill(), Float.MAX_VALUE),
+                    "Death with empty anchor");
         }).thenWaitUntil(() -> test.assertTrue(manager.body(ID).filter(b -> b.level() == owner.level()
-                        && b.blockPosition().equals(camp.east())).isPresent(), "Empty anchor fallback"))
+                        && b.blockPosition().equals(worldPoint)).isPresent(),
+                        "Empty anchor fallback" + progress(manager, owner, ID)))
                 .thenExecute(() -> {
                     test.assertValueEqual(owner.getRespawnConfig().respawnData().pos(), point,
                             "Fallback must preserve owner anchor");
-                    lastCharge(test, owner, manager, fixture, point, camp);
+                    lastCharge(test, owner, manager, fixture, point, worldPoint);
                 });
     }
 
     private void lastCharge(GameTestHelper test, ServerPlayer owner, SessionManager manager,
-                            SessionFixture fixture, BlockPos point, BlockPos camp) {
+                            SessionFixture fixture, BlockPos point, BlockPos worldPoint) {
         var nether = owner.level().getServer().getLevel(Level.NETHER);
         var limit = manager.changeLimit(owner.getUUID(), 2).toCompletableFuture();
         fixture.await("Second registration", limit);
@@ -346,7 +357,8 @@ public final class RestoreTest {
                 })
                 .thenWaitUntil(() -> test.assertTrue(manager.body(ID).filter(b -> b.level() == nether).isPresent()
                         && manager.body(RIVAL).filter(b -> b.level() == owner.level()
-                        && b.blockPosition().equals(camp.east())).isPresent(), "Last charge and fallback"))
+                        && b.blockPosition().equals(worldPoint)).isPresent(), "Last charge and fallback"
+                                + progress(manager, owner, ID) + progress(manager, owner, RIVAL)))
                 .thenExecute(() -> {
                     test.assertValueEqual(nether.getBlockState(point).getValue(RespawnAnchorBlock.CHARGE), 0,
                             "Exactly one charge used");
@@ -381,7 +393,8 @@ public final class RestoreTest {
                     next.join(owner.getUUID(), ID);
                 });
             }
-            sequence.thenWaitUntil(() -> test.assertTrue(next.body(ID).isPresent(), "Recovery after restart"))
+            sequence.thenWaitUntil(() -> test.assertTrue(next.body(ID).isPresent(),
+                            "Recovery after restart" + progress(next, owner, ID)))
                     .thenExecute(() -> {
                         var body = next.body(ID).orElseThrow();
                         test.assertTrue(body != previous && body.getUUID().equals(previous.getUUID()), "Stable identity");
@@ -410,6 +423,10 @@ public final class RestoreTest {
         }
 
         void onDeath() {
+            // The adjacent respawn point is in pickup range. Isolate restored XP from fresh pickups.
+            var orbs = test.getLevel().getEntitiesOfClass(ExperienceOrb.class, area, e -> true);
+            test.assertValueEqual(orbs.isEmpty(), keep, "Death XP drops");
+            orbs.forEach(ExperienceOrb::discard);
             if (!keep) {
                 var fresh = drops();
                 test.assertValueEqual(fresh.size(), 1, "Fresh drop");
@@ -479,7 +496,7 @@ public final class RestoreTest {
         test.assertTrue(chunks.getChunkNow(east, z) == null, "Fixture must straddle the loaded edge");
         edge.setBlockState(head.west().below(), Blocks.STONE.defaultBlockState(), Block.UPDATE_KNOWN_SHAPE);
         test.startSequence().thenWaitUntil(() -> test.assertTrue(manager.body(BED_ID).filter(p -> p != bot)
-                        .isPresent(), "Automatic bed retry"))
+                        .isPresent(), "Automatic bed retry" + progress(manager, owner, BED_ID)))
                 .thenExecute(() -> {
                     test.assertValueEqual(manager.body(BED_ID).orElseThrow().blockPosition(), head.west(), "Bedside");
                 }).thenSucceed();

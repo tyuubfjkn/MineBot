@@ -225,7 +225,8 @@ public final class CarpetBody {
         var box = body.getBoundingBox();
         if (!matches(body, binding) || !WorldWatch.loaded(level, box) || !level.noCollision(body))
             throw new Retry("waiting for a clear spawn area");
-        if (respawn && (level.noCollision(body, box.move(0, -0.01, 0))
+        // Vanilla places a forced non-bed spawn 0.1 blocks above the specified feet position.
+        if (respawn && (level.noCollision(body, box.move(0, -0.11, 0))
                 || WorldWatch.hazardous(level.getBlockState(pos.below()))
                 || WorldWatch.hazardous(level.getBlockState(pos))
                 || WorldWatch.hazardous(level.getBlockState(pos.above()))))

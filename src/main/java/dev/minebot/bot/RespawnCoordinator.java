@@ -256,6 +256,9 @@ public final class RespawnCoordinator {
             };
             if (System.nanoTime() - entry.since >= 1_000_000_000L && access.present.test(entry.binding)) notify(entry);
         } else if (failure != null && access.present.test(entry.binding)) {
+            var trace = failure.getStackTrace();
+            LoggerFactory.getLogger(RespawnCoordinator.class).warn("Respawn failed with {} at {}",
+                    failure.getClass().getSimpleName(), trace.length == 0 ? "unknown" : trace[0]);
             block(entry, "respawn paused, check identity, saved player and anchor receipts");
         }
         return true;
