@@ -10,6 +10,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.core.BlockPos;
@@ -167,31 +170,34 @@ public final class RestoreTest {
         return (CompletableFuture<?>) ((Map<?, ?>) field(manager, "pending")).get(id);
     }
 
-    // Headless ticks can spend the entire retry window on a single disk write. Observe only
-    // worker futures. Placement, removal and the next retry all need the server to keep ticking.
-    private static boolean awaitRestoreIO(GameTestHelper test, SessionFixture fixture, SessionManager manager, BotId id) {
-        var settlement = pending(manager, id);
-        if (settlement != null && !settlement.isDone()) {
-            fixture.await("Restore settlement", settlement);
-            return true;
-        }
-        if (manager.state(id) != SessionManager.State.JOINING) return false;
+    // Freezing GameTest time still runs Fabric's server tick, spending the anchor retry budget.
+    // Only these independent disk workers can finish without the server. Never wait here for
+    // player removal, chunk loading, placement or a callback scheduled on the server.
+    private static void awaitRestoreIO(GameTestHelper test, SessionManager manager, BotId id) {
+        awaitWorker(test, "Logout verification", pending(manager, id));
+        if (manager.state(id) != SessionManager.State.JOINING) return;
         var session = ((Map<?, ?>) field(manager, "sessions")).get(id);
         var attempt = field(session, "attempt");
-        var admission = (CompletableFuture<?>) field(attempt, "admission");
-        if (!admission.isDone()) {
-            fixture.await("Restore admission", admission);
-            return true;
-        }
-        var receipt = (CompletableFuture<?>) field(attempt, "receipt");
-        if (receipt == null || receipt.isDone()) return false;
+        // CarpetBody holds the claim and anchor-intent futures, separate from its placement result.
+        awaitWorker(test, "Restore admission", (CompletableFuture<?>) field(attempt, "admission"));
+        awaitWorker(test, "Anchor receipt", (CompletableFuture<?>) field(attempt, "receipt"));
+    }
+
+    private static void awaitWorker(GameTestHelper test, String phase, CompletableFuture<?> work) {
+        if (work == null || work.isDone()) return;
         long tick = test.getTick();
         long start = System.nanoTime();
-        fixture.await("Anchor receipt at tick " + tick, receipt);
-        receipt.whenComplete((ignored, failure) -> LoggerFactory.getLogger(RestoreTest.class).info(
-                "Anchor receipt observed at tick {} completed in {} ms ({})", tick,
-                (System.nanoTime() - start) / 1_000_000, receipt.state()));
-        return true;
+        try {
+            work.get(1, TimeUnit.SECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            test.fail(phase + " interrupted at tick " + tick);
+        } catch (ExecutionException | TimeoutException failure) {
+            test.fail(phase + " failed at tick " + tick + ": " + failure);
+        } finally {
+            LoggerFactory.getLogger(RestoreTest.class).info("{} observed at tick {} waited {} ms ({})",
+                    phase, tick, (System.nanoTime() - start) / 1_000_000, work.state());
+        }
     }
 
     private static String progress(SessionManager manager, ServerPlayer owner, BotId id) {
@@ -241,7 +247,8 @@ public final class RestoreTest {
         var world = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
         // Follow both actors across manager restarts. Negative logout tests handle expected failures separately.
         if (id.equals(ID)) test.onEachTick(() -> MineBot.sessions(server).ifPresent(active -> {
-            if (!awaitRestoreIO(test, fixture, active, ID)) awaitRestoreIO(test, fixture, active, RIVAL);
+            awaitRestoreIO(test, active, ID);
+            awaitRestoreIO(test, active, RIVAL);
         }));
         var loaded = CompletableFuture.supplyAsync(() -> {
             try {
