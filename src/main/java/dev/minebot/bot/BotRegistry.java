@@ -28,6 +28,9 @@ public final class BotRegistry {
     @FunctionalInterface
     public interface IdentityGuard {
         Verdict check(Binding binding, String currentName);
+
+        /** Only explicit display aliases may share the verified owner's account name. */
+        default Verdict checkAlias(Binding binding, String alias) { return check(binding, alias); }
     }
 
     private final ProfileStore profiles;
@@ -230,7 +233,7 @@ public final class BotRegistry {
         return normalized;
     }
 
-    private boolean available(Binding binding, String name) {
+    private boolean available(Binding binding, String name, boolean explicitAlias) {
         String normalized = key(name);
         if (reservedNames.containsKey(normalized) && (atOwner(binding) || !key(binding.name()).equals(normalized)))
             return false;
@@ -239,14 +242,15 @@ public final class BotRegistry {
             if (!binding.id().equals(pending.id()) && (normalized.equals(key(pending.name()))
                     || normalized.equals(key(pending.defaultName())))) return false;
         }
-        return profiles.aliasAvailable(binding.id(), name) && guard.check(binding, name) == Verdict.VERIFIED;
+        return profiles.aliasAvailable(binding.id(), name) && (explicitAlias
+                ? guard.checkAlias(binding, name) : guard.check(binding, name)) == Verdict.VERIFIED;
     }
 
     private String verifiedName(Binding b) {
         if (quarantined.contains(b.id()) || profiles.disabled(b.id())) return null;
         String display = profiles.get(b.id()).alias();
         String name = display == null ? defaultName(b) : display;
-        return available(b, name) ? name : null;
+        return available(b, name, display != null) ? name : null;
     }
 
     public synchronized List<BotId> resolve(UUID owner, String selector) {
@@ -289,7 +293,7 @@ public final class BotRegistry {
 
     private CompletionStage<Void> save(Binding b, String alias, String skin) {
         String current = alias == null ? defaultName(b) : alias(alias);
-        if (!available(b, current)) throw unavailable();
+        if (!available(b, current, alias != null)) throw unavailable();
         return profiles.saveAsync(b.id(), alias, skin);
     }
 
@@ -404,7 +408,7 @@ public final class BotRegistry {
                 || roster(owner).size() >= limit(owner)) throw unavailable();
         String display = alias(name);
         var next = host == null ? DedicatedRegistration.create(owner, display) : LocalRegistration.create(owner, display);
-        if (key(display).equals(key(next.name())) || !available(next, display) || !available(next, next.name())
+        if (key(display).equals(key(next.name())) || !available(next, display, false) || !available(next, next.name(), false)
                 || reservedBodies.contains(next.body())) throw unavailable();
         reservations.put(owner, next);
         try {

@@ -4,12 +4,15 @@ import dev.minebot.MineBot;
 import dev.minebot.bot.BotRegistry.Binding;
 import dev.minebot.bot.BotRegistry.Verdict;
 import dev.minebot.carpet.CarpetBody;
+import dev.minebot.command.CommandAccess;
 import dev.minebot.compat.WorldApi;
 import dev.minebot.mixin.CachedProfiles;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import net.minecraft.server.MinecraftServer;
@@ -19,7 +22,7 @@ import net.minecraft.world.level.storage.LevelResource;
 /** Startup validates on the loader thread. After attach only in-memory checks run in registry calls. */
 final class BodyIdentity implements BotRegistry.IdentityGuard {
     private final Path world;
-    private final Set<String> departed = new HashSet<>();
+    private final Map<String, Set<UUID>> departed = new HashMap<>();
     private final Set<UUID> claimed = new HashSet<>();
     private MinecraftServer server;
 
@@ -28,7 +31,7 @@ final class BodyIdentity implements BotRegistry.IdentityGuard {
     void attach(MinecraftServer server) { this.server = server; }
 
     void remember(NameAndId profile) {
-        departed.add(BotRegistry.key(profile.name()));
+        departed.computeIfAbsent(BotRegistry.key(profile.name()), ignored -> new HashSet<>()).add(profile.id());
         claimed.add(profile.id());
     }
 
@@ -57,30 +60,39 @@ final class BodyIdentity implements BotRegistry.IdentityGuard {
     }
 
     @Override public Verdict check(Binding b, String alias) {
+        return check(b, alias, false);
+    }
+
+    @Override public Verdict checkAlias(Binding b, String alias) {
+        return check(b, alias, true);
+    }
+
+    private Verdict check(Binding b, String alias, boolean explicitAlias) {
         if (server != null && !server.isSameThread()) return Verdict.UNKNOWN;
-        if (!synthetic(b) || claimed.contains(b.body()) || departed.contains(BotRegistry.key(b.name()))
-                || departed.contains(BotRegistry.key(alias))) return Verdict.CONFLICT;
+        if (!synthetic(b) || claimed.contains(b.body()) || departed.containsKey(BotRegistry.key(b.name())))
+            return Verdict.CONFLICT;
+        var owner = server == null ? null : server.getPlayerList().getPlayer(b.owner());
+        var names = new Names(b, alias, explicitAlias && owner != null && sameName(owner.nameAndId().name(), alias)
+                && CommandAccess.eligible(owner)
+                ? owner.nameAndId() : null);
+        if (departedConflict(names)) return Verdict.CONFLICT;
         if (server == null) return new BodySave(world, b).available() ? Verdict.VERIFIED : Verdict.UNKNOWN;
         if (MineBot.integrated(server)) {
-            var owner = server.getPlayerList().getPlayer(b.owner());
             if (owner == null || !MineBot.localOwner(owner)) return Verdict.UNKNOWN;
         } else if (!server.usesAuthentication() || !server.isUsingWhitelist()) return Verdict.UNKNOWN;
         var players = server.getPlayerList();
         for (var p : players.getPlayers()) {
-            if (conflict(p.nameAndId(), b, alias) && !CarpetBody.matches(p, b)) return Verdict.CONFLICT;
+            if (names.conflict(p.nameAndId()) && !CarpetBody.matches(p, b)) return Verdict.CONFLICT;
         }
         for (var row : players.getWhiteList().getEntries())
-            if (conflict(row.getUser(), b, alias)) return Verdict.CONFLICT;
+            if (names.conflict(row.getUser())) return Verdict.CONFLICT;
         for (var row : players.getOps().getEntries())
-            if (conflict(row.getUser(), b, alias)) return Verdict.CONFLICT;
+            if (names.conflict(row.getUser())) return Verdict.CONFLICT;
         for (var row : players.getBans().getEntries())
             if (conflict(row.getUser(), b, alias)) return Verdict.CONFLICT;
         var cache = server.services().nameToIdCache();
         if (cache instanceof CachedProfiles cached) {
-            Object id = cached.minebot$ids().get(b.body());
-            if (cached.minebot$names().get(BotRegistry.key(b.name())) != id) return Verdict.CONFLICT;
-            Object name = cached.minebot$names().get(BotRegistry.key(alias));
-            if (name != null && name != id) return Verdict.CONFLICT;
+            if (names.cacheConflict(cached)) return Verdict.CONFLICT;
         } else if (server.services().profileRepository() != null) {
             return Verdict.UNKNOWN;
         }
@@ -89,8 +101,35 @@ final class BodyIdentity implements BotRegistry.IdentityGuard {
     }
 
     static boolean conflict(NameAndId player, Binding b, String alias) {
-        return player == null || player.id().equals(b.body()) || sameName(player.name(), b.name())
-                || sameName(player.name(), alias);
+        return new Names(b, alias, null).conflict(player);
+    }
+
+    boolean departedConflict(Names names) {
+        var ids = departed.get(BotRegistry.key(names.alias()));
+        return ids != null && (names.owner() == null || ids.size() != 1 || !ids.contains(names.owner().id()));
+    }
+
+    /** The live owner may share a display alias. Internal profiles and visitor checks stay exclusive. */
+    record Names(Binding binding, String alias, NameAndId owner) {
+        Names {
+            if (owner != null && (!owner.id().equals(binding.owner()) || owner.id().equals(binding.body())
+                    || !BotRegistry.key(owner.name()).equals(BotRegistry.key(alias))
+                    || CarpetBody.reserved(alias) || sameName(alias, binding.name()))) owner = null;
+        }
+
+        boolean conflict(NameAndId player) {
+            return player == null || player.id().equals(binding.body()) || sameName(player.name(), binding.name())
+                    || sameName(player.name(), alias) && !player.equals(owner);
+        }
+
+        boolean cacheConflict(CachedProfiles cached) {
+            Object id = cached.minebot$ids().get(binding.body());
+            if (cached.minebot$names().get(BotRegistry.key(binding.name())) != id) return true;
+            Object name = cached.minebot$names().get(BotRegistry.key(alias));
+            if (name == null) return false;
+            if (owner == null) return name != id;
+            return name == id || name != cached.minebot$ids().get(owner.id());
+        }
     }
 
     private static boolean sameName(String first, String second) {
