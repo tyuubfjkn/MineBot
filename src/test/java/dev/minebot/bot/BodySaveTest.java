@@ -126,6 +126,30 @@ class BodySaveTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"minebot:hardcore", "minebot:keep_inventory"})
+    void malformedDeathEvidenceCannotBeInterpretedAsAnOrdinaryDeath(String field) throws IOException {
+        var session = new BodySave(world, binding);
+        session.claim();
+        var tag = player();
+        tag.putBoolean("minebot:keep_inventory", false);
+        tag.putBoolean("minebot:hardcore", false);
+        tag.putByte(field, (byte) 2);
+        session.stamp(tag, true);
+        NbtIo.writeCompressed(tag, data);
+        assertThrows(IOException.class, () -> session.confirm(tag, true));
+    }
+
+    @Test void alteredDeathReceiptCannotBypassHardcoreOrPoseAsLegacy() throws IOException {
+        death(true, false);
+        var marker = world.resolve("minebot").resolve(binding.body() + ".state");
+        var receipt = Files.readString(marker);
+        Files.writeString(marker, receipt.replace("HARDCORE", "AUTO"));
+        assertFalse(new BodySave(world, binding).available());
+        Files.writeString(marker, receipt.substring(0, receipt.indexOf(" v2 ")));
+        assertThrows(IOException.class, () -> new BodySave(world, binding).claim());
+    }
+
+    @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void interruptedRespawnPreservesTheSingleDeathSnapshot(boolean keep) throws IOException {
         death(false, keep);
@@ -136,6 +160,133 @@ class BodySaveTest {
         assertThrows(IOException.class, () -> new BodySave(world, binding).claim());
         session.cancel(admission);
         assertEquals(admission, new BodySave(world, binding).claim());
+    }
+
+    @Test void anchorIntentAndPaidReceiptStayLockedAcrossRestart() throws IOException {
+        death(false, true);
+        var save = new BodySave(world, binding);
+        var admission = save.claim();
+        save.anchorIntent(admission, "minecraft:the_nether", 17L, 1);
+        assertThrows(IOException.class, () -> new BodySave(world, binding).claim());
+        save.anchorPaid();
+        assertThrows(IOException.class, () -> save.cancel(admission));
+        assertThrows(IOException.class, () -> new BodySave(world, binding).claim());
+        assertThrows(IOException.class, save::anchorPaid);
+    }
+
+    @Test void verifiedUnusedPreviewCanBeCancelledWithoutReplayingAPaidAnchor() throws IOException {
+        death(false, false);
+        var save = new BodySave(world, binding);
+        var admission = save.claim();
+        save.anchorIntent(admission, "minecraft:the_nether", 17L, 2);
+        save.cancel(admission);
+        assertEquals(admission, new BodySave(world, binding).claim());
+        assertThrows(IOException.class, save::anchorPaid);
+    }
+
+    @Test void explicitLeavePersistsAndAnOldCancellationCannotCancelTheNextDeath() throws IOException {
+        death(false, true);
+        var save = new BodySave(world, binding);
+        var death = save.death().orElseThrow();
+        assertEquals(BodySave.Mode.AUTO, death.mode());
+        save.mode(death.id(), BodySave.Mode.MANUAL);
+        var next = new BodySave(world, binding);
+        assertEquals(BodySave.Mode.MANUAL, next.death().orElseThrow().mode());
+        var tag = next.claim().tag();
+        next.stamp(tag, true);
+        NbtIo.writeCompressed(tag, data);
+        next.confirm(tag, true);
+        assertThrows(IOException.class, () -> save.mode(death.id(), BodySave.Mode.MANUAL));
+        assertEquals(BodySave.Mode.AUTO, new BodySave(world, binding).death().orElseThrow().mode());
+    }
+
+    @Test void cleanupOfAnUnplacedBodyDoesNotNeedAnotherAdmission() {
+        var work = new java.util.ArrayDeque<Runnable>();
+        var restore = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), work::add);
+        work.remove().run();
+        assertFalse(restore.admission().join());
+        var closed = restore.finish();
+        assertTrue(work.isEmpty(), "Logout must run independently of the admission queue");
+        closed.join();
+        assertTrue(new BodySave(world, binding).available());
+    }
+
+    @Test void interruptedAnchorPaymentKeepsTheDeathLocked() throws IOException {
+        death(false, true);
+        var restore = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), Runnable::run);
+        restore.anchorIntent("minecraft:the_nether", 35L, 1).join();
+        restore.beginPayment();
+        assertThrows(CompletionException.class, () -> restore.finish().join());
+        assertFalse(new BodySave(world, binding).available());
+        var error = assertThrows(IOException.class, () -> new BodySave(world, binding).claim());
+        assertTrue(error.getMessage().contains("anchor"));
+    }
+
+    @Test void explicitLeaveDuringPlacementDoesNotDamageAnAlreadyVerifiedNormalLogout() throws IOException {
+        death(false, true);
+        var prior = new BodySave(world, binding);
+        var death = prior.death().orElseThrow();
+        var session = new BodySave(world, binding);
+        session.claim();
+        var tag = player();
+        session.stamp(tag, false);
+        NbtIo.writeCompressed(tag, data);
+        session.confirm(tag, false);
+        prior.mode(death.id(), BodySave.Mode.MANUAL);
+        assertFalse(new BodySave(world, binding).claim().respawn());
+    }
+
+    @Test void cannotPayWithoutDurableIntent() throws IOException {
+        death(false, true);
+        var restore = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), Runnable::run);
+        assertThrows(IllegalStateException.class, restore::beginPayment);
+        restore.finish().join();
+        assertTrue(new BodySave(world, binding).available());
+    }
+
+    @Test void explicitLeaveAndThawStayOfflineUntilManualJoinReenablesRecovery() throws IOException {
+        death(false, true);
+        var roster = java.util.List.of(binding);
+        var pending = new java.util.HashMap<BotId, CompletableFuture<Void>>();
+        var allowed = new java.util.concurrent.atomic.AtomicBoolean(false);
+        var offline = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var access = new RespawnCoordinator.Access(b -> true, b -> allowed.get(),
+                (owner, id) -> fail("Unexpected automatic join"), id -> offline.get(), (b, message) -> {}, () -> false);
+        var frozen = new RespawnCoordinator(world, RespawnCoordinator.scan(world, roster), Runnable::run, pending, access);
+        frozen.tick();
+        pending.get(binding.id()).join();
+        frozen.close();
+        allowed.set(true);
+        var thawed = new RespawnCoordinator(world, RespawnCoordinator.scan(world, roster), Runnable::run, pending, access);
+        thawed.tick();
+        assertFalse(thawed.waiting(binding.id()));
+        offline.set(false);
+        thawed.starting(binding);
+        pending.get(binding.id()).join();
+        assertEquals(BodySave.Mode.AUTO, new BodySave(world, binding).death().orElseThrow().mode());
+    }
+
+    @Test void legacyDeathIsRecognizedButLeftAndUnregisteredBodiesAreNotScanned() throws IOException {
+        var save = new BodySave(world, binding);
+        save.claim();
+        var tag = player();
+        tag.putBoolean("minebot:keep_inventory", true);
+        save.stamp(tag, true);
+        NbtIo.writeCompressed(tag, data);
+        save.confirm(tag, true);
+        var marker = world.resolve("minebot").resolve(binding.body() + ".state");
+        var receipt = Files.readString(marker);
+        Files.writeString(marker, receipt.substring(0, receipt.indexOf(" v2 ")));
+        assertTrue(RespawnCoordinator.scan(world, java.util.List.of()).deaths().isEmpty());
+        var roster = java.util.List.of(binding);
+        var found = RespawnCoordinator.scan(world, roster).deaths().get(binding);
+        assertEquals(BodySave.Mode.AUTO, found.mode());
+        var next = new BodySave(world, binding);
+        var restored = next.claim().tag();
+        next.stamp(restored, false);
+        NbtIo.writeCompressed(restored, data);
+        next.confirm(restored, false);
+        assertTrue(RespawnCoordinator.scan(world, roster).deaths().isEmpty());
     }
 
     @Test void onlyCurrentUnusedClaimCanReleaseTheBody() throws IOException {

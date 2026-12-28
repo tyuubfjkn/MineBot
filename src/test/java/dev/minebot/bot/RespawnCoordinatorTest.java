@@ -1,0 +1,138 @@
+package dev.minebot.bot;
+
+import dev.minebot.bot.BotRegistry.Binding;
+import dev.minebot.bot.BodySave.Death;
+import dev.minebot.bot.BodySave.Mode;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import static org.junit.jupiter.api.Assertions.*;
+
+class RespawnCoordinatorTest {
+    @TempDir Path world;
+    private final Binding binding = new Binding(new BotId(UUID.randomUUID()), UUID.randomUUID(),
+            UUID.randomUUID(), "MB-Scout", new BotRegistry.Camp("minecraft:overworld", 0, 64, 0));
+    private final BotId id = binding.id();
+    private final Death death = new Death(UUID.randomUUID(), Mode.AUTO);
+    private final Map<BotId, CompletableFuture<Void>> pending = new HashMap<>();
+    private final List<String> notices = new ArrayList<>();
+    private boolean online;
+    private boolean available = true;
+    private int successfulPlacements;
+
+    private RespawnCoordinator coordinator(RespawnCoordinator.Snapshot snapshot) {
+        var access = new RespawnCoordinator.Access(b -> available, b -> true, (owner, bot) -> {
+            assertEquals(binding.owner(), owner);
+            assertEquals(id, bot);
+            online = true;
+            successfulPlacements++;
+        }, bot -> !online, (b, text) -> notices.add(text), () -> false);
+        return new RespawnCoordinator(world, snapshot, Runnable::run, pending, access);
+    }
+
+    private RespawnCoordinator empty() {
+        return coordinator(new RespawnCoordinator.Snapshot(Map.of()));
+    }
+
+    @Test void duplicateCallbackAndDelayedSettlementPlaceOnceOnTheFirstAvailableTick() {
+        var coordinator = empty();
+        var verified = new CompletableFuture<Void>();
+        coordinator.onDeath(binding, death);
+        coordinator.onDeath(binding, death);
+        coordinator.tick();
+        assertEquals(0, successfulPlacements);
+        pending.put(id, coordinator.settle(id, verified));
+        coordinator.tick();
+        assertEquals(0, successfulPlacements);
+        verified.complete(null);
+        coordinator.tick();
+        assertEquals(1, successfulPlacements);
+        coordinator.placed(id, "bed");
+        online = false;
+        coordinator.onDeath(binding, death);
+        coordinator.tick();
+        assertEquals(1, successfulPlacements);
+        assertFalse(coordinator.waiting(id));
+    }
+
+    @Test void restartWaitsForTheOriginalOwnerAndNeverCrossesAClosedSession() {
+        var snapshot = new RespawnCoordinator.Snapshot(Map.of(binding, death));
+        var coordinator = coordinator(snapshot);
+        available = false;
+        coordinator.tick();
+        assertEquals(0, successfulPlacements);
+        coordinator.close();
+        available = true;
+        coordinator.tick();
+        assertEquals(0, successfulPlacements);
+        var reopened = coordinator(snapshot);
+        reopened.tick();
+        assertEquals(1, successfulPlacements);
+    }
+
+    @Test void failedRemovalIsNeverRetried() {
+        var coordinator = empty();
+        coordinator.onDeath(binding, death);
+        pending.put(id, coordinator.settle(id, CompletableFuture.failedFuture(new IllegalStateException())));
+        for (int i = 0; i < 500; i++) coordinator.tick();
+        assertEquals(0, successfulPlacements);
+        assertFalse(coordinator.waiting(id));
+        assertEquals(1, notices.size());
+    }
+
+    @Test void temporaryObstructionBacksOffThenRetries() {
+        var coordinator = coordinator(new RespawnCoordinator.Snapshot(Map.of(binding, death)));
+        coordinator.tick();
+        online = false;
+        assertTrue(coordinator.failed(id, new RespawnCoordinator.Retry("spawn occupied")));
+        for (int i = 0; i < 19; i++) coordinator.tick();
+        assertEquals(1, successfulPlacements);
+        coordinator.tick();
+        assertEquals(2, successfulPlacements);
+    }
+
+    @Test void sharedOwnerAdmissionsCannotCompeteForLastCharge() {
+        var second = new Binding(new BotId(UUID.randomUUID()), binding.owner(), UUID.randomUUID(), "MB-Other",
+                binding.camp());
+        var entries = new java.util.LinkedHashMap<Binding, Death>();
+        entries.put(binding, death);
+        entries.put(second, new Death(UUID.randomUUID(), Mode.AUTO));
+        var attempts = new ArrayList<BotId>();
+        var access = new RespawnCoordinator.Access(b -> true, b -> true, (owner, bot) -> attempts.add(bot),
+                bot -> !attempts.contains(bot), (b, text) -> {}, () -> false);
+        var coordinator = new RespawnCoordinator(world, new RespawnCoordinator.Snapshot(entries), Runnable::run,
+                pending, access);
+        coordinator.tick();
+        coordinator.tick();
+        assertEquals(List.of(id), attempts);
+        coordinator.placed(id, "anchor");
+        coordinator.tick();
+        assertEquals(List.of(id, second.id()), attempts);
+    }
+
+    @Test void explicitLeaveBeforeRemovalCancelsEvenWithADuplicateDeath() {
+        var coordinator = empty();
+        coordinator.onDeath(binding, death);
+        coordinator.cancel(id);
+        coordinator.onDeath(binding, death);
+        coordinator.tick();
+        assertFalse(coordinator.waiting(id));
+        assertEquals(0, successfulPlacements);
+    }
+
+    @Test void restartDoesNotAutomaticallyReviveManualOrHardcoreDeaths() {
+        for (var mode : List.of(Mode.MANUAL, Mode.HARDCORE)) {
+            var state = new Death(UUID.randomUUID(), mode);
+            var coordinator = coordinator(new RespawnCoordinator.Snapshot(Map.of(binding, state)));
+            coordinator.tick();
+            assertFalse(coordinator.waiting(id));
+        }
+        assertEquals(0, successfulPlacements);
+    }
+}

@@ -13,7 +13,7 @@ import java.util.function.LongSupplier;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.level.Level;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
@@ -30,6 +30,7 @@ public final class FollowTask {
     private BlockPos exit;
     private final Map<BlockPos, Integer> obstacles = new HashMap<>();
     private Ticket ticket;
+    private ServerLevel routeLevel;
     private LocalPath.Search search;
     private BlockPos destination;
     private int lastProgress;
@@ -53,6 +54,7 @@ public final class FollowTask {
     public void clear() {
         if (ticket != null) sessions.reservations().leavePassage(ticket);
         ticket = null;
+        routeLevel = null;
         exit = null;
         recent.clear();
         route.clear();
@@ -103,7 +105,7 @@ public final class FollowTask {
         var slot = sessions.task(t.bot()).orElseThrow();
         var guard = sessions.guard();
         if (!owner.isAlive() || !bot.isAlive() || owner.level() != bot.level()
-                || bot.level().dimension() != Level.OVERWORLD) {
+                || routeLevel != null && ticket.equals(t) && routeLevel != bot.level()) {
             guard.release(t);
             clear();
             return BLOCKED;
@@ -123,6 +125,7 @@ public final class FollowTask {
         if (!t.equals(ticket)) {
             clear();
             ticket = t;
+            routeLevel = bot.level();
             progress(bot);
         } else countInterval(now - lastMillis);
         lastMillis = now;

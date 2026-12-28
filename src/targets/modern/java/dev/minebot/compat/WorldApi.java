@@ -2,6 +2,12 @@ package dev.minebot.compat;
 
 import com.mojang.authlib.GameProfile;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.PlayerSpawnFinder;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.portal.TeleportTransition;
+import net.minecraft.world.phys.Vec3;
 import java.util.UUID;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerPlayer;
@@ -32,6 +38,15 @@ public final class WorldApi {
 
     public static CommonListenerCookie cookie(GameProfile profile, ClientInformation options) {
         return PlayerApi.cookie(profile, options);
+    }
+
+    /** False previews only. The one true invocation follows a durable anchor intent. */
+    public static TeleportTransition respawn(ServerPlayer player, boolean consume) {
+        return player.findRespawnPositionAndUseSpawnBlock(consume, TeleportTransition.DO_NOTHING);
+    }
+
+    public static CompletableFuture<Vec3> worldSpawn(ServerLevel level, BlockPos point) {
+        return PlayerSpawnFinder.findSpawn(level, point);
     }
 
     public static boolean isBed(Block block) { return PlayerActions.isBed(block); }

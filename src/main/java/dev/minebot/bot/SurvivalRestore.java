@@ -12,6 +12,8 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.level.GameType;
@@ -21,23 +23,30 @@ import org.slf4j.LoggerFactory;
 
 /** One session. Hook dispatch uses object identity, never an actor-supplied UUID or name. */
 public final class SurvivalRestore {
-    private static final String KEEP_RULE = "minebot:keep_inventory";
     private static final Map<ServerPlayer, SurvivalRestore> LIVE =
             Collections.synchronizedMap(new IdentityHashMap<>());
     private final BodySave save;
     private final Binding binding;
+    private final Executor io;
+    private CompletableFuture<Void> anchor = CompletableFuture.completedFuture(null);
+    private boolean intent;
+    private boolean paying;
+    private boolean paid;
+    private String spawnReason = "";
     private CompletableFuture<BodySave.Admission> admission;
     private CompletableFuture<Void> settlement;
     private ServerPlayer player;
     private Boolean keepOnDeath;
+    private boolean hardcore;
     private boolean removing;
     private CompoundTag expected;
 
     SurvivalRestore(Path world, Binding binding, CompletableFuture<Void> previous, Executor io) {
         this.binding = binding;
+        this.io = io;
         save = new BodySave(world, binding);
         admission = CompletableFuture.supplyAsync(() -> {
-            previous.join(); // Only on the admission worker. A leave followed immediately by join is ordered.
+            previous.join(); // Worker only. Rejoin is ordered behind the previous verified removal.
             try {
                 return save.claim();
             } catch (IOException ex) {
@@ -50,13 +59,64 @@ public final class SurvivalRestore {
         return admission.thenApply(a -> a.tag() != null);
     }
 
+    public ServerLevel savedLevel(MinecraftServer server) {
+        var data = admission.getNow(null);
+        if (data.respawn() && server.isHardcore()) throw new IllegalStateException("Hardcore death");
+        var dimension = data.tag().getStringOr("Dimension", "");
+        for (var level : server.getAllLevels()) {
+            if (level.dimension().identifier().toString().equals(dimension)) return level;
+        }
+        throw new IllegalStateException("Saved dimension unavailable");
+    }
+
+    public boolean deathRule() {
+        return admission.getNow(null).tag().getBoolean(BodySave.KEEP_RULE).orElseThrow();
+    }
+
+    public void spawnReason(String reason) { spawnReason = reason; }
+
+    static String spawnReason(ServerPlayer player) {
+        var state = LIVE.get(player);
+        return state == null ? "" : state.spawnReason;
+    }
+
+    public CompletableFuture<Void> anchorIntent(String dimension, long point, int charges) {
+        if (intent || settlement != null) throw new IllegalStateException("Anchor intent unavailable");
+        var claim = admission.getNow(null);
+        intent = true;
+        anchor = CompletableFuture.runAsync(() -> {
+            try {
+                save.anchorIntent(claim, dimension, point, charges);
+            } catch (IOException failure) {
+                throw new UncheckedIOException(failure);
+            }
+        }, io);
+        return anchor;
+    }
+
+    /** From this line through charge verification a cancellation must leave the receipt locked. */
+    public void beginPayment() {
+        if (!intent || !anchor.isDone() || anchor.isCompletedExceptionally() || paying || settlement != null)
+            throw new IllegalStateException("Anchor payment unavailable");
+        paying = true;
+    }
+
+    public void anchorPaid() {
+        if (!paying || paid || settlement != null) throw new IllegalStateException("Unexpected payment");
+        paid = true;
+        anchor = anchor.thenRunAsync(() -> {
+            try {
+                save.anchorPaid();
+            } catch (IOException failure) {
+                throw new UncheckedIOException(failure);
+            }
+        }, io);
+    }
+
     /** Before placement, only after the admission and live binding checks. */
     public boolean load(ServerPlayer bot) {
         var data = admission.getNow(null);
         var tag = data.tag();
-        if (data.respawn() && !tag.getBoolean(KEEP_RULE).orElseThrow()
-                .equals(bot.level().getGameRules().get(GameRules.KEEP_INVENTORY)))
-            throw new IllegalStateException("Inventory rule changed since death");
         var problems = new ProblemReporter.Collector();
         bot.load(TagValueInput.create(problems, bot.registryAccess(), tag));
         if (WorldApi.hasProblems(problems) || !CarpetBody.matches(bot, binding)
@@ -88,11 +148,22 @@ public final class SurvivalRestore {
     // Carpet resets health before the queued disconnect, so isAlive() alone cannot guard displays.
     boolean died() { return keepOnDeath != null; }
 
+    static SurvivalRestore dying(ServerPlayer bot) {
+        var state = LIVE.get(bot);
+        return state != null && state.died() && !state.removing ? state : null;
+    }
+
+    Binding binding() { return binding; }
+    BodySave.Death death() {
+        return new BodySave.Death(save.nonce(), hardcore ? BodySave.Mode.HARDCORE : BodySave.Mode.AUTO);
+    }
+
     public static void onDeath(ServerPlayer bot) {
         var state = LIVE.get(bot);
-        if (state != null) {
+        if (state != null && !state.removing && !state.died()) {
             state.expected = null;
             state.keepOnDeath = bot.level().getGameRules().get(GameRules.KEEP_INVENTORY);
+            state.hardcore = bot.level().getServer().isHardcore();
         }
     }
 
@@ -110,7 +181,10 @@ public final class SurvivalRestore {
                 || bot.gameMode() != GameType.SURVIVAL || !(bot.getHealth() > 0)
                 || state.keepOnDeath == null && !bot.isAlive()
                 || Boolean.FALSE.equals(state.keepOnDeath) && !bot.getInventory().isEmpty()) return;
-        if (state.keepOnDeath != null) tag.putBoolean(KEEP_RULE, state.keepOnDeath);
+        if (state.keepOnDeath != null) {
+            tag.putBoolean(BodySave.KEEP_RULE, state.keepOnDeath);
+            tag.putBoolean(BodySave.HARDCORE, state.hardcore);
+        }
         state.save.stamp(tag, state.keepOnDeath != null);
         state.expected = tag.copy();
     }
@@ -118,12 +192,13 @@ public final class SurvivalRestore {
     public static void onRemoved(ServerPlayer bot) {
         var state = LIVE.remove(bot);
         if (state == null || state.expected == null
-                || bot.level().getServer().getPlayerList().getPlayer(bot.getUUID()) != null) return;
+                || bot.level().getServer().getPlayerList().getPlayer(bot.getUUID()) != null
+                || bot.level().getEntityInAnyDimension(bot.getUUID()) != null) return;
         var tag = state.expected;
         state.expected = null;
         boolean dead = state.keepOnDeath != null;
         var save = state.save;
-        state.settlement = reportFailure(CompletableFuture.runAsync(() -> {
+        state.settlement = reportFailure(state.anchor.thenRunAsync(() -> {
             try {
                 save.confirm(tag, dead);
             } catch (IOException ex) {
@@ -135,13 +210,14 @@ public final class SurvivalRestore {
     // No verified removal means the claim stays ACTIVE. A never-placed body can release its own claim.
     CompletableFuture<Void> finish() {
         if (settlement != null) return settlement;
-        if (player != null) {
-            LIVE.remove(player);
+        if (player != null || paying) {
+            if (player != null) LIVE.remove(player);
             String diagnostic = "Missing or invalid companion logout evidence.";
-            settlement = reportFailure(CompletableFuture.failedFuture(new IllegalStateException(diagnostic)), diagnostic);
+            settlement = reportFailure(anchor.thenCompose(ignored ->
+                    CompletableFuture.failedFuture(new IllegalStateException(diagnostic))), diagnostic);
         } else {
             var journal = save;
-            settlement = reportFailure(admission.handleAsync((data, failure) -> {
+            settlement = reportFailure(admission.handle((data, failure) -> data).thenCombineAsync(anchor, (data, ignored) -> {
                 if (data != null) {
                     try {
                         journal.cancel(data);

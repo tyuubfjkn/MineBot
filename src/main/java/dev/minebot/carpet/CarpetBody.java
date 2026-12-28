@@ -7,10 +7,14 @@ import dev.minebot.bot.BotId;
 import dev.minebot.bot.BotRegistry;
 import dev.minebot.bot.BotRegistry.Binding;
 import dev.minebot.bot.SurvivalRestore;
+import dev.minebot.bot.RespawnCoordinator.Retry;
 import dev.minebot.compat.WorldApi;
 import dev.minebot.skin.ProfileTextures;
 import dev.minebot.skin.SkinService;
 import dev.minebot.world.WorldWatch;
+import java.util.HashSet;
+import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BooleanSupplier;
@@ -25,18 +29,46 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.TicketType;
 import net.minecraft.server.permissions.PermissionLevel;
 import net.minecraft.server.players.NameAndId;
 import net.minecraft.world.entity.player.PlayerModelPart;
 import net.minecraft.world.level.GameType;
-import net.minecraft.world.level.Level;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.block.RespawnAnchorBlock;
 import net.minecraft.world.level.block.HorizontalDirectionalBlock;
 import net.minecraft.world.level.portal.TeleportTransition;
+import net.minecraft.world.phys.Vec3;
 
 /** One admission attempt. Only this instance may remove the exact body it placed. */
 public final class CarpetBody {
     private static final Pattern NAMESPACE = Pattern.compile("MB-[A-Za-z0-9_]{1,13}", Pattern.CASE_INSENSITIVE);
-    private static final ScopedValue<ServerPlayer> RESPAWNING = ScopedValue.newInstance();
+    private static final ScopedValue<CarpetBody> RESPAWNING = ScopedValue.newInstance();
+    private static final ScopedValue<Restoring> RESTORING = ScopedValue.newInstance();
+    private record Restoring(ServerPlayer player, boolean keep) {}
+    private record Chunk(ServerLevel level, ChunkPos pos) {}
+    private record Anchor(ServerLevel level, BlockPos pos, int charges) {}
+    private static final class Waiting extends RuntimeException {
+        Waiting(String reason) { super(reason, null, false, false); }
+    }
+
+    private final CompletableFuture<ServerPlayer> result = new CompletableFuture<>();
+    private final Set<Chunk> requested = new HashSet<>();
+    private final TicketType ticket = new TicketType(100, TicketType.FLAG_LOADING | TicketType.FLAG_KEEP_DIMENSION_ACTIVE);
+    private CompletableFuture<Vec3> shared;
+    private ServerLevel sharedLevel;
+    private BlockPos sharedPos;
+    private Anchor intent;
+    private CompletableFuture<Void> receipt;
+    private ServerPlayer.RespawnConfig selected;
+    private CompletableFuture<Boolean> admission;
+    private EntityPlayerMPFake original;
+    private SkinService skins;
+    private boolean returning;
+    private boolean respawn;
+    private boolean placing;
+    private long started;
+    private int ticks;
     private final MinecraftServer server;
     private final Binding binding;
     private final SurvivalRestore restore;
@@ -62,75 +94,204 @@ public final class CarpetBody {
     }
 
     public CompletionStage<ServerPlayer> spawn(BotId id, SkinService skins) {
-        // Capture even a concurrent profile-store failure in the admission stage for normal claim cleanup.
+        this.skins = skins;
         var verified = CompletableFuture.completedFuture(id).thenCompose(skins::restore);
-        return restore.admission().thenCombineAsync(verified, (returning, ignored) -> {
-            if (!binding.id().equals(id) || placed != null || !current.getAsBoolean())
-                throw new IllegalStateException("Companion admission failed");
-            var level = server.overworld();
-            var players = server.getPlayerList();
-            var owner = BotRegistry.local(binding) ? localOwner(level) : null;
-            // A reset may have invalidated the earlier verification while the body was loading.
-            var profile = ProfileTextures.forJoin(binding, skins);
-            if (players.getPlayer(binding.body()) != null || players.getPlayerByName(binding.name()) != null
-                    || level.getEntityInAnyDimension(binding.body()) != null || !ordinary(new NameAndId(profile))
-                    || !returning && server.services().nameToIdCache().get(binding.body()).isPresent())
-                throw new IllegalStateException("Identity unavailable");
-
-            // createFake does profile lookup and overwrites position and health. Construct an exact non-shadow instead.
-            var options = companionOptions();
-            var body = EntityPlayerMPFake.respawnFake(server, level, profile, options);
-            boolean respawn = returning && restore.load(body);
-            if (!returning) {
-                var camp = binding.camp();
-                BlockPos pos = owner == null ? new BlockPos(camp.x(), camp.y(), camp.z())
-                        : WorldWatch.localCamp(owner).orElseThrow(() -> new IllegalStateException("No safe ground"));
-                if (owner == null && (!camp.dimension().equals("minecraft:overworld") || !clearSpawn(level, pos)))
-                    throw new IllegalStateException("Camp unavailable");
-                body.snapTo(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5, 0, 0);
-            } else if (respawn) {
-                // Vanilla PlayerList.respawn before placement. Never place a corpse at its death coordinates.
-                var config = body.getRespawnConfig();
-                var point = config == null ? server.getRespawnData() : config.respawnData();
-                if (point.dimension() != Level.OVERWORLD || !available(level, point.pos())
-                        || config != null && !loadedRespawnArea(level, point.pos()))
-                    throw new IllegalStateException("Respawn point unavailable");
-                var dead = body;
-                var transition = ScopedValue.where(RESPAWNING, dead).call(() ->
-                        dead.findRespawnPositionAndUseSpawnBlock(true, TeleportTransition.DO_NOTHING));
-                if (transition.newLevel() != level) throw new IllegalStateException("Wrong dimension");
-                var next = EntityPlayerMPFake.respawnFake(server, level, profile, options);
-                next.restoreFrom(body, false);
-                if (!transition.missingRespawnBlock()) next.copyRespawnPosition(body);
-                next.snapTo(transition.position(), transition.yRot(), transition.xRot());
-                body = next;
+        admission = restore.admission();
+        admission.thenCombine(verified, (loaded, ignored) -> loaded).whenCompleteAsync((loaded, failure) -> {
+            if (result.isDone()) return;
+            if (failure != null) {
+                result.completeExceptionally(failure);
+                return;
             }
-            if (!matches(body, binding) || !available(level, body.blockPosition())
-                    || !level.noCollision(body) || !current.getAsBoolean())
-                throw new IllegalStateException("Placement unavailable");
-            // Vanilla noCollision ignores ordinary players. Check the actual hitboxes at placement time.
-            for (ServerPlayer player : level.players()) {
-                if (body.getBoundingBox().intersects(player.getBoundingBox()))
-                    throw new IllegalStateException("Camp occupied");
+            if (!binding.id().equals(id)) {
+                result.completeExceptionally(new IllegalStateException("Wrong companion"));
+                return;
             }
-            placed = body;
-            restore.onJoin(body, respawn);
-            players.placeNewPlayer(new FakeClientConnection(PacketFlow.SERVERBOUND), body,
-                    WorldApi.cookie(profile, options));
-            body.connection.handleAcceptPlayerLoad(new ServerboundPlayerLoadedPacket());
-            if (!returning) {
-                body.setOnGround(true);
-                if (body.gameMode() != GameType.SURVIVAL) body.setGameMode(GameType.SURVIVAL);
-            }
-            return body;
+            started = System.nanoTime();
+            returning = loaded;
+            tick();
         }, server);
+        return result;
     }
 
-    private ServerPlayer localOwner(ServerLevel level) {
-        var owner = server.getPlayerList().getPlayer(binding.owner());
-        if (owner == null || owner.level() != level || !MineBot.localOwner(owner))
-            throw new IllegalStateException("Local owner unavailable");
-        return owner;
+    /** Run once when admission resolves, then on world ticks only while a chunk or intent is outstanding. */
+    public void tick() {
+        if (started == 0 || result.isDone() || placing) return;
+        placing = true;
+        try {
+            var body = place();
+            releaseTickets();
+            original = null;
+            result.complete(body);
+        } catch (Waiting waiting) {
+            if (++ticks >= 100 || System.nanoTime() - started >= 5_000_000_000L) fail(new Retry(waiting.getMessage()));
+        } catch (RuntimeException failure) {
+            fail(failure);
+        } finally {
+            placing = false;
+        }
+    }
+
+    private void fail(RuntimeException failure) {
+        releaseTickets();
+        result.completeExceptionally(failure);
+    }
+
+    private ServerPlayer owner() {
+        var player = server.getPlayerList().getPlayer(binding.owner());
+        if (player == null || fake(player) || !player.isAlive() || player.hasDisconnected()
+                || player.isRemoved() || BotRegistry.local(binding) && !MineBot.localOwner(player))
+            throw new Retry("waiting for owner");
+        return player;
+    }
+
+    private void checkIdentity(NameAndId profile) {
+        var players = server.getPlayerList();
+        if (!current.getAsBoolean() || placed != null || result.isDone()) throw new Retry("admission cancelled");
+        if (players.getPlayer(binding.body()) != null || players.getPlayerByName(binding.name()) != null
+                || server.overworld().getEntityInAnyDimension(binding.body()) != null || !ordinary(profile)
+                || !returning && server.services().nameToIdCache().get(binding.body()).isPresent())
+            throw new IllegalStateException("Identity unavailable");
+    }
+
+    private ServerPlayer place() {
+        var owner = owner();
+        var profile = ProfileTextures.forJoin(binding, skins);
+        checkIdentity(new NameAndId(profile));
+        var options = companionOptions();
+        if (original == null) {
+            var level = returning ? restore.savedLevel(server) : campLevel(owner);
+            original = EntityPlayerMPFake.respawnFake(server, level, profile, options);
+            respawn = returning && restore.load(original);
+        }
+
+        var body = original;
+        Anchor charge = null;
+        if (!returning) {
+            var camp = binding.camp();
+            boolean nearby = BotRegistry.atOwner(binding);
+            BlockPos pos = nearby ? WorldWatch.localCamp(owner).orElseThrow(() -> new IllegalStateException("No safe ground"))
+                    : new BlockPos(camp.x(), camp.y(), camp.z());
+            if (!nearby && !clearSpawn(body.level(), pos)) throw new IllegalStateException("Camp unavailable");
+            body.snapTo(Vec3.atBottomCenterOf(pos), 0, 0);
+        } else if (respawn) {
+            var transition = preview(owner);
+            charge = anchor(transition);
+            if (intent != null && !intent.equals(charge)) throw new Retry("spawn point changed");
+            var next = EntityPlayerMPFake.respawnFake(server, transition.newLevel(), profile, options);
+            ScopedValue.where(RESTORING, new Restoring(next, restore.deathRule())).run(() -> next.restoreFrom(original, false));
+            if (!transition.missingRespawnBlock()) next.copyRespawnPosition(original);
+            next.snapTo(transition.position(), transition.yRot(), transition.xRot());
+            body = next;
+        } else {
+            requireLoaded(body.level(), body.blockPosition(), 1);
+        }
+
+        validate(body);
+        checkIdentity(body.nameAndId());
+        if (charge != null) pay(charge, owner, body);
+        placed = body;
+        restore.onJoin(body, respawn);
+        server.getPlayerList().placeNewPlayer(new FakeClientConnection(PacketFlow.SERVERBOUND), body,
+                WorldApi.cookie(profile, options));
+        body.connection.handleAcceptPlayerLoad(new ServerboundPlayerLoadedPacket());
+        if (!returning) {
+            body.setOnGround(true);
+            if (body.gameMode() != GameType.SURVIVAL) body.setGameMode(GameType.SURVIVAL);
+        }
+        return body;
+    }
+
+    private ServerLevel campLevel(ServerPlayer owner) {
+        if (BotRegistry.atOwner(binding)) return owner.level();
+        for (var level : server.getAllLevels())
+            if (level.dimension().identifier().toString().equals(binding.camp().dimension())) return level;
+        throw new IllegalStateException("Camp dimension unavailable");
+    }
+
+    private void validate(ServerPlayer body) {
+        var level = body.level();
+        var pos = body.blockPosition();
+        var box = body.getBoundingBox();
+        if (!matches(body, binding) || !WorldWatch.loaded(level, box) || !level.noCollision(body))
+            throw new Retry("waiting for a clear spawn area");
+        if (respawn && (level.noCollision(body, box.move(0, -0.01, 0))
+                || WorldWatch.hazardous(level.getBlockState(pos.below()))
+                || WorldWatch.hazardous(level.getBlockState(pos))
+                || WorldWatch.hazardous(level.getBlockState(pos.above()))))
+            throw new Retry("waiting for safe ground");
+        for (var other : level.players()) {
+            if (box.intersects(other.getBoundingBox())) throw new Retry("spawn occupied");
+        }
+    }
+
+    private TeleportTransition preview(ServerPlayer owner) {
+        if (server.isHardcore()) throw new IllegalStateException("Hardcore death");
+        if (receipt != null) {
+            if (!receipt.isDone()) throw new Waiting("waiting for anchor receipt");
+            receipt.join(); // Completed on the IO worker.
+        }
+        original.copyRespawnPosition(owner);
+        var config = owner.getRespawnConfig();
+        if (!Objects.equals(selected, config)) {
+            if (intent != null) throw new Retry("owner spawn changed");
+            releaseTickets();
+            selected = config;
+        }
+        if (config != null) {
+            var point = config.respawnData();
+            var level = server.getLevel(point.dimension());
+            if (level != null && inside(level, point.pos())) {
+                requireLoaded(level, point.pos(), 0);
+                var state = level.getBlockState(point.pos());
+                boolean bed = WorldApi.isBed(state.getBlock());
+                if (bed) {
+                    var foot = point.pos().relative(state.getValue(HorizontalDirectionalBlock.FACING).getOpposite());
+                    requireLoaded(level, foot, 2);
+                }
+                requireLoaded(level, point.pos(), bed || state.getBlock() instanceof RespawnAnchorBlock ? 2 : 1);
+            } else original.setRespawnPosition(null, false);
+        }
+        var transition = ScopedValue.where(RESPAWNING, this).call(() -> WorldApi.respawn(original, false));
+        if (config == null) restore.spawnReason("at world spawn (no personal spawn)");
+        else if (transition.missingRespawnBlock() || original.getRespawnConfig() == null)
+            restore.spawnReason("at world spawn (personal spawn invalid or anchor empty)");
+        else if (config.forced()) restore.spawnReason("at your assigned spawn");
+        else restore.spawnReason("beside your bed");
+        requireLoaded(transition.newLevel(), BlockPos.containing(transition.position()), 1);
+        return transition;
+    }
+
+    private Anchor anchor(TeleportTransition transition) {
+        var config = original.getRespawnConfig();
+        if (config == null || transition.missingRespawnBlock() || config.forced()) return null;
+        var pos = config.respawnData().pos();
+        var level = transition.newLevel();
+        var state = level.getBlockState(pos);
+        if (!(state.getBlock() instanceof RespawnAnchorBlock)) return null;
+        return new Anchor(level, pos, state.getValue(RespawnAnchorBlock.CHARGE));
+    }
+
+    private void pay(Anchor charge, ServerPlayer owner, ServerPlayer body) {
+        if (intent == null) {
+            intent = charge;
+            receipt = restore.anchorIntent(charge.level.dimension().identifier().toString(),
+                    charge.pos.asLong(), charge.charges);
+            throw new Waiting("waiting for anchor receipt");
+        }
+        if (!current.getAsBoolean() || owner() != owner || server.isHardcore()
+                || !Objects.equals(original.getRespawnConfig(), owner.getRespawnConfig()))
+            throw new Retry("owner spawn changed");
+        restore.beginPayment();
+        var actual = ScopedValue.where(RESPAWNING, this).call(() -> WorldApi.respawn(original, true));
+        if (actual.newLevel() != body.level() || !actual.position().equals(body.position())
+                || actual.missingRespawnBlock()
+                || charge.level.getBlockState(charge.pos).getValue(RespawnAnchorBlock.CHARGE) != charge.charges - 1)
+            throw new IllegalStateException("Anchor result uncertain");
+        restore.anchorPaid();
+        restore.spawnReason("at your respawn anchor");
+        validate(body);
+        checkIdentity(body.nameAndId());
     }
 
     private boolean ordinary(NameAndId profile) {
@@ -148,41 +309,57 @@ public final class CarpetBody {
                 defaults.allowsListing(), defaults.particleStatus());
     }
 
-    public static boolean resolvingWorldSpawn(ServerPlayer player) {
-        return RESPAWNING.isBound() && RESPAWNING.get() == player;
+    public static Boolean deathRule(ServerPlayer player) {
+        return RESTORING.isBound() && RESTORING.get().player == player ? RESTORING.get().keep : null;
+    }
+
+    public static BlockPos worldSpawn(ServerPlayer player, ServerLevel level, BlockPos pos) {
+        if (!RESPAWNING.isBound() || RESPAWNING.get().original != player) return null;
+        return RESPAWNING.get().adjusted(level, pos);
+    }
+
+    private BlockPos adjusted(ServerLevel level, BlockPos pos) {
+        if (shared == null || sharedLevel != level || !pos.equals(sharedPos)) {
+            if (shared != null) shared.cancel(false);
+            sharedLevel = level;
+            sharedPos = pos.immutable();
+            shared = WorldApi.worldSpawn(level, pos);
+        }
+        if (!shared.isDone()) throw new Waiting("loading world spawn");
+        return BlockPos.containing(shared.join());
     }
 
     public static boolean clearSpawn(ServerLevel level, BlockPos pos) {
-        return level.dimension() == Level.OVERWORLD && available(level, pos)
+        return inside(level, pos) && level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4) != null
                 && level.isEmptyBlock(pos) && level.isEmptyBlock(pos.above())
-                && level.getBlockState(pos.below()).isSolidRender();
+                && level.getBlockState(pos.below()).isSolidRender() && !WorldWatch.hazardous(level.getBlockState(pos.below()));
     }
 
-    private static boolean available(ServerLevel level, BlockPos pos) {
+    private static boolean inside(ServerLevel level, BlockPos pos) {
         return level.isInWorldBounds(pos) && level.isInWorldBounds(pos.above())
-                && level.getWorldBorder().isWithinBounds(pos)
-                && level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4) != null;
+                && level.getWorldBorder().isWithinBounds(pos);
     }
 
-    private static boolean loadedRespawnArea(ServerLevel level, BlockPos head) {
+    private void requireLoaded(ServerLevel level, BlockPos pos, int margin) {
+        if (!inside(level, pos)) throw new Retry("spawn outside the world border");
         var chunks = level.getChunkSource();
-        var chunk = chunks.getChunkNow(head.getX() >> 4, head.getZ() >> 4);
-        if (chunk == null) return false;
-        var state = chunk.getBlockState(head);
-        if (!WorldApi.isBed(state.getBlock())) return true;
-        // Vanilla checks both halves, their one-block perimeter (also below bunk beds),
-        // and an extra block around each candidate for BlockCollisions.
-        var foot = head.relative(state.getValue(HorizontalDirectionalBlock.FACING).getOpposite());
-        int minX = (Math.min(head.getX(), foot.getX()) - 2) >> 4;
-        int maxX = (Math.max(head.getX(), foot.getX()) + 2) >> 4;
-        int minZ = (Math.min(head.getZ(), foot.getZ()) - 2) >> 4;
-        int maxZ = (Math.max(head.getZ(), foot.getZ()) + 2) >> 4;
-        for (int x = minX; x <= maxX; x++) {
-            for (int z = minZ; z <= maxZ; z++) {
-                if (chunks.getChunkNow(x, z) == null) return false;
+        boolean ready = true;
+        for (int x = (pos.getX() - margin) >> 4; x <= (pos.getX() + margin) >> 4; x++) {
+            for (int z = (pos.getZ() - margin) >> 4; z <= (pos.getZ() + margin) >> 4; z++) {
+                if (chunks.getChunkNow(x, z) != null) continue;
+                ready = false;
+                var chunk = new ChunkPos(x, z);
+                if (requested.add(new Chunk(level, chunk))) chunks.addTicketAndLoadWithRadius(ticket, chunk, 0);
             }
         }
-        return true;
+        if (!ready) throw new Waiting("loading spawn chunks");
+    }
+
+    private void releaseTickets() {
+        for (var chunk : requested) chunk.level.getChunkSource().removeTicketWithRadius(ticket, chunk.pos, 0);
+        requested.clear();
+        if (shared != null && !shared.isDone()) shared.cancel(false);
+        shared = null;
     }
 
     public boolean present() {
@@ -197,6 +374,13 @@ public final class CarpetBody {
 
     /** Invoke the fake listener directly on the server thread, including during shutdown when queued kills may not run. */
     public void disconnect() {
+        releaseTickets();
+        if (placed == null && !result.isDone() && admission != null) {
+            // The worker must still settle its claim. An outstanding skin check cannot hold it open.
+            admission.whenCompleteAsync((ignored, failure) -> {
+                if (!result.isDone()) fail(new Retry("admission cancelled"));
+            }, server);
+        }
         if (present() && !placed.hasDisconnected())
             placed.connection.onDisconnect(new DisconnectionDetails(Component.literal("Companion left")));
     }
