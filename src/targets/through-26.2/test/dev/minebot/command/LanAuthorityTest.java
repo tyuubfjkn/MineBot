@@ -22,10 +22,13 @@ class LanAuthorityTest {
         String tail = "MineBot {请跟我走  \"now\"}  ";
         var parsed = CommandArguments.tail().parse(new StringReader(tail));
         assertEquals(tail, parsed);
-        LocalOrder.fromPacket(owner, "ai " + tail, () -> {
-            assertFalse(LocalOrder.consume(owner, parsed.stripTrailing()));
-            assertTrue(LocalOrder.consume(owner, parsed));
-            assertFalse(LocalOrder.consume(owner, parsed));
-        });
+        for (String root : new String[]{"ai ", "minebot "}) {
+            LocalOrder.fromPacket(owner, root + tail, () -> {
+                assertFalse(LocalOrder.consume(owner, parsed));
+                assertFalse(LocalOrder.consume(owner, root + parsed.stripTrailing()));
+                assertTrue(LocalOrder.consume(owner, root + parsed));
+                assertFalse(LocalOrder.consume(owner, root + parsed));
+            });
+        }
     }
 }

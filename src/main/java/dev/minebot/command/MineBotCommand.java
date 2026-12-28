@@ -1,6 +1,8 @@
 package dev.minebot.command;
 
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import com.mojang.brigadier.builder.RequiredArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.suggestion.Suggestions;
 import com.mojang.brigadier.suggestion.SuggestionsBuilder;
@@ -17,7 +19,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import net.minecraft.commands.CommandSourceStack;
-import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -30,10 +31,10 @@ public final class MineBotCommand {
     private MineBotCommand() {}
 
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
-        var root = Commands.literal("minebot").executes(ctx -> command(ctx, false));
+        var root = LiteralArgumentBuilder.<CommandSourceStack>literal("minebot").executes(ctx -> command(ctx, false));
         // Literal children are cached at login. Recheck the caller and current roster on every Tab.
         // Order.parse still owns the entire grammar, including the unknown-operation help path.
-        root.then(Commands.argument("operation", CommandArguments.tail())
+        root.then(RequiredArgumentBuilder.<CommandSourceStack, String>argument("operation", CommandArguments.tail())
                 .suggests(CommandArguments.suggestions()).executes(ctx -> command(ctx, false)));
         dispatcher.register(root);
         AiCommand.register(dispatcher);
@@ -298,7 +299,7 @@ public final class MineBotCommand {
 
     private static String model(ServerPlayer player, SessionManager manager, Order order) {
         if (!manager.local() && order.setting().equals("status"))
-            return manager.model().status(player.getUUID()).orElseThrow(() ->
+            return manager.model().dedicatedStatus(player.getUUID(), manager.agents().interval()).orElseThrow(() ->
                     new IllegalArgumentException("Ask the server owner about the model connection."));
         requireLocal(player, manager);
         return switch (order.setting()) {

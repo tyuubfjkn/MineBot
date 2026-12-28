@@ -1,6 +1,8 @@
 package dev.minebot.command;
 
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import com.mojang.brigadier.builder.RequiredArgumentBuilder;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.BotRegistry;
 import dev.minebot.bot.SessionManager;
@@ -22,7 +24,6 @@ import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import net.minecraft.commands.CommandSourceStack;
-import net.minecraft.commands.Commands;
 import net.minecraft.server.level.ServerPlayer;
 
 /** One-release compatibility entry. Fixed actions share the new command's authorization and execution. */
@@ -32,9 +33,9 @@ public final class AiCommand {
     private AiCommand() {}
 
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
-        dispatcher.register(Commands.literal("ai")
+        dispatcher.register(LiteralArgumentBuilder.<CommandSourceStack>literal("ai")
                 .executes(ctx -> MineBotCommand.command(ctx, true))
-                .then(Commands.argument("tail", CommandArguments.tail())
+                .then(RequiredArgumentBuilder.<CommandSourceStack, String>argument("tail", CommandArguments.tail())
                         .executes(ctx -> MineBotCommand.command(ctx, true))));
     }
 
