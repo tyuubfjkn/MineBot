@@ -21,13 +21,24 @@ import org.slf4j.LoggerFactory;
 
 /** One world. Only the server thread advances deaths. Disk writes participate in the normal admission barrier. */
 public final class RespawnCoordinator {
-    record Snapshot(Map<Binding, Death> deaths) {}
+    record Snapshot(Map<Binding, Death> deaths, Map<BotId, String> faults) {
+        Snapshot(Map<Binding, Death> deaths) { this(deaths, Map.of()); }
+    }
 
     static Snapshot scan(Path world, List<Binding> registered) throws IOException {
         Map<Binding, Death> deaths = new LinkedHashMap<>();
-        for (var binding : registered)
-            new BodySave(world, binding).death().ifPresent(death -> deaths.put(binding, death));
-        return new Snapshot(Collections.unmodifiableMap(deaths));
+        Map<BotId, String> faults = new HashMap<>();
+        for (var binding : registered) {
+            try {
+                new BodySave(world, binding).death().ifPresent(death -> deaths.put(binding, death));
+            } catch (IOException | RuntimeException invalid) {
+                String reason = "Unavailable companion receipt. Preserve the player save and inspect minebot/*.state.";
+                if (invalid instanceof BodySave.AnchorLock) reason = invalid.getMessage();
+                faults.put(binding.id(), reason);
+                LoggerFactory.getLogger(RespawnCoordinator.class).error("Locked {}.state. {}", binding.body(), reason);
+            }
+        }
+        return new Snapshot(Collections.unmodifiableMap(deaths), Map.copyOf(faults));
     }
 
     record Access(Predicate<Binding> present, Predicate<Binding> usable, BiConsumer<UUID, BotId> join,
@@ -50,6 +61,8 @@ public final class RespawnCoordinator {
         long next;
         String reason;
         String notified;
+        BodySave.Publication publication;
+        CompletableFuture<Void> cancellation;
 
         Entry(Binding binding, Death death, boolean removing) {
             this.binding = binding;
@@ -73,6 +86,7 @@ public final class RespawnCoordinator {
     private final Executor io;
     private final Map<BotId, CompletableFuture<Void>> pending;
     private final Access access;
+    private final Map<BotId, String> faults;
     private final Map<BotId, Entry> entries = new LinkedHashMap<>();
     private final Map<BotId, UUID> lastDeath = new HashMap<>();
     private boolean closed;
@@ -99,6 +113,7 @@ public final class RespawnCoordinator {
         this.io = io;
         this.pending = pending;
         this.access = access;
+        faults = initial.faults;
         initial.deaths.forEach((b, d) -> {
             var entry = new Entry(b, d, false);
             entries.put(b.id(), entry);
@@ -119,7 +134,15 @@ public final class RespawnCoordinator {
     }
 
     public Optional<String> status(BotId id) {
+        if (faults.containsKey(id)) return Optional.of(faults.get(id));
         return Optional.ofNullable(entries.get(id)).map(Entry::status);
+    }
+
+    public void requireAvailable(BotId id) {
+        if (faults.containsKey(id)) throw new IllegalArgumentException(faults.get(id));
+        var entry = entries.get(id);
+        if (entry != null && (entry.mode == Mode.HARDCORE || entry.blocked))
+            throw new IllegalArgumentException(entry.status());
     }
 
     public boolean waiting(BotId id) {
@@ -151,12 +174,22 @@ public final class RespawnCoordinator {
                 continue;
             }
             if (!entry.waiting()) continue;
-            if (entry.removing || entry.joining || !access.offline.test(id)
-                    || settlement != null && !settlement.isDone() || clock < entry.next) {
+            if (entry.joining || clock < entry.next) {
                 if (System.nanoTime() - entry.since >= 1_000_000_000L) notify(entry);
                 continue;
             }
-            if (!busy.add(b.owner())) continue;
+            if (!busy.add(b.owner())) {
+                entry.reason = "waiting for another companion at your spawn";
+                if (System.nanoTime() - entry.since >= 1_000_000_000L) notify(entry);
+                continue;
+            }
+            // Reserve the owner's turn before checking worker readiness. Callback order, not disk speed,
+            // decides who can use the last charge. A backoff still yields the turn to other companions.
+            if (entry.removing || !access.offline.test(id) || settlement != null && !settlement.isDone()) {
+                entry.reason = "waiting for removal and save verification";
+                if (System.nanoTime() - entry.since >= 1_000_000_000L) notify(entry);
+                continue;
+            }
             entry.joining = true;
             if (entry.retry == 0) entry.reason = "checking saved data and spawn area";
             try {
@@ -184,11 +217,10 @@ public final class RespawnCoordinator {
     void starting(Binding binding) {
         var entry = entries.get(binding.id());
         if (entry == null || !entry.binding.equals(binding)) return;
-        if (entry.mode == Mode.MANUAL) {
-            // The session has already reserved the slot. Queue intent before the new body claims it.
-            entry.mode = Mode.AUTO;
-            enqueue(entry);
-        }
+        // Do not publish AUTO while the new claim is still queued. An unused claim publishes its final mode once.
+        if (entry.mode == Mode.MANUAL) entry.mode = Mode.AUTO;
+        entry.publication = null;
+        entry.cancellation = null;
         entry.joining = true;
     }
 
@@ -229,9 +261,20 @@ public final class RespawnCoordinator {
         return true;
     }
 
-    public void cancel(BotId id) {
+    public CompletableFuture<Void> cancel(BotId id) {
         var entry = entries.get(id);
-        if (entry != null && entry.mode == Mode.AUTO) change(entry, Mode.MANUAL);
+        if (entry == null || entry.mode == Mode.HARDCORE) return CompletableFuture.completedFuture(null);
+        if (entry.cancellation != null) return entry.cancellation;
+        if (entry.mode == Mode.MANUAL) return CompletableFuture.completedFuture(null);
+        entry.mode = Mode.MANUAL;
+        if (entry.removing || entry.joining || !access.offline.test(id)) {
+            entry.cancellation = new CompletableFuture<>();
+        } else {
+            // If the prior publication already committed, acknowledge leave only after a new durable update.
+            if (entry.publication == null || !entry.publication.cancel()) enqueue(entry);
+            entry.cancellation = pending.get(id);
+        }
+        return entry.cancellation;
     }
 
     private void change(Entry entry, Mode mode) {
@@ -245,13 +288,26 @@ public final class RespawnCoordinator {
         pending.put(id, persist(entry, previous));
     }
 
+    CompletableFuture<Void> settle(BotId id, SurvivalRestore restore) {
+        var entry = entries.get(id);
+        if (entry == null) return restore.finish();
+        entry.publication = new BodySave.Publication();
+        if (entry.mode == Mode.MANUAL) entry.publication.cancel();
+        return afterRelease(id, restore.finish(entry.publication));
+    }
+
     /** Called even after close. Finish any cancellation that raced the removal or an admission. */
-    CompletableFuture<Void> settle(BotId id, CompletableFuture<Void> removal) {
+    CompletableFuture<Void> afterRelease(BotId id, CompletableFuture<Void> removal) {
         var entry = entries.get(id);
         if (entry == null) return removal;
         entry.removing = false;
         entry.joining = false;
-        return entry.mode == Mode.MANUAL ? persist(entry, removal) : removal;
+        var cancellation = entry.cancellation;
+        if (cancellation != null) removal.whenComplete((ignored, error) -> {
+            if (error == null) cancellation.complete(null);
+            else cancellation.completeExceptionally(error);
+        });
+        return removal;
     }
 
     private CompletableFuture<Void> persist(Entry entry, CompletableFuture<Void> previous) {

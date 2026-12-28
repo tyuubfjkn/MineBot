@@ -39,6 +39,7 @@ public final class SurvivalRestore {
     private Boolean keepOnDeath;
     private boolean hardcore;
     private boolean removing;
+    private boolean removed;
     private CompoundTag expected;
 
     SurvivalRestore(Path world, Binding binding, CompletableFuture<Void> previous, Executor io) {
@@ -194,33 +195,40 @@ public final class SurvivalRestore {
         if (state == null || state.expected == null
                 || bot.level().getServer().getPlayerList().getPlayer(bot.getUUID()) != null
                 || bot.level().getEntityInAnyDimension(bot.getUUID()) != null) return;
-        var tag = state.expected;
-        state.expected = null;
-        boolean dead = state.keepOnDeath != null;
-        var save = state.save;
-        state.settlement = reportFailure(state.anchor.thenRunAsync(() -> {
-            try {
-                save.confirm(tag, dead);
-            } catch (IOException ex) {
-                throw new UncheckedIOException(ex);
-            }
-        }), "Could not verify companion logout against saved player data.");
+        state.removed = true;
     }
 
     // No verified removal means the claim stays ACTIVE. A never-placed body can release its own claim.
     CompletableFuture<Void> finish() {
+        return finish(null);
+    }
+
+    CompletableFuture<Void> finish(BodySave.Publication publication) {
         if (settlement != null) return settlement;
-        if (player != null || paying) {
+        if (removed) {
+            var tag = expected;
+            expected = null;
+            var journal = save;
+            boolean dead = died();
+            settlement = reportFailure(anchor.thenRunAsync(() -> {
+                try {
+                    journal.confirm(tag, dead, publication);
+                } catch (IOException ex) {
+                    throw new UncheckedIOException(ex);
+                }
+            }), "Could not verify companion logout against saved player data.");
+        } else if (player != null || paying) {
             if (player != null) LIVE.remove(player);
             String diagnostic = "Missing or invalid companion logout evidence.";
             settlement = reportFailure(anchor.thenCompose(ignored ->
                     CompletableFuture.failedFuture(new IllegalStateException(diagnostic))), diagnostic);
         } else {
             var journal = save;
-            settlement = reportFailure(admission.handle((data, failure) -> data).thenCombineAsync(anchor, (data, ignored) -> {
+            var claim = publication == null ? admission.handle((data, failure) -> data) : admission;
+            settlement = reportFailure(claim.thenCombineAsync(anchor, (data, ignored) -> {
                 if (data != null) {
                     try {
-                        journal.cancel(data);
+                        journal.cancel(data, publication);
                     } catch (IOException ex) {
                         throw new UncheckedIOException(ex);
                     }

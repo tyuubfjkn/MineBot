@@ -41,6 +41,7 @@ import net.minecraft.world.phys.Vec3;
 public final class RestoreTest {
     private static final int SURVIVAL_TICKS = 2400;
     private static final BotId ID = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000099"));
+    private static final BotId RIVAL = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000095"));
     private static final BotId BED_ID = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000098"));
 
     private record Actors(BotId id, String body, String name, String owner, String config) {}
@@ -52,7 +53,7 @@ public final class RestoreTest {
 
     @GameTest(environment = "minebot-gametest:restore", maxTicks = SURVIVAL_TICKS)
     public void injuredRejoinKeepsInventory(GameTestHelper test) throws ReflectiveOperationException {
-        start(test, new Actors(ID, "00000000-0000-8000-8000-000000000099", "MB-Scout", "Keeper",
+        start(test, new Actors(ID, "00000000-0000-8000-8000-000000000099", "MB-Revive", "Keeper",
                 "restore-test.json"), this::survival);
     }
 
@@ -167,12 +168,17 @@ public final class RestoreTest {
         var world = server.getWorldPath(LevelResource.ROOT);
         var loaded = CompletableFuture.supplyAsync(() -> {
             try {
+                var key = world.toAbsolutePath().normalize().getFileName();
+                String extra = !actors.id().equals(ID) ? "" : """
+                        ,{"world":"%s","id":"%s","owner":"%s","body":"00000000-0000-8000-8000-000000000095",
+                          "name":"MB-Rival","camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}}
+                        """.formatted(key, RIVAL.value(), profile.id(), camp.getX(), camp.getY(), camp.getZ() - 1);
                 var config = Files.writeString(world.resolve(actors.config()), """
                         {"bots":[{"world":"%s","id":"%s","owner":"%s",
                          "body":"%s","name":"%s",
-                         "camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}}]}
-                        """.formatted(world.toAbsolutePath().normalize().getFileName(), actors.id().value(),
-                                profile.id(), actors.body(), actors.name(), camp.getX(), camp.getY(), camp.getZ()));
+                         "camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}}%s]}
+                        """.formatted(key, actors.id().value(), profile.id(), actors.body(), actors.name(),
+                                camp.getX(), camp.getY(), camp.getZ(), extra));
                 return SessionFixture.prepareSession(config, world);
             } catch (IOException ex) {
                 throw new AssertionError(ex);
@@ -317,6 +323,34 @@ public final class RestoreTest {
                 .thenExecute(() -> {
                     test.assertValueEqual(owner.getRespawnConfig().respawnData().pos(), point,
                             "Fallback must preserve owner anchor");
+                    lastCharge(test, owner, manager, fixture, point, camp);
+                });
+    }
+
+    private void lastCharge(GameTestHelper test, ServerPlayer owner, SessionManager manager,
+                            SessionFixture fixture, BlockPos point, BlockPos camp) {
+        var nether = owner.level().getServer().getLevel(Level.NETHER);
+        var limit = manager.changeLimit(owner.getUUID(), 2).toCompletableFuture();
+        fixture.await("Second registration", limit);
+        var first = manager.body(ID).orElseThrow();
+        test.startSequence().thenWaitUntil(() -> test.assertTrue(limit.isDone(), "Two usable registrations"))
+                .thenExecute(() -> manager.join(owner.getUUID(), RIVAL))
+                .thenWaitUntil(() -> test.assertTrue(manager.body(RIVAL).isPresent(), "Second companion present"))
+                .thenExecute(() -> {
+                    var second = manager.body(RIVAL).orElseThrow();
+                    nether.setBlockAndUpdate(point, Blocks.RESPAWN_ANCHOR.defaultBlockState()
+                            .setValue(RespawnAnchorBlock.CHARGE, 1));
+                    for (var bot : List.of(first, second))
+                        test.assertTrue(bot.hurtServer(owner.level(), owner.level().damageSources().genericKill(),
+                                Float.MAX_VALUE), "Same-tick death");
+                })
+                .thenWaitUntil(() -> test.assertTrue(manager.body(ID).filter(b -> b.level() == nether).isPresent()
+                        && manager.body(RIVAL).filter(b -> b.level() == owner.level()
+                        && b.blockPosition().equals(camp.east())).isPresent(), "Last charge and fallback"))
+                .thenExecute(() -> {
+                    test.assertValueEqual(nether.getBlockState(point).getValue(RespawnAnchorBlock.CHARGE), 0,
+                            "Exactly one charge used");
+                    manager.leave(owner.getUUID(), RIVAL);
                     restart(test, owner, manager, fixture, true);
                 });
     }
@@ -328,7 +362,7 @@ public final class RestoreTest {
         var server = level.getServer();
         var world = server.getWorldPath(LevelResource.ROOT);
         var previous = manager.body(ID).orElseThrow();
-        test.assertTrue(previous.hurtServer(level, level.damageSources().genericKill(), Float.MAX_VALUE),
+        test.assertTrue(previous.hurtServer(previous.level(), previous.level().damageSources().genericKill(), Float.MAX_VALUE),
                 "Death before restart");
         if (cancel) manager.leave(owner.getUUID(), ID);
         // The queued Carpet removal can still be pending as shutdown begins.

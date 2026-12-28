@@ -13,6 +13,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.nbt.ByteTag;
@@ -35,6 +36,7 @@ final class BodySave {
     private final Binding binding;
     private final Path marker;
     private final Path data;
+    private final String ownerPrefix;
     private final String identity;
     private final UUID nonce = UUID.randomUUID();
     private String active;
@@ -46,12 +48,26 @@ final class BodySave {
         this.binding = binding;
         marker = world.resolve("minebot").resolve(binding.body() + ".state");
         data = world.resolve(WorldApi.directory(LevelResource.PLAYER_DATA_DIR)).resolve(binding.body() + ".dat");
-        identity = "v1 " + world.getFileName() + " " + binding.id().value() + " " + binding.body()
-                + " " + binding.owner() + " " + binding.name() + " ";
+        ownerPrefix = "v1 " + world.getFileName() + " " + binding.id().value() + " " + binding.body() + " ";
+        identity = ownerPrefix + binding.owner() + " " + binding.name() + " ";
         active = identity + "ACTIVE " + nonce;
     }
 
     enum Mode { AUTO, MANUAL, HARDCORE }
+
+    static final class AnchorLock extends IOException {
+        AnchorLock(boolean paid) {
+            super((paid ? "Paid respawn anchor, incomplete placement." : "Unresolved respawn anchor receipt.")
+                    + " Preserve the player save and check minebot/*.state.");
+        }
+    }
+
+    /** Last chance to cancel an automatic publication without waiting for worker IO on the world thread. */
+    static final class Publication {
+        private final AtomicReference<Mode> choice = new AtomicReference<>();
+        boolean cancel() { return choice.compareAndSet(null, Mode.MANUAL); }
+        boolean automatic() { return choice.compareAndSet(null, Mode.AUTO); }
+    }
     record Death(UUID id, Mode mode) {}
     record Admission(String previous, CompoundTag tag, Death death) {
         boolean respawn() { return death != null; }
@@ -61,6 +77,24 @@ final class BodySave {
 
     Optional<Death> death() throws IOException {
         return Optional.ofNullable(inspect().death());
+    }
+
+    /** Migration evidence only. Never authorize the current claimant through an old owner's receipt. */
+    Optional<UUID> previousOwner() {
+        try {
+            String receipt = readMarker();
+            int at = ownerPrefix.length();
+            if (!receipt.startsWith(ownerPrefix) || !receipt.startsWith(" " + binding.name() + " ", at + 36))
+                return Optional.empty();
+            var owner = BotRegistry.parseUuid(receipt.substring(at, at + 36));
+            if (owner == null) return Optional.empty();
+            var previous = new Binding(binding.id(), owner, binding.body(), binding.name(), binding.camp(),
+                    binding.defaultName());
+            var verified = new BodySave(world, previous).inspect();
+            return receipt.equals(verified.previous()) ? Optional.of(owner) : Optional.empty();
+        } catch (IOException | RuntimeException invalid) {
+            return Optional.empty();
+        }
     }
 
     boolean available() {
@@ -79,9 +113,9 @@ final class BodySave {
         }
         String receipt = readMarker();
         if (receipt.startsWith(identity + "ACTIVE ") && receipt.contains(" INTENT")) {
-            String reason = "Unresolved respawn anchor receipt. Preserve the player save and check minebot/*.state.";
-            LoggerFactory.getLogger(BodySave.class).error(reason);
-            throw new IOException(reason);
+            var lock = new AnchorLock(receipt.endsWith(" INTENT PAID"));
+            LoggerFactory.getLogger(BodySave.class).error(lock.getMessage());
+            throw lock;
         }
         if (!receipt.startsWith(identity + "LEFT ") && !receipt.startsWith(identity + "DEAD "))
             throw new IOException("Unavailable body");
@@ -171,9 +205,16 @@ final class BodySave {
     }
 
     void cancel(Admission admission) throws IOException {
+        cancel(admission, null);
+    }
+
+    void cancel(Admission admission, Publication publication) throws IOException {
         requireActive();
         if (paid) throw new IOException("Paid anchor cannot be replayed");
         if (admission.previous() == null) Files.delete(marker);
+        else if (admission.respawn() && publication != null)
+            publish(admission.previous().substring(0, (identity + "DEAD ").length() + 64),
+                    admission.death().id(), publication);
         else write(admission.previous());
     }
 
@@ -183,6 +224,10 @@ final class BodySave {
     }
 
     void confirm(CompoundTag expected, boolean dead) throws IOException {
+        confirm(expected, dead, null);
+    }
+
+    void confirm(CompoundTag expected, boolean dead, Publication publication) throws IOException {
         String prefix = identity + (dead ? "DEAD " : "LEFT ");
         if (!expected.getStringOr(STAMP, "").equals(prefix + nonce))
             throw new IOException("Stale logout");
@@ -190,7 +235,13 @@ final class BodySave {
         if (!decode(bytes).equals(expected)) throw new IOException("Incomplete player save");
         requireActive();
         String signed = prefix + digest(bytes);
-        write(dead ? receipt(signed, nonce, initialMode(expected)) : signed);
+        if (!dead) write(signed);
+        else if (initialMode(expected) == Mode.HARDCORE) write(receipt(signed, nonce, Mode.HARDCORE));
+        else publish(signed, nonce, publication);
+    }
+
+    private void publish(String signed, UUID id, Publication publication) throws IOException {
+        write(receipt(signed, id, Mode.AUTO), publication, receipt(signed, id, Mode.MANUAL));
     }
 
     private CompoundTag decode(byte[] bytes) throws IOException {
@@ -239,16 +290,26 @@ final class BodySave {
     }
 
     private void write(String text) throws IOException {
+        write(text, null, null);
+    }
+
+    private void write(String text, Publication publication, String manual) throws IOException {
         Path temp = Files.createTempFile(marker.getParent(), "body-", ".tmp");
         try {
-            try (var channel = FileChannel.open(temp, StandardOpenOption.WRITE)) {
-                var buffer = ByteBuffer.wrap(text.getBytes(StandardCharsets.UTF_8));
-                while (buffer.hasRemaining()) channel.write(buffer);
-                channel.force(true);
-            }
+            stage(temp, text);
+            // A racing leave wins until the instant we commit. No intermediate AUTO marker is ever visible.
+            if (publication != null && !publication.automatic()) stage(temp, manual);
             Files.move(temp, marker, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } finally {
             Files.deleteIfExists(temp);
+        }
+    }
+
+    private static void stage(Path file, String text) throws IOException {
+        try (var channel = FileChannel.open(file, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
+            var buffer = ByteBuffer.wrap(text.getBytes(StandardCharsets.UTF_8));
+            while (buffer.hasRemaining()) channel.write(buffer);
+            channel.force(true);
         }
     }
 }

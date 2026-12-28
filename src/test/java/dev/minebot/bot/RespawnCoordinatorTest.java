@@ -47,7 +47,7 @@ class RespawnCoordinatorTest {
         coordinator.onDeath(binding, death);
         coordinator.tick();
         assertEquals(0, successfulPlacements);
-        pending.put(id, coordinator.settle(id, verified));
+        pending.put(id, coordinator.afterRelease(id, verified));
         coordinator.tick();
         assertEquals(0, successfulPlacements);
         verified.complete(null);
@@ -79,7 +79,7 @@ class RespawnCoordinatorTest {
     @Test void failedRemovalIsNeverRetried() {
         var coordinator = empty();
         coordinator.onDeath(binding, death);
-        pending.put(id, coordinator.settle(id, CompletableFuture.failedFuture(new IllegalStateException())));
+        pending.put(id, coordinator.afterRelease(id, CompletableFuture.failedFuture(new IllegalStateException())));
         for (int i = 0; i < 500; i++) coordinator.tick();
         assertEquals(0, successfulPlacements);
         assertFalse(coordinator.waiting(id));
@@ -97,7 +97,7 @@ class RespawnCoordinatorTest {
         assertEquals(2, successfulPlacements);
     }
 
-    @Test void sharedOwnerAdmissionsCannotCompeteForLastCharge() {
+    @Test void sharedOwnerAdmissionsCannotCompeteForLastCharge() throws InterruptedException {
         var second = new Binding(new BotId(UUID.randomUUID()), binding.owner(), UUID.randomUUID(), "MB-Other",
                 binding.camp());
         var entries = new java.util.LinkedHashMap<Binding, Death>();
@@ -105,12 +105,20 @@ class RespawnCoordinatorTest {
         entries.put(second, new Death(UUID.randomUUID(), Mode.AUTO));
         var attempts = new ArrayList<BotId>();
         var access = new RespawnCoordinator.Access(b -> true, b -> true, (owner, bot) -> attempts.add(bot),
-                bot -> !attempts.contains(bot), (b, text) -> {}, () -> false);
+                bot -> !attempts.contains(bot), (b, text) -> { if (b.equals(second)) notices.add(text); }, () -> false);
         var coordinator = new RespawnCoordinator(world, new RespawnCoordinator.Snapshot(entries), Runnable::run,
                 pending, access);
+        var slower = new CompletableFuture<Void>();
+        pending.put(id, slower);
+        coordinator.tick();
+        assertTrue(attempts.isEmpty(), "faster disk must not jump ahead");
+        slower.complete(null);
+        coordinator.tick();
+        Thread.sleep(1050);
         coordinator.tick();
         coordinator.tick();
         assertEquals(List.of(id), attempts);
+        assertEquals(1, notices.size());
         coordinator.placed(id, "anchor");
         coordinator.tick();
         assertEquals(List.of(id, second.id()), attempts);

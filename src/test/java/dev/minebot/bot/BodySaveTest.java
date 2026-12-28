@@ -167,11 +167,95 @@ class BodySaveTest {
         var save = new BodySave(world, binding);
         var admission = save.claim();
         save.anchorIntent(admission, "minecraft:the_nether", 17L, 1);
-        assertThrows(IOException.class, () -> new BodySave(world, binding).claim());
+        var intent = assertThrows(IOException.class, () -> new BodySave(world, binding).claim());
         save.anchorPaid();
         assertThrows(IOException.class, () -> save.cancel(admission));
-        assertThrows(IOException.class, () -> new BodySave(world, binding).claim());
+        var paid = assertThrows(IOException.class, () -> new BodySave(world, binding).claim());
+        assertNotEquals(intent.getMessage(), paid.getMessage());
         assertThrows(IOException.class, save::anchorPaid);
+    }
+
+    @Test void invalidReceiptOnlyLocksItsOwnActor() throws IOException {
+        death(false, true);
+        var bad = new BotRegistry.Binding(new BotId(UUID.randomUUID()), binding.owner(), UUID.randomUUID(),
+                "MB-Bad", binding.camp());
+        Files.writeString(world.resolve("minebot").resolve(bad.body() + ".state"), "damaged");
+        var snapshot = RespawnCoordinator.scan(world, java.util.List.of(bad, binding));
+        assertEquals(java.util.Set.of(binding), snapshot.deaths().keySet());
+        var coordinator = new RespawnCoordinator(world, snapshot, Runnable::run, new java.util.HashMap<>(),
+                new RespawnCoordinator.Access(b -> true, b -> true, (owner, id) -> assertEquals(binding.id(), id),
+                        id -> true, (b, message) -> {}, () -> false));
+        assertThrows(IllegalArgumentException.class, () -> coordinator.requireAvailable(bad.id()));
+        assertTrue(coordinator.status(bad.id()).isPresent());
+        coordinator.requireAvailable(binding.id());
+        coordinator.tick();
+    }
+
+    @Test void cancelledAdmissionNeverRepublishesAutoEvenWithNoFollowupWorker() throws IOException {
+        death(false, true);
+        var pending = new java.util.HashMap<BotId, CompletableFuture<Void>>();
+        var access = new RespawnCoordinator.Access(b -> true, b -> true, (owner, id) -> fail(),
+                id -> false, (b, text) -> {}, () -> false);
+        var snapshot = RespawnCoordinator.scan(world, java.util.List.of(binding));
+        var coordinator = new RespawnCoordinator(world, snapshot, task -> fail("unnecessary follow-up"), pending, access);
+        coordinator.starting(binding);
+        var restore = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), Runnable::run);
+        var cancelled = coordinator.cancel(binding.id());
+        assertFalse(cancelled.isDone());
+        coordinator.settle(binding.id(), restore).join();
+        cancelled.join();
+        assertEquals(BodySave.Mode.MANUAL, new BodySave(world, binding).death().orElseThrow().mode());
+    }
+
+    @Test void leaveBeforeDeathPublicationMakesOnlyManualReceiptVisible() throws IOException {
+        var save = new BodySave(world, binding);
+        save.claim();
+        var tag = player();
+        tag.putBoolean("minebot:keep_inventory", true);
+        tag.putBoolean("minebot:hardcore", false);
+        save.stamp(tag, true);
+        NbtIo.writeCompressed(tag, data);
+        var publication = new BodySave.Publication();
+        assertTrue(publication.cancel());
+        assertFalse(new BodySave(world, binding).available());
+        save.confirm(tag, true, publication);
+        var reopened = RespawnCoordinator.scan(world, java.util.List.of(binding));
+        assertEquals(BodySave.Mode.MANUAL, reopened.deaths().get(binding).mode());
+    }
+
+    @Test void cancellationAfterDispatchStillWinsBeforeReceiptCommit() throws IOException {
+        death(false, true);
+        var pending = new java.util.HashMap<BotId, CompletableFuture<Void>>();
+        var jobs = new java.util.ArrayDeque<Runnable>();
+        var snapshot = RespawnCoordinator.scan(world, java.util.List.of(binding));
+        var access = new RespawnCoordinator.Access(b -> true, b -> true, (owner, id) -> fail(),
+                id -> true, (b, text) -> {}, () -> false);
+        var coordinator = new RespawnCoordinator(world, snapshot, task -> fail("unexpected follow-up"), pending, access);
+        coordinator.starting(binding);
+        var restore = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), jobs::add);
+        pending.put(binding.id(), coordinator.settle(binding.id(), restore));
+        var cancelled = coordinator.cancel(binding.id());
+        assertFalse(cancelled.isDone());
+        jobs.remove().run();
+        cancelled.join();
+        assertEquals(BodySave.Mode.MANUAL, new BodySave(world, binding).death().orElseThrow().mode());
+    }
+
+    @Test void failureAfterAnAlreadyCommittedAutoReceiptCannotAcknowledgeLeave() throws IOException {
+        death(false, true);
+        var pending = new java.util.HashMap<BotId, CompletableFuture<Void>>();
+        var jobs = new java.util.ArrayDeque<Runnable>();
+        var snapshot = RespawnCoordinator.scan(world, java.util.List.of(binding));
+        var access = new RespawnCoordinator.Access(b -> true, b -> true, (owner, id) -> fail(),
+                id -> true, (b, text) -> {}, () -> false);
+        var coordinator = new RespawnCoordinator(world, snapshot, jobs::add, pending, access);
+        var cancelled = coordinator.cancel(binding.id());
+        assertFalse(cancelled.isDone());
+        assertEquals(BodySave.Mode.AUTO, new BodySave(world, binding).death().orElseThrow().mode());
+        Files.delete(data);
+        jobs.remove().run();
+        assertThrows(CompletionException.class, cancelled::join);
+        assertFalse(new BodySave(world, binding).available());
     }
 
     @Test void verifiedUnusedPreviewCanBeCancelledWithoutReplayingAPaidAnchor() throws IOException {
@@ -263,6 +347,9 @@ class BodySaveTest {
         offline.set(false);
         thawed.starting(binding);
         pending.get(binding.id()).join();
+        assertEquals(BodySave.Mode.MANUAL, new BodySave(world, binding).death().orElseThrow().mode());
+        var retry = new SurvivalRestore(world, binding, pending.get(binding.id()), Runnable::run);
+        thawed.settle(binding.id(), retry).join();
         assertEquals(BodySave.Mode.AUTO, new BodySave(world, binding).death().orElseThrow().mode());
     }
 
@@ -322,6 +409,24 @@ class BodySaveTest {
         assertFalse(new BodySave(world, binding).available());
         Files.delete(data);
         assertFalse(new BodySave(world, binding).available());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void migrationCanRecoverOnlyAFullyVerifiedPreviousOwner(boolean dead) throws IOException {
+        if (dead) death(false, true);
+        else logout();
+        var changed = new BotRegistry.Binding(binding.id(), UUID.randomUUID(), binding.body(),
+                binding.name(), binding.camp());
+        var previous = new BodySave(world, changed);
+        assertFalse(previous.available());
+        assertEquals(binding.owner(), previous.previousOwner().orElseThrow());
+        assertTrue(new BodySave(world, new BotRegistry.Binding(changed.id(), changed.owner(),
+                changed.body(), "MB-Foreign", changed.camp())).previousOwner().isEmpty());
+        assertTrue(new BodySave(world, new BotRegistry.Binding(new BotId(UUID.randomUUID()), changed.owner(),
+                changed.body(), changed.name(), changed.camp())).previousOwner().isEmpty());
+        Files.writeString(data, "invalid player");
+        assertTrue(previous.previousOwner().isEmpty());
     }
 
     @Test void aTrailingUuidWordCannotProduceALogoutReceipt() throws IOException {

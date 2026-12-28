@@ -38,6 +38,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.RespawnAnchorBlock;
 import net.minecraft.world.level.block.HorizontalDirectionalBlock;
 import net.minecraft.world.level.portal.TeleportTransition;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 /** One admission attempt. Only this instance may remove the exact body it placed. */
@@ -47,6 +48,13 @@ public final class CarpetBody {
     private static final ScopedValue<Restoring> RESTORING = ScopedValue.newInstance();
     private record Restoring(ServerPlayer player, boolean keep) {}
     private record Chunk(ServerLevel level, ChunkPos pos) {}
+    record Chunks(int minX, int maxX, int minZ, int maxZ) {
+        // Match WorldWatch.loaded exactly, including fractional positions crossing a block boundary.
+        static Chunks collision(AABB box) {
+            return new Chunks(((int) Math.floor(box.minX) - 1) >> 4, ((int) Math.floor(box.maxX) + 1) >> 4,
+                    ((int) Math.floor(box.minZ) - 1) >> 4, ((int) Math.floor(box.maxZ) + 1) >> 4);
+        }
+    }
     private record Anchor(ServerLevel level, BlockPos pos, int charges) {}
     private static final class Waiting extends RuntimeException {
         Waiting(String reason) { super(reason, null, false, false); }
@@ -183,10 +191,12 @@ public final class CarpetBody {
             if (!transition.missingRespawnBlock()) next.copyRespawnPosition(original);
             next.snapTo(transition.position(), transition.yRot(), transition.xRot());
             body = next;
-        } else {
-            requireLoaded(body.level(), body.blockPosition(), 1);
         }
 
+        if (returning) {
+            if (!inside(body.level(), body.blockPosition())) throw new Retry("spawn outside the world border");
+            requireLoaded(body.level(), Chunks.collision(body.getBoundingBox()));
+        }
         validate(body);
         checkIdentity(body.nameAndId());
         if (charge != null) pay(charge, owner, body);
@@ -258,7 +268,6 @@ public final class CarpetBody {
             restore.spawnReason("at world spawn (personal spawn invalid or anchor empty)");
         else if (config.forced()) restore.spawnReason("at your assigned spawn");
         else restore.spawnReason("beside your bed");
-        requireLoaded(transition.newLevel(), BlockPos.containing(transition.position()), 1);
         return transition;
     }
 
@@ -342,10 +351,15 @@ public final class CarpetBody {
 
     private void requireLoaded(ServerLevel level, BlockPos pos, int margin) {
         if (!inside(level, pos)) throw new Retry("spawn outside the world border");
+        requireLoaded(level, new Chunks((pos.getX() - margin) >> 4, (pos.getX() + margin) >> 4,
+                (pos.getZ() - margin) >> 4, (pos.getZ() + margin) >> 4));
+    }
+
+    private void requireLoaded(ServerLevel level, Chunks area) {
         var chunks = level.getChunkSource();
         boolean ready = true;
-        for (int x = (pos.getX() - margin) >> 4; x <= (pos.getX() + margin) >> 4; x++) {
-            for (int z = (pos.getZ() - margin) >> 4; z <= (pos.getZ() + margin) >> 4; z++) {
+        for (int x = area.minX; x <= area.maxX; x++) {
+            for (int z = area.minZ; z <= area.maxZ; z++) {
                 if (chunks.getChunkNow(x, z) != null) continue;
                 ready = false;
                 var chunk = new ChunkPos(x, z);
