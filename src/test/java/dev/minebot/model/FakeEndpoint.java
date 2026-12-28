@@ -3,6 +3,7 @@ package dev.minebot.model;
 import com.sun.net.httpserver.HttpsConfigurator;
 import com.sun.net.httpserver.HttpsServer;
 import java.net.InetSocketAddress;
+import java.net.http.HttpClient;
 import java.nio.file.Path;
 import java.security.KeyStore;
 import java.util.UUID;
@@ -16,7 +17,7 @@ import javax.net.ssl.TrustManagerFactory;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 /** Loopback-only, real TLS. The ephemeral issuer is trusted only by this test's client. */
-final class FakeEndpoint implements AutoCloseable {
+public final class FakeEndpoint implements AutoCloseable {
     record Request(String method, String bearer, String body) {}
     record Reply(int code, byte[] body, String location, CountDownLatch gate, long declaredLength) {
         Reply(int code, String body, String location, CountDownLatch gate, long declaredLength) {
@@ -30,6 +31,19 @@ final class FakeEndpoint implements AutoCloseable {
     final BlockingQueue<Reply> replies = new LinkedBlockingQueue<>();
     final HttpsServer server;
     final SSLContext context;
+
+    public FakeEndpoint(Path temp) throws Exception {
+        this(tls(temp));
+    }
+
+    public ModelClient local(UUID owner, int limit) {
+        return ModelClient.local(owner, url(), "fixture", UUID.randomUUID().toString(), limit,
+                () -> HttpClient.newBuilder().sslContext(context), () -> 0);
+    }
+
+    public void reply(int code, String body, CountDownLatch gate) {
+        replies.add(new Reply(code, body, null, gate));
+    }
 
     static SSLContext tls(Path dir) throws Exception {
         var file = dir.resolve("fixture.p12");

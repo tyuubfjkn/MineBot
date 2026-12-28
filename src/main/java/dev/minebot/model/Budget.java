@@ -12,6 +12,7 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -25,6 +26,8 @@ public final class Budget {
     private final Clock clock;
     private final boolean local;
     private volatile int used;
+    private volatile Daily snapshot;
+    record Daily(LocalDate day, int used, int remaining) {}
 
     public Budget(Path directory, int limit, Clock clock) {
         this.directory = directory;
@@ -41,9 +44,15 @@ public final class Budget {
     }
 
     boolean local() { return local; }
-    public int remaining() { return local ? Math.max(0, limit - used) : 0; }
-    public int used() { return used; }
+    public int remaining() { return local ? Math.max(0, limit - used) : today().map(Daily::remaining).orElse(0); }
+    public int used() { return local ? used : today().map(Daily::used).orElse(0); }
     public int limit() { return limit; }
+
+    /** One immutable worker snapshot. Never wait on the usage file from the game thread. */
+    Optional<Daily> today() {
+        var current = snapshot;
+        return current != null && current.day().equals(LocalDate.now(clock)) ? Optional.of(current) : Optional.empty();
+    }
 
     /** Local only. The game thread never waits for HTTP, file access or a dedicated budget lock. */
     public void limit(int value) {
@@ -75,6 +84,7 @@ public final class Budget {
     }
 
     private synchronized boolean daily(BooleanSupplier claim, Runnable send) {
+        snapshot = null;
         try {
             if (directory.getFileSystem().supportedFileAttributeViews().contains("posix")) {
                 Files.createDirectories(directory, PosixFilePermissions.asFileAttribute(
@@ -91,18 +101,22 @@ public final class Budget {
                     if (!Files.isRegularFile(file, NOFOLLOW_LINKS) || Files.size(file) > 1024) return false;
                     count = readCount(file, today);
                 }
-                if (count >= limit) return false;
+                if (count >= limit) {
+                    snapshot = new Daily(today, count, 0);
+                    return false;
+                }
                 var next = new JsonObject();
                 next.addProperty("date", today.toString());
                 next.addProperty("requests", count + 1);
                 persist(file, next);
                 if (claim.getAsBoolean()) {
-                    used = count + 1;
+                    snapshot = new Daily(today, count + 1, limit - count - 1);
                     send.run();
                     return true;
                 }
                 next.addProperty("requests", count);
                 persist(file, next);
+                snapshot = new Daily(today, count, limit - count);
                 return false;
             }
         } catch (IOException | RuntimeException unavailable) {

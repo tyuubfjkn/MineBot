@@ -1,13 +1,21 @@
 package dev.minebot.bot;
 
+import dev.minebot.model.FakeEndpoint;
 import dev.minebot.model.ModelClient;
+import dev.minebot.model.WorkLimits;
+import dev.minebot.model.WorldSummary;
 import dev.minebot.task.Step;
 import dev.minebot.task.TaskSlot;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
 class LocalModelTest {
@@ -21,6 +29,33 @@ class LocalModelTest {
 
     private ModelClient client(int limit) {
         return ModelClient.local(owner, "https://127.0.0.1/v1/chat/completions", "test", "dummy", limit);
+    }
+
+    @Test void busyProbeKeepsItsOwnReasonEvenWhenTalkFinishesBeforeTick(@TempDir Path temp) throws Exception {
+        var gate = new CountDownLatch(1);
+        try (var server = new FakeEndpoint(temp); var active = server.local(owner, 3)) {
+            model.enable(session, CompletableFuture.completedFuture(active));
+            model.tick();
+            var ok = "{\"choices\":[{\"message\":{\"content\":\"{\\\"decision\\\":\\\"reply\\\",\\\"message\\\":\\\"OK\\\"}\"}}]}";
+            server.reply(200, ok, null);
+            assertTrue(active.testConnection(owner).toCompletableFuture().get(5, TimeUnit.SECONDS));
+            var actor = new WorldSummary.Actor(20, 20, false, 0, 1, true, 0, 0, List.of());
+            var role = new WorldSummary.Role(actor, "", "idle", 0, 0, 0, 0, 0);
+            var summary = new WorldSummary("hello", List.of(), "", Map.of("b1", role), List.of(), List.of(),
+                    WorkLimits.parse("hello"));
+            server.reply(200, ok, gate);
+            var talk = active.decide(owner, UUID.randomUUID(), summary);
+            model.test(session, owner);
+            gate.countDown();
+            assertEquals("OK", talk.get(5, TimeUnit.SECONDS).message());
+            model.tick();
+            assertEquals(2, messages.size());
+            var receipt = messages.getLast();
+            assertTrue(receipt.contains("busy") && !receipt.contains("succeeded"), receipt);
+            assertEquals(1, active.remaining());
+        } finally {
+            gate.countDown();
+        }
     }
 
     @Test void lateSetupCannotReviveAfterDisableOrReplace() {

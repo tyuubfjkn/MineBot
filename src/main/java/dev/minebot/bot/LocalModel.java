@@ -15,8 +15,7 @@ final class LocalModel<S> {
     private S session;
     private ModelClient active;
     private CompletableFuture<ModelClient> opening;
-    private CompletableFuture<Boolean> probe;
-    private UUID probing;
+    private CompletableFuture<ModelClient.ProbeResult> probe;
 
     LocalModel(ModelClient fallback, Predicate<S> valid, BiConsumer<S, String> send, Runnable retire) {
         this.fallback = fallback;
@@ -61,8 +60,7 @@ final class LocalModel<S> {
             throw new IllegalArgumentException("Enable the model first.");
         if (probe != null) throw new IllegalArgumentException("A test is already in progress.");
         if (active.remaining() == 0) throw new IllegalArgumentException("No requests left.");
-        probing = owner;
-        probe = active.testConnection(owner).toCompletableFuture();
+        probe = active.probe(owner).toCompletableFuture();
     }
 
     void tick() {
@@ -84,10 +82,10 @@ final class LocalModel<S> {
             }
         }
         if (probe != null && probe.isDone()) {
-            boolean ok = !probe.isCompletedExceptionally() && probe.resultNow();
+            var result = probe.isCompletedExceptionally()
+                    ? new ModelClient.ProbeResult(false, "Check settings and allowance.") : probe.resultNow();
             probe = null;
-            send.accept(session, ok ? "Model test succeeded." : "Model test failed. "
-                    + active.status(probing).orElse("Check settings and allowance."));
+            send.accept(session, result.success() ? "Model test succeeded." : "Model test failed. " + result.reason());
         }
     }
 }

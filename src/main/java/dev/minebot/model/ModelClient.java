@@ -15,6 +15,7 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import javax.net.ssl.SSLException;
@@ -145,6 +146,13 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
         return viewer != null && policy.administrators().contains(viewer) ? Optional.of(status) : Optional.empty();
     }
 
+    public Optional<String> dedicatedStatus(UUID viewer, int intervalSeconds) {
+        if (budget == null || budget.local()) return Optional.empty();
+        return status(viewer).map(connection -> connection + " · Daily (UTC) · " + budget.today()
+                .map(count -> "Used " + count.used() + " / " + budget.limit() + " · Remaining " + count.remaining())
+                .orElse("Used unavailable · Remaining unavailable") + " · Interval " + intervalSeconds + "s");
+    }
+
     public boolean allowed(UUID owner) {
         return !closed && provider != null && owner != null && policy.players().contains(owner);
     }
@@ -160,14 +168,28 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
         budget.limit(value);
     }
 
-    /** Explicit local protocol probe, once only. Never return provider contents. */
-    public synchronized CompletionStage<Boolean> testConnection(UUID owner) {
-        if (!allowed(owner) || !budget.local()) return CompletableFuture.completedFuture(false);
-        var attempt = enqueue(new Attempt(owner, UUID.randomUUID(), null));
-        var probe = new CompletableFuture<Boolean>();
+    public record ProbeResult(boolean success, String reason) {}
+
+    public CompletionStage<Boolean> testConnection(UUID owner) {
+        return probe(owner, ProbeResult::success);
+    }
+
+    /** Only the outcome of this probe. Never expose provider contents or read the last global status. */
+    public CompletionStage<ProbeResult> probe(UUID owner) {
+        return probe(owner, Function.identity());
+    }
+
+    private synchronized <T> CompletionStage<T> probe(UUID owner, Function<ProbeResult, T> map) {
+        if (!allowed(owner) || !budget.local())
+            return CompletableFuture.completedFuture(map.apply(new ProbeResult(false, "Model test unavailable.")));
+        var request = new Attempt(owner, UUID.randomUUID(), null);
+        var attempt = enqueue(request);
+        var probe = new CompletableFuture<T>();
         attempt.whenComplete((ignored, failure) -> {
             if (attempt.isCancelled()) probe.cancel(false);
-            else probe.complete(failure == null);
+            else if (failure == null) probe.complete(map.apply(new ProbeResult(true, "")));
+            else probe.complete(map.apply(new ProbeResult(false, failure instanceof Failure rejected
+                    ? reason(request, rejected.kind()) : "Connection failed")));
         });
         probe.whenComplete((ignored, failure) -> {
             if (probe.isCancelled()) attempt.cancel(true);
@@ -359,12 +381,18 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
         if (closed) return;
         if (attempt.next != null && !attempt.next.result.cancelled()) start(attempt.next);
         if (attempt.result.cancelled()) return;
-        status = failure == null ? SUCCESS : switch (failure.kind()) {
+        if (failure == null) status = SUCCESS;
+        else if (failure.kind() != Kind.BUDGET) status = reason(attempt, failure.kind());
+    }
+
+    private static String reason(Attempt attempt, Kind kind) {
+        return switch (kind) {
             case AUTHENTICATION -> "Authentication failed";
             case RATE_LIMITED -> "Rate limited";
             case RESPONSE -> attempt.input == null && attempt.statusCode.get() == 200
                     ? "Invalid response format" : "Connection failed";
-            case BUDGET -> status;
+            case BUSY -> "Model busy. Try again shortly.";
+            case BUDGET -> "No requests left.";
             default -> "Connection failed";
         };
     }

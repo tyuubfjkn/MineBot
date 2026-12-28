@@ -17,6 +17,7 @@ import java.time.ZoneOffset;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.*;
 import javax.net.ssl.SSLContext;
@@ -145,11 +146,16 @@ class ModelClientTest {
             int left = 5;
             for (var expected : List.of("Authentication failed", "Connection failed", "Connection failed",
                     "Invalid response format")) {
-                assertFalse(client.testConnection(PLAYER).toCompletableFuture().get(5, TimeUnit.SECONDS));
+                var result = client.probe(PLAYER).toCompletableFuture().get(5, TimeUnit.SECONDS);
+                assertFalse(result.success());
+                assertEquals(expected, result.reason());
                 assertEquals(expected, client.status(PLAYER).orElseThrow());
                 assertEquals(--left, client.remaining());
             }
             assertTrue(client.testConnection(PLAYER).toCompletableFuture().get(5, TimeUnit.SECONDS));
+            var exhausted = client.probe(PLAYER).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertFalse(exhausted.success());
+            assertTrue(exhausted.reason().contains("No requests left"));
             assertEquals("Last request succeeded", client.status(PLAYER).orElseThrow());
             assertEquals(0, client.remaining());
             assertEquals(5, server.requests.size());
@@ -197,6 +203,53 @@ class ModelClientTest {
                 assertFalse(client.allowed(ADMIN));
                 assertTrue(client.allowed(PLAYER));
             }
+        }
+    }
+
+    @Test void dedicatedStatusUsesOnlyLastKnownDailyCountsAndRestrictsViewers() throws Exception {
+        try (var server = new FakeEndpoint(tls)) {
+            pair(server.url(), false);
+            try (var client = open(server, POLICY.replace(":2,", ":5,"))) {
+                var initial = client.dedicatedStatus(ADMIN, 17).orElseThrow();
+                assertTrue(initial.contains("Interval 17s"), initial);
+                assertTrue(initial.contains("Used unavailable") && initial.contains("Remaining unavailable"), initial);
+                assertTrue(client.dedicatedStatus(PLAYER, 17).isEmpty());
+                assertTrue(client.dedicatedStatus(null, 17).isEmpty());
+                assertFalse(Files.exists(dir.resolve("data")));
+                server.replies.add(new FakeEndpoint.Reply(401, CANARY, null, null));
+                fails(send(client), Kind.AUTHENTICATION, false);
+                var file = dir.resolve("data/usage.json");
+                Files.writeString(file, "invalid");
+                var cached = client.dedicatedStatus(ADMIN, 17).orElseThrow();
+                assertTrue(cached.contains("Authentication failed") && cached.contains("Interval 17s"), cached);
+                assertTrue(cached.contains("Used 1 / 5") && cached.contains("Remaining 4"), cached);
+                assertFalse(cached.contains(CANARY) || cached.contains(server.url()));
+                assertEquals(4, client.remaining());
+                fails(send(client), Kind.BUDGET, false);
+                assertTrue(client.dedicatedStatus(ADMIN, 17).orElseThrow().contains("Remaining unavailable"));
+                assertEquals(1, server.requests.size());
+            }
+        }
+    }
+
+    @Test void dedicatedSnapshotExpiresAtUtcMidnightWithoutDispatch() {
+        var clock = new Clock() {
+            Instant now = Instant.parse("2026-12-31T23:59:59Z");
+            @Override public java.time.ZoneId getZone() { return ZoneOffset.UTC; }
+            @Override public Clock withZone(java.time.ZoneId zone) { return this; }
+            @Override public Instant instant() { return now; }
+        };
+        var policy = new ProviderConfig.Policy(Set.of(ADMIN), Set.of(PLAYER), 1, 3, 173, 5000, 60000);
+        var budget = new Budget(dir, 3, clock);
+        try (var client = new ModelClient(policy, null, null, budget, () -> 0)) {
+            assertTrue(budget.tryAcquire(PLAYER, UUID.randomUUID()));
+            assertEquals(2, client.remaining());
+            clock.now = clock.now.plusSeconds(1);
+            assertTrue(client.dedicatedStatus(ADMIN, 17).orElseThrow().contains("Used unavailable"));
+            assertEquals(0, client.used());
+            assertTrue(budget.tryAcquire(PLAYER, UUID.randomUUID()));
+            assertEquals(2, client.remaining());
+            assertTrue(client.dedicatedStatus(ADMIN, 17).orElseThrow().contains("Used 1 / 3"));
         }
     }
 
@@ -344,7 +397,11 @@ class ModelClientTest {
                 assertEquals(n, json.get("requests").getAsInt());
                 assertEquals(2, json.size());
             }
-            try (var client = open(server, POLICY)) { fails(send(client), Kind.BUDGET, false); }
+            try (var client = open(server, POLICY)) {
+                fails(send(client), Kind.BUDGET, false);
+                var status = client.dedicatedStatus(ADMIN, 7).orElseThrow();
+                assertTrue(status.contains("Used 2 / 2") && status.contains("Remaining 0"), status);
+            }
             Files.writeString(file, "{\"date\":\"2025-01-01\",\"requests\":-1}");
             try (var client = open(server, POLICY)) { fails(send(client), Kind.BUDGET, false); }
             assertEquals(2, server.requests.size());
