@@ -41,6 +41,7 @@ import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 public final class AnchorProbe implements ClientModInitializer {
     private static final UUID HOST = UUID.fromString("00000000-0000-4000-8000-000000000971");
     private static final String NAME = "MineBotAnchor";
+    private static final boolean REVERSE = Boolean.getBoolean("minebot.anchor.reverse");
     private static final BlockPos POINT = new BlockPos(8, 100, 8);
     private static final ChunkPos CHUNK = new ChunkPos(0, 0);
     private enum Step { TITLE, LOAD, LIMIT, FIRST, SECOND, DONE }
@@ -56,6 +57,7 @@ public final class AnchorProbe implements ClientModInitializer {
     // Server thread only. JOIN also catches a duplicate replacement within a single tick.
     private final List<ServerPlayer> joins = new ArrayList<>();
     private final List<ServerPlayer> deaths = new ArrayList<>();
+    private List<ServerPlayer> expectedDeaths;
     private TicketType ticket;
     private CompletableFuture<?> loading;
     private BlockPos fallback;
@@ -137,11 +139,11 @@ public final class AnchorProbe implements ClientModInitializer {
                 mc.disconnectFromWorld(ClientLevel.DEFAULT_QUIT_MESSAGE);
                 check(fault == null && Files.isRegularFile(world.resolve("level.dat"), NOFOLLOW_LINKS),
                         "shutdown failed " + fault);
-                System.out.println("ANCHOR_PROBE_PASS anchor " + f.result);
+                System.out.println("ANCHOR_PROBE_PASS anchor " + f.result + " reverse=" + REVERSE);
                 mc.stop();
             }
         } catch (Exception failure) {
-            System.out.println("ANCHOR_PROBE_FAIL anchor " + step + " " + failure);
+            System.out.println("ANCHOR_PROBE_FAIL anchor " + step + " reverse=" + REVERSE + " " + failure);
             step = Step.DONE;
             if (frame != null && mc.getSingleplayerServer() == frame.server && mc.level != null)
                 mc.disconnectFromWorld(ClientLevel.DEFAULT_QUIT_MESSAGE);
@@ -218,13 +220,16 @@ public final class AnchorProbe implements ClientModInitializer {
             if (bot.tickCount < 10 || !bot.connection.hasClientLoaded()) return;
         }
         check(nether.getBlockState(POINT).getValue(RespawnAnchorBlock.CHARGE) == 1, "initial charge");
+        expectedDeaths = List.copyOf(REVERSE ? joins.reversed() : joins);
         deathTick = server.getTickCount();
         killed = System.nanoTime();
-        for (var bot : List.copyOf(joins))
+        for (var bot : expectedDeaths)
             check(bot.hurtServer(bot.level(), bot.level().damageSources().genericKill(), Float.MAX_VALUE), "kill rejected");
-        check(deaths.equals(joins) && server.getTickCount() == deathTick, "wrong death callbacks");
+        check(joins.size() == 2 && deaths.equals(expectedDeaths) && server.getTickCount() == deathTick,
+                "wrong death callbacks");
         System.out.println("ANCHOR_PROBE deaths tick=" + deathTick + " first=" + deaths.getFirst().getUUID()
-                + " second=" + deaths.get(1).getUUID() + " charge=1 fallback=" + fallback);
+                + " second=" + deaths.get(1).getUUID() + " charge=1 fallback=" + fallback + " reverse=" + REVERSE
+                + " Atlas=" + joins.getFirst().getUUID() + " Nova=" + joins.get(1).getUUID());
     }
 
     private String observe(MinecraftServer server, ServerPlayer host) {
@@ -236,7 +241,7 @@ public final class AnchorProbe implements ClientModInitializer {
         charge = remaining;
         for (int i = 2; i < joins.size(); i++) {
             var bot = joins.get(i);
-            var old = deaths.get(i - 2);
+            var old = expectedDeaths.get(i - 2);
             var id = old.getUUID();
             check(old.isRemoved() && bot != old && bot.isAlive() && !bot.isRemoved() && id.equals(bot.getUUID())
                     && server.getPlayerList().getPlayer(id) == bot && charge == 0, "wrong replacement " + id);
