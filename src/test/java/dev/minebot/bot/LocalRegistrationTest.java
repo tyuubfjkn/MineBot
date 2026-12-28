@@ -665,32 +665,53 @@ class LocalRegistrationTest {
 
     @Test void dedicatedFirstImportCannotPinAnotherOwnerOverALegacyLogout() throws IOException {
         UUID wrong = UUID.randomUUID();
+        UUID unaffected = UUID.randomUUID();
         var binding = new BotRegistry.Binding(new BotId(UUID.fromString("e31c765a-aed2-4f73-93fb-dd3360f0382f")),
                 owner, UUID.fromString("e31c765a-aed2-8f73-93fb-dd3360f0382f"), "MB-Scout",
                 new BotRegistry.Camp("minecraft:overworld", 1, 64, 2));
         var file = world.resolve("bots.json");
         var state = world.resolve("minebot").resolve(binding.body() + ".state");
-        String template = """
-                {"bots":[{"world":"%s","id":"%s","owner":"%s","body":"%s","name":"MB-Scout",
-                 "camp":{"dimension":"minecraft:overworld","x":1,"y":64,"z":2}}]}
+        String row = """
+                {"world":"%s","id":"%s","owner":"%s","body":"%s","name":"%s",
+                 "camp":{"dimension":"minecraft:overworld","x":1,"y":64,"z":2}}
                 """;
+        var later = new BotId(UUID.fromString("aa1c765a-aed2-4f73-93fb-dd3360f0382f"));
+        var other = new BotId(UUID.fromString("cc1c765a-aed2-4f73-93fb-dd3360f0382f"));
+        var guest = new BotId(UUID.fromString("bb1c765a-aed2-4f73-93fb-dd3360f0382f"));
+        String rest = row.formatted(world.getFileName(), later.value(), owner,
+                "aa1c765a-aed2-8f73-93fb-dd3360f0382f", "MB-Nova") + ","
+                + row.formatted(world.getFileName(), other.value(), wrong,
+                "cc1c765a-aed2-8f73-93fb-dd3360f0382f", "MB-Star") + ","
+                + row.formatted(world.getFileName(), guest.value(), unaffected,
+                "bb1c765a-aed2-8f73-93fb-dd3360f0382f", "MB-Guest");
+        String template = "{\"bots\":[" + row + "," + rest + "]}";
         byte[] receipt;
         try (var profiles = ProfileStore.open(world)) {
             recordLogout(binding);
             receipt = Files.readAllBytes(state);
-            Files.writeString(file, template.formatted(world.getFileName(), binding.id().value(), wrong, binding.body()));
+            Files.writeString(file, template.formatted(world.getFileName(), binding.id().value(), wrong, binding.body(), binding.name()));
             var registry = registry(file, profiles);
             assertThrows(IllegalArgumentException.class, () -> registry.binding(wrong, binding.id()));
             assertFalse(registry.canCreate(wrong));
             assertTrue(registry.roster(wrong).isEmpty());
+            assertTrue(registry.frozen(wrong, other));
+            assertTrue(registry.roster(owner).isEmpty(), "Do not pin the later row ahead of the real owner's first slot");
+            assertFalse(registry.canCreate(owner));
+            assertTrue(registry.frozen(owner, later));
+            assertEquals(List.of(guest), registry.roster(unaffected));
+            assertFalse(registry.frozen(unaffected, guest));
+            assertEquals(List.of(guest), registry.registrations().stream().map(BotRegistry.Binding::id).toList());
         }
-        Files.writeString(file, template.formatted(world.getFileName(), binding.id().value(), owner, binding.body()));
+        Files.writeString(file, template.formatted(world.getFileName(), binding.id().value(), owner, binding.body(), binding.name()));
         try (var profiles = ProfileStore.open(world)) {
             var registry = registry(file, profiles);
-            assertEquals(List.of(binding.id()), registry.roster(owner));
+            assertEquals(List.of(binding.id(), later), registry.roster(owner));
             assertFalse(registry.frozen(owner, binding.id()));
+            assertTrue(registry.frozen(owner, later));
+            assertEquals(List.of(guest), registry.roster(unaffected));
             assertEquals(binding, registry.binding(owner, binding.id()));
-            assertTrue(registry.roster(wrong).isEmpty());
+            assertEquals(List.of(other), registry.roster(wrong));
+            assertFalse(registry.frozen(wrong, other));
         }
         assertArrayEquals(receipt, Files.readAllBytes(state));
     }

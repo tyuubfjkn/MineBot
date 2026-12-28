@@ -117,6 +117,16 @@ public final class BotRegistry {
         var added = new ArrayList<Binding>();
         for (Binding b : candidates) {
             var prior = priorIds.get(b.id().value());
+            // A legacy receipt can establish whose slot would be displaced by a bad claim.
+            // Defer both rosters until the operator repairs the row in its original position.
+            if (prior == null) {
+                var original = new BodySave(profiles.world(), b).previousOwner();
+                if (original.isPresent() && !original.get().equals(b.owner())) {
+                    blocked.add(original.get());
+                    blocked.add(b.owner());
+                    continue;
+                }
+            }
             if (claims.get(b.id().value()) != 1 || claims.get(b.body()) != 1
                     || knownOwners.contains(b.body()) || knownOwners.contains(b.id().value())
                     || priorIds.containsKey(b.owner()) || reservedNames.get(key(b.name())) != 1
