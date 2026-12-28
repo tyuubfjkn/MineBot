@@ -21,24 +21,30 @@ public record WorkLimits(int iron, int bridge, boolean defaulted) {
             + "eight|nine|ten|eleven|twelve|dozen|[a-z]+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|"
             + "ninety|hundred|thousand|million|half|double|twice)(?![a-z])");
     private static final Pattern UNIT = Pattern.compile(
-            "^(?:块|塊|个|個|格|铁|鐵|矿|礦|米|[- ]?(?:blocks?|iron|ore|bridge)\\b|$|[,.!?，。！？、;；])");
+            "^(?:块|塊|个|個|格|铁|鐵|矿|礦|米|[- ]?(?:blocks?|iron|ore|bridge)\\b|and\\b|$|[,.!?，。！？、;；])");
     private static final Pattern UNRELATED = Pattern.compile(
             "钻石|鑽石|黄金|黃金|煤炭|\\b(?:diamonds?|gold|coal|copper|emeralds?|seconds?|minutes?|hours?|stacks?)\\b");
-    // A noun containing "iron" or "bridge" is not an instruction. Bind the number to an
-    // adjacent action, including a postposed verb in Chinese ("把那三块挖了").
+    // Match the complete command prefix within the clause containing the amount. Just
+    // matching the closest verb would let a statement like "I mine eight ..." set a cap.
+    private static final Pattern CLAUSE = Pattern.compile("[,.!?;:。、]");
+    private static final String REQUEST = "(?:(?:then|please|can you|could you|would you|just|only) +)*+";
+    private static final String REQUEST_ZH =
+            "(?:请|請|麻烦|麻煩|帮我|幫我|帮忙|幫忙|给我|給我|在这[儿里]?|在這[兒裡]?|这里|這裡|能不能|能|可以|先|再|只|最多)*+";
+    private static final Pattern BEFORE_AMOUNT = Pattern.compile(REQUEST_ZH + "(?:把|将|將)?[那这這]?");
     private static final Pattern AFTER_DIG = Pattern.compile(
-            "(?:挖|挖取|挖出|採集?|采集?|開採|开采|\\b(?:mine|dig|dig out|excavate|extract)"
-                    + "(?: (?:iron(?: ore)?|ore))?)(?: (?:only|just|up to|at most))?$");
+            REQUEST_ZH + "(?:挖|挖取|挖出|採集?|采集?|開採|开采)(?:那|这|這|最多)?"
+                    + "|" + REQUEST + "(?:mine|dig|dig out|excavate|extract)"
+                    + "(?: (?:iron(?: ore)?|ore))?(?: (?:only|just|up to|at most))?");
     private static final Pattern BEFORE_DIG = Pattern.compile(
             "^(?:块|塊|个|個)(?:铁矿石?|鐵礦石?|铁|鐵)?(?:挖|採|采|開採|开采)");
-    private static final Pattern FETCH = Pattern.compile(
-            "\\b(?:bring|collect|gather|get|fetch)(?: me)?$");
+    // A fetch request can imply mining only when it is the entire ore request.
+    private static final Pattern FETCH = Pattern.compile(REQUEST + "(?:bring|collect|gather|fetch)(?: me)?");
     private static final Pattern ORE_OBJECT = Pattern.compile(
-            "^(?:iron(?: ore)?(?: blocks?)?|ore(?: blocks?)?|blocks? of iron(?: ore)?)"
-                    + "(?:$|[,.!?;]| (?:please|here|and|then|from|to)\\b)");
+            "(?:iron(?: ore)?(?: blocks?)?|ore(?: blocks?)?|blocks? of iron(?: ore)?)"
+                    + "(?: (?:please|here))?[.!?]?");
     private static final Pattern AFTER_BUILD = Pattern.compile(
-            "(?:(?:搭|造|建|铺|鋪|搭建)(?:桥|橋)?|\\b(?:build|make|construct|place)"
-                    + "(?: me)?(?: a| the)?(?: (?:cobblestone )?bridge)?|^(?:please )?bridge)$");
+            REQUEST_ZH + "(?:搭|造|建|铺|鋪|搭建)(?:桥|橋)?|" + REQUEST
+                    + "(?:bridge|(?:build|make|construct|place)(?: me)?(?: a| the)?(?: (?:cobblestone )?bridge)?)");
     private static final Pattern BEFORE_BUILD = Pattern.compile(
             "^(?:格|块|塊|米)(?:的)?(?:圆石|圓石)?直?[桥橋](?:搭|建|造|铺|鋪)");
     private static final Pattern SHORT_PREFIX = Pattern.compile(
@@ -94,12 +100,18 @@ public record WorkLimits(int iron, int bridge, boolean defaulted) {
             int n = token.length() == 1 ? Character.digit(token.charAt(0), 10) : WORDS.indexOf(token);
             if (n < 0 && token.length() == 1) n = "零一二三四五六七八".indexOf(token);
             if (token.equals("两") || token.equals("兩")) n = 2;
-            String before = body.substring(0, match.start()).stripTrailing();
+            String prefix = body.substring(0, match.start()).strip();
+            var delimiters = CLAUSE.matcher(prefix);
+            int start = 0;
+            while (delimiters.find()) start = delimiters.end();
+            String before = prefix.substring(start).stripLeading();
             String after = body.substring(match.end()).stripLeading();
             boolean associated = mine
-                    ? AFTER_DIG.matcher(before).find() || BEFORE_DIG.matcher(after).find()
-                        || FETCH.matcher(before).find() && ORE_OBJECT.matcher(after).find()
-                    : AFTER_BUILD.matcher(before).find() || BEFORE_BUILD.matcher(after).find();
+                    ? AFTER_DIG.matcher(before).matches()
+                        || FETCH.matcher(prefix).matches() && ORE_OBJECT.matcher(after).matches()
+                    : AFTER_BUILD.matcher(before).matches();
+            if (!associated && BEFORE_AMOUNT.matcher(before).matches())
+                associated = (mine ? BEFORE_DIG : BEFORE_BUILD).matcher(after).find();
             if (n < 1 || n > (bridge ? 5 : 8) || !UNIT.matcher(after).find() || !associated) return NONE;
             ceiling = n;
         }

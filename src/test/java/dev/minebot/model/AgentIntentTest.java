@@ -5,6 +5,21 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AgentIntentTest {
+    @Test void onlyAnImperativeInTheSameClauseCanSetTheCount() {
+        for (String text : List.of("I get eight iron blocks from my chest every day. Mine iron.",
+                "I mine eight iron blocks every day. Mine iron.", "I collect eight iron. Mine iron.",
+                "I build a five-block bridge on Mondays. Build a bridge.",
+                "Get eight iron blocks from my chest. Mine iron.", "Fetch eight iron blocks. Mine iron.",
+                "我每天挖八块铁矿，帮我挖铁", "我把那八块挖了，帮我挖铁", "他们搭五格桥，请帮我搭桥")) {
+            var cap = WorkLimits.parse(text);
+            assertTrue(cap.iron() + cap.bridge() <= 1, text);
+        }
+        assertEquals(3, WorkLimits.parse("Could you please mine three blocks from this iron vein?").iron());
+        assertEquals(3, WorkLimits.parse("请帮我把那三块挖了送过来").iron());
+        assertEquals(3, WorkLimits.parse("在这搭三格直桥").bridge());
+        assertEquals(3, WorkLimits.parse("请在这里帮我挖三块铁矿").iron());
+    }
+
     @Test void nearbyDescriptionsNeverBecomeWorkCountsWithoutAnAssociatedAction() {
         for (String text : List.of("There are eight iron picks in my chest. Mine iron.",
                 "箱子里放了八个铁镐，帮我挖铁", "背包里有足足八块铁矿石，帮我挖点矿。",

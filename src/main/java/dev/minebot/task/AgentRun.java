@@ -99,9 +99,16 @@ public final class AgentRun {
     }
 
     private static final class Run {
+        // Bind the delivery verb to its direct object. In "send a report about the ore"
+        // the report is being sent, so mentioning ore later cannot require an item receipt.
+        private static final String ITEMS =
+                "(?:all\\s+(?:of\\s+)?)?(?:(?:the|these|those|your|my|any)\\s+)?"
+                        + "(?:drops?|items?|loot|(?:raw\\s+)?iron(?:\\s+ore)?(?:\\s+(?:blocks?|drops?))?|ore"
+                        + "|materials?|it|them|everything|whatever|what\\s+you\\s+(?:collect|find|mine|pick\\s+up))"
+                        + "(?=\\s*(?:[.!?,;]|$)|\\s+(?:back|over|to|here|please|now|and|then|when|you|that|from)\\b)";
         private static final Pattern HANDOFF = Pattern.compile(
-                "\\b(?:deliver|bring back)\\b|\\b(?:bring|give|hand|pass|toss|send)\\b"
-                        + "(?=[^.!?;]{0,80}\\b(?:drops?|items?|loot|iron|ore|materials?|it|them)\\b)"
+                "\\b(?:deliver|bring|give|hand|pass|toss|send)\\s+(?:(?:back|over|me)\\s+){0,2}" + ITEMS
+                        + "|\\b(?:deliver|bring back)(?: to me)?\\s*(?:[.!?,;]|$)"
                         + "|带回来|交给|带给|送过来|送给|交付|送回来|递给");
         final UUID id = UUID.randomUUID();
         final UUID owner;

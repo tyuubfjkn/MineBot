@@ -287,6 +287,41 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
         }
     }
 
+    @Test void bringingEverythingCollectedIsAnItemHandoff() {
+        for (String goal : List.of("Mine three iron blocks. Bring me everything you collect.",
+                "Mine three blocks from this iron vein, then come back and give me the drops.",
+                "挖三块铁矿，把捡到的矿物带给我。", "把那三块挖了送过来",
+                "Mine three iron blocks. Bring me back all the iron ore.", "Mine three and bring it to me.")) {
+            talk(goal);
+            finishWithUndeliveredOre();
+            assertTrue(messages.getLast().contains("Verified blocks: 3"), goal + " " + messages);
+        }
+    }
+
+    @Test void clarifyingThatEverythingMustBeBroughtBackRequiresAReceipt() {
+        talk("Mine three iron blocks");
+        reply(ASK);
+        talk("Bring me everything you collect.");
+        finishWithUndeliveredOre();
+        assertTrue(messages.getLast().contains("Verified blocks: 3"), messages.toString());
+    }
+
+    @Test void theSubjectOfAReportIsNotTheObjectBeingSent() {
+        for (String command : List.of("send a status update about the ore", "send me a message about iron drops",
+                "give me a report about the ore", "deliver a report on the iron", "send me the ore count")) {
+            talk("Mine three iron blocks and " + command);
+            finishWithUndeliveredOre();
+            assertEquals("Task complete.", messages.getLast(), command);
+        }
+    }
+
+    private void finishWithUndeliveredOre() {
+        reply(plan(mine(3)));
+        progress.put(A, new Progress(2, Phase.DONE, "", 3, 0, 3, 0));
+        agent.tick();
+        reply(FINISH);
+    }
+
     @Test void unrelatedActionsAreNotDeliveryObligations() {
         talk("Mine three blocks and send a status update");
         reply(plan(mine(3)));
