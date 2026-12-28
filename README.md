@@ -2,7 +2,11 @@
 
 MineBot 是 Minecraft Java 版的 **Fabric 生存伙伴模组**。伙伴有自己的生命、饥饿值和背包，能跟随、采铁、交货和搭短桥。
 
-先看启动器里显示的 Minecraft 完整版本，再到[兼容表](docs/testing/fabric-versions.md)核对 MineBot 0.2.0 的文件名、校验值和测试范围。**每个游戏版本单独打包**，同版的单人、局域网房主和独立服共用一份 JAR。
+> **[下载最新版 MineBot（Fabric）](https://github.com/tyuubfjkn/MineBot/releases/latest)** · [所有发布版本](https://github.com/tyuubfjkn/MineBot/releases)
+>
+> 打开下载页，按启动器显示的 Minecraft 完整版本选一行，下载 MineBot、Fabric API 和 Carpet。已有匹配的依赖可以跳过。玩游戏无需下载 `Source code` 或服主管理工具。
+
+MineBot 0.2.0 支持 **26.4.1、26.4、26.3、26.2、26.1.2 和 1.21.11**。每个游戏版本单独打包，同版的单人、局域网房主和独立服共用一份 JAR。文件名、校验值和测试范围见[兼容表](docs/testing/fabric-versions.md)。
 
 ## 单人快速上手
 
