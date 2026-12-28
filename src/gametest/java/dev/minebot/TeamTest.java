@@ -76,7 +76,10 @@ public final class TeamTest {
         });
         owner.fixture.whenActive(test, loaded, sessions ->
                 owner.fixture.loadCourse(test, camp.offset(-6, 0, -4), camp.offset(6, 0, 6))
-                        .thenExecuteAfter(1, () -> owner.fixture.joinActive(MINER))
+                        .thenExecuteAfter(1, () -> {
+                            sessions.registry().setLimit(ownerId, 2).toCompletableFuture().join();
+                            owner.fixture.joinActive(MINER);
+                        })
                         .thenWaitUntil(() -> test.assertTrue(sessions.body(MINER).isPresent(), "Joining TeamMiner"))
                         .thenExecute(() -> {
                             owner.fixture.joinActive(NOVA);
@@ -147,7 +150,7 @@ public final class TeamTest {
     }
 
     private void command(String order, int expected) {
-        test.assertValueEqual(AiCommand.dispatch(owner.player, order), expected, order + " -> " + owner.message);
+        test.assertValueEqual(DelayedPlanTest.ticketOrFixed(owner, order), expected, order + " -> " + owner.message);
     }
 
     private void exercise(SessionManager sessions, Viewer guest, BlockPos ore) {

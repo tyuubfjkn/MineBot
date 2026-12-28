@@ -79,7 +79,10 @@ public final class ReservationTest {
         });
         owner.fixture.whenActive(test, loaded, sessions ->
                 owner.fixture.loadCourse(test, camp.offset(-6, 0, -4), camp.offset(6, 0, 14))
-                        .thenExecuteAfter(1, () -> owner.fixture.joinActive(MINER))
+                        .thenExecuteAfter(1, () -> {
+                            sessions.registry().setLimit(ownerId, 3).toCompletableFuture().join();
+                            owner.fixture.joinActive(MINER);
+                        })
                         .thenWaitUntil(() -> test.assertTrue(sessions.body(MINER).isPresent(), "Joining lead"))
                         .thenExecuteAfter(3, () -> {
                             // The first available worker samples the vein only after the offline worker's share.
@@ -91,7 +94,8 @@ public final class ReservationTest {
                             command("MB-Mate,MB-Lead {mine iron 2}", 0);
                             test.assertTrue(first.pending().filter(pending::equals).isPresent()
                                     && !attempts.getLast().isCancelled(), "Lost harmless request " + owner.message);
-                            test.assertTrue(owner.message.contains("MB-Lead · No ore assigned."), owner.message);
+                            test.assertTrue(first.active().isEmpty() && sessions.reservations().size() == 0,
+                                    "Offline teammate caused a partial order");
                             owner.fixture.joinActive(NOVA);
                             command("all {stop}", 1);
                         })
@@ -100,7 +104,7 @@ public final class ReservationTest {
     }
 
     private void command(String order, int expected) {
-        test.assertValueEqual(AiCommand.dispatch(owner.player, order), expected, order + " -> " + owner.message);
+        test.assertValueEqual(DelayedPlanTest.ticketOrFixed(owner, order), expected, order + " -> " + owner.message);
     }
 
     private void reassignSameOre(SessionManager sessions, BlockPos ore, BlockPos other) {
@@ -125,10 +129,13 @@ public final class ReservationTest {
 
         owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(other));
         command("MB-Lead {mine iron 1}", 1);
+        var original = lead.active().orElseThrow();
         owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore));
         command(withoutMate, 0);
-        test.assertTrue(owner.message.lines().anyMatch(line -> line.startsWith("MB-Lead")
-                && line.contains("reserved") && line.contains("stopped")), owner.message);
+        test.assertTrue(lead.isCurrent(original) && sessions.reservations().owns(original, other)
+                && sessions.reservations().owns(holder, ore), "An offline teammate cancelled an existing task");
+        // Exercise the reservation collision separately, with only online participants.
+        command("MB-Lead {mine iron 1}", 0);
         test.assertTrue(lead.active().isEmpty() && sessions.reservations().owns(holder, ore)
                 && sessions.reservations().size() == 1, "Released the wrong claim");
 

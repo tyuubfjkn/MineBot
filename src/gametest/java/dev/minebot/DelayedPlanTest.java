@@ -4,11 +4,13 @@ import dev.minebot.OverheadTest.Viewer;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.command.AiCommand;
+import dev.minebot.command.Envelope;
 import dev.minebot.fixtures.EnglishCases;
 import dev.minebot.model.IntentInput;
 import dev.minebot.model.RetryFixture;
 import dev.minebot.task.Step;
 import dev.minebot.task.TaskSlot;
+import dev.minebot.team.Dispatcher;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -20,6 +22,7 @@ import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
@@ -58,6 +61,58 @@ public final class DelayedPlanTest {
         var result = new CompletableFuture<String>();
         attempts.add(result);
         return result;
+    }
+
+    /**
+     * Exercise the 0.2 ticket API directly for its reservation, race and delivery regressions.
+     * The real /ai entry is migration-only. EnglishTripTest uses the live /minebot talk path.
+     */
+    static int ticketOrFixed(Viewer viewer, String tail) {
+        var source = viewer.player;
+        var owner = source.getUUID();
+        var manager = MineBot.sessions(source.level().getServer()).orElseThrow();
+        var envelope = Envelope.parse(tail);
+        if (envelope.message().matches("[a-z]+")) return AiCommand.dispatch(source, tail);
+        try {
+            var ids = manager.registry().resolve(owner, envelope.selector());
+            var input = Dispatcher.input(manager.registry(), owner, ids, envelope.message());
+            if (input.requiresClarification()) return AiCommand.dispatch(source, tail);
+            var receipts = new ArrayList<String>();
+            int holds = 0;
+            boolean accepted = false;
+            for (int i = 0; i < ids.size(); ++i) {
+                var local = input.local("b" + (i + 1));
+                if (local.isEmpty()) continue;
+                holds++;
+                var id = ids.get(i);
+                var slot = manager.task(id).orElse(null);
+                if (slot == null) {
+                    receipts.add("Companion is offline.");
+                    continue;
+                }
+                switch (local.get().action()) {
+                    case "stop" -> manager.stop(owner, id);
+                    case "wait" -> manager.waitHere(owner, id);
+                }
+                receipts.add(slot.status() + manager.requests().status(slot));
+                accepted = true;
+            }
+            if (holds < ids.size()) {
+                try {
+                    var tickets = new Dispatcher(manager).dispatch(owner, ids, input);
+                    tickets.keySet().forEach(id -> receipts.add(manager.registry().displayName(owner, id)
+                            + " · " + manager.task(id).orElseThrow().status()));
+                    accepted = true;
+                } catch (IllegalArgumentException denied) {
+                    receipts.add(denied.getMessage());
+                }
+            }
+            source.sendSystemMessage(Component.literal(String.join("\n", receipts)));
+            return accepted ? 1 : 0;
+        } catch (IllegalArgumentException denied) {
+            source.sendSystemMessage(Component.literal(denied.getMessage()));
+            return 0;
+        }
     }
 
     @GameTest(environment = "minebot-gametest:delayed", maxTicks = 400)
@@ -106,7 +161,7 @@ public final class DelayedPlanTest {
     }
 
     private void command(String action, int expected) {
-        var result = AiCommand.dispatch(owner.player, name + " {" + action + "}");
+        var result = ticketOrFixed(owner, name + " {" + action + "}");
         test.assertValueEqual(result, expected, action + " -> " + owner.message);
     }
 
@@ -187,6 +242,8 @@ public final class DelayedPlanTest {
     private void exercise() {
         slot = manager.task(ID).orElseThrow();
         test.assertValueEqual(AiCommand.dispatch(guest.player, name + " {Please follow me.}"), 0, "Wrong issuer");
+        test.assertValueEqual(AiCommand.dispatch(owner.player, name + " {Please follow me.}"), 0, "Legacy migration");
+        test.assertTrue(owner.message.contains("/minebot talk MB-Delay Please follow me."), owner.message);
         for (String invalid : List.of("mine iron 99", "follow typo", "Don't stop", "Stop after mining"))
             command(invalid, 0);
         command("wait", 1);

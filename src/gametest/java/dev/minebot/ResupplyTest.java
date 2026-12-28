@@ -117,7 +117,7 @@ public final class ResupplyTest {
         int before = owner.literals.size(), other = visitor.literals.size();
         test.startSequence().thenExecuteAfter(12, () -> {
             test.assertValueEqual(owner.literals.size() - before, 1, "Expected one Ready prompt");
-            test.assertTrue(owner.literals.getLast().contains("/ai MB-Pack {resume}"), "Wrong alias");
+            test.assertTrue(owner.literals.getLast().contains("/minebot resume MB-Pack"), "Wrong alias");
             test.assertValueEqual(visitor.literals.size(), other, "Leaked Ready prompt");
             test.assertTrue(visitor.text.endsWith("Ready"), "Expected Ready, got " + visitor.text);
             test.assertValueEqual(slot.outcome().state(), State.BLOCKED, "Auto-started");
@@ -146,7 +146,7 @@ public final class ResupplyTest {
             inv.setItem(1, ItemStack.EMPTY);
         }).thenExecuteAfter(6, () -> {
             test.assertValueEqual(owner.literals.size() - before, 1, "Missing first mining Ready");
-            test.assertTrue(owner.literals.getLast().contains("/ai MB-Pack {resume}"), "Missing resume prompt");
+            test.assertTrue(owner.literals.getLast().contains("/minebot resume MB-Pack"), "Missing resume prompt");
             inv.setItem(0, new ItemStack(Items.WOODEN_PICKAXE));
         }).thenExecuteAfter(6, () -> {
             test.assertValueEqual(owner.literals.size() - before, 2, "Expected new mining request");
@@ -155,7 +155,7 @@ public final class ResupplyTest {
         }).thenExecuteAfter(12, () -> {
             test.assertTrue(visitor.text.endsWith("Ready"), "Missing second overhead Ready");
             test.assertValueEqual(owner.literals.size() - before, 3, "Expected one more private Ready");
-            test.assertTrue(owner.literals.getLast().contains("/ai MB-Pack {resume}"), "Missing second resume prompt");
+            test.assertTrue(owner.literals.getLast().contains("/minebot resume MB-Pack"), "Missing second resume prompt");
             inv.setItem(0, ItemStack.EMPTY);
         }).thenExecuteAfter(6, () -> {
             inv.setItem(0, new ItemStack(Items.STONE_PICKAXE));

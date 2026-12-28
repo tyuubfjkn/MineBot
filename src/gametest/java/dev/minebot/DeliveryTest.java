@@ -93,7 +93,7 @@ public final class DeliveryTest {
                     bot.snapTo(Vec3.atBottomCenterOf(feet.east(4).south(4)), 0, 0);
                     bot.setOnGround(true);
                     test.assertTrue(bot.distanceToSqr(owner.player) > 12.25, "Expected a distant issuer");
-                    test.assertValueEqual(AiCommand.dispatch(owner.player,
+                    test.assertValueEqual(DelayedPlanTest.ticketOrFixed(owner,
                             "MB-Give {Come back and give me the drops.}"), 1, owner.message);
                     var ticket = slot.pending().orElseThrow();
                     test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {mine iron 99}"), 0, "Bad syntax");
@@ -103,14 +103,14 @@ public final class DeliveryTest {
                     test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {mine iron 1}"), 0, "No ore");
                     test.assertTrue(slot.pending().isEmpty() && attempts.getLast().isCancelled()
                             && owner.message.contains("stopped"), "Retained unsafe delivery " + owner.message);
-                    test.assertValueEqual(AiCommand.dispatch(owner.player,
+                    test.assertValueEqual(DelayedPlanTest.ticketOrFixed(owner,
                             "MB-Give {Come back and give me the drops.}"), 1, owner.message);
                     attempts.getLast().complete("""
                             {"plans":{"b1":[{"action":"return_to_owner","target":"owner","count":0},
                             {"action":"deliver","target":"owner","count":0}]}}""");
                     manager.requests().tick();
                     test.assertValueEqual(slot.plan().size(), 2, "Couldn't return for handoff");
-                    test.assertValueEqual(AiCommand.dispatch(owner.player,
+                    test.assertValueEqual(DelayedPlanTest.ticketOrFixed(owner,
                             "MB-Give {Build a one-block bridge.}"), 0, "No edge");
                     test.assertTrue(slot.active().isEmpty() && owner.message.contains("stopped"), owner.message);
                     bot.snapTo(pickup, 0, 0);
@@ -142,7 +142,7 @@ public final class DeliveryTest {
                             .stream().mapToInt(item -> item.getItem().getCount()).sum();
                     test.assertValueEqual(tossed, 2, slot.status());
                     test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 0, "Replay");
-                    test.assertValueEqual(AiCommand.dispatch(owner.player,
+                    test.assertValueEqual(DelayedPlanTest.ticketOrFixed(owner,
                             "MB-Give {Give me the drops.}"), 0, "Paid replay");
                     test.assertValueEqual(attempts.size(), 2, "Submitted rejected handoff");
                 }).thenExecuteAfter(2, () ->
@@ -178,7 +178,7 @@ public final class DeliveryTest {
                     owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(next));
                     for (var reply : List.of("{\"plans\":{}}", """
                             {"plans":{"b1":[{"action":"clarify","target":"self","count":0}]}}""")) {
-                        test.assertValueEqual(AiCommand.dispatch(owner.player, order), 1, owner.message);
+                        test.assertValueEqual(DelayedPlanTest.ticketOrFixed(owner, order), 1, owner.message);
                         attempts.getLast().complete(reply);
                         manager.requests().tick();
                         test.assertTrue(slot.pending().isEmpty() && slot.active().isEmpty(), slot.status());
@@ -188,7 +188,7 @@ public final class DeliveryTest {
                     bot.snapTo(Vec3.atBottomCenterOf(root.east(2).south()), 0, 0);
                     bot.setOnGround(true);
                     test.assertTrue(bot.distanceToSqr(owner.player) > 12.25, "Already home");
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, order), 1, owner.message);
+                    test.assertValueEqual(DelayedPlanTest.ticketOrFixed(owner, order), 1, owner.message);
                     attempts.getLast().complete("""
                             {"plans":{"b1":[{"action":"return_to_owner","target":"owner","count":0},
                             {"action":"mine_iron","target":"pointed","count":1}]}}""");

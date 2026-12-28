@@ -30,7 +30,7 @@ public final class EnglishTripTest {
     private ServerPlayer bot;
     private TaskSlot slot;
     private BlockPos ore, other;
-    private int previousCalls;
+    private int previousCalls, previousTrips;
 
     @GameTest(environment = "minebot-gametest:english", maxTicks = 2000)
     public void oneRequestPerTrip(GameTestHelper test) throws ReflectiveOperationException {
@@ -78,8 +78,8 @@ public final class EnglishTripTest {
                     .thenExecuteAfter(3, () -> {
                         slot = manager.task(ID).orElseThrow();
                         bot = manager.body(ID).orElseThrow();
-                        send("MB-Trip {mine iron 99}");
-                        send("MB-Trip {" + EnglishCases.ORDER);
+                        send("mine MB-Trip iron 99");
+                        send("talk MB-Trip");
                         test.assertValueEqual(model.calls(), 0, "Invalid order reached the model");
                     });
             trip(seq, false);
@@ -88,21 +88,25 @@ public final class EnglishTripTest {
             interrupted(seq, false);
             seq.thenExecute(() -> {
                 var s = manager.stats().snapshot();
-                test.assertValueEqual(s.commands(), 13L, "All commands including queries and rejected syntax");
-                for (var counts : List.of(s.orders(), s.requests())) {
-                    test.assertValueEqual(counts.attempts(), 4L, "One attempt per trip");
-                    test.assertValueEqual(counts.successes(), 2L, "Two completed trips");
-                    test.assertValueEqual(counts.cancellations(), 1L, "Stopped before reply");
-                    test.assertValueEqual(counts.failures(), 1L, "Original vein lost");
-                }
+                test.assertTrue(s.commands() >= 11, "Accepted commands including status queries");
+                test.assertValueEqual(model.trips(), 4, "Initial requests");
+                test.assertValueEqual(model.completions(), 2, "Two completed trips");
+                test.assertTrue(model.calls() >= 7, "Missing periodic and end-of-plan updates");
+                test.assertValueEqual(s.orders().attempts(), 2L, "Only installed plans are Runner orders");
+                test.assertValueEqual(s.orders().successes(), 2L, "Both mining trips completed");
+                test.assertValueEqual(s.requests().attempts(), (long) model.calls(), "Each decision counted once");
+                test.assertValueEqual(s.requests().pending(), 0L, "Open requests");
+                test.assertValueEqual(s.requests().cancellations(), 1L, "Stopped before reply");
+                test.assertValueEqual(s.requests().failures(), 1L, "Original vein lost");
                 test.assertValueEqual(s.transports().attempts(), 0L, "In-process model used HTTP");
                 test.assertValueEqual(s.modelNanos().total(), 3L, "Missing replies");
                 test.assertValueEqual(s.firstActionNanos().total(), 2L, "Expected two first inputs");
-                test.assertValueEqual(s.endNanos().total(), 4L, "Missing terminal samples");
+                test.assertValueEqual(s.endNanos().total(), 2L, "Missing terminal samples");
                 test.assertTrue(s.tickNanos().total() >= 400 && s.tickNanos().percentile(.95) > 0,
                         "No real server tick timings");
-                test.assertTrue(s.runnerNanos().total() >= 400 && s.runnerNanos().percentile(.95) > 0,
-                        "Missing actor samples");
+                test.assertTrue(s.runnerNanos().total() > 0 && s.runnerNanos().percentile(.95) > 0
+                                && s.tickNanos().total() - s.runnerNanos().total() >= 390,
+                        "Missing actor samples or work continued during a delayed decision");
                 test.assertTrue(s.pathBacklog().total() >= 400, "Missing search backlog samples");
             });
             seq.thenSucceed();
@@ -111,7 +115,7 @@ public final class EnglishTripTest {
 
     private void send(String tail) {
         test.getLevel().getServer().getCommands().performPrefixedCommand(
-                owner.player.createCommandSourceStack(), "/ai " + tail);
+                owner.player.createCommandSourceStack(), "/minebot " + tail);
     }
 
     private List<BlockPos> vein(BlockPos center) {
@@ -120,6 +124,7 @@ public final class EnglishTripTest {
 
     private void begin() {
         previousCalls = model.calls();
+        previousTrips = model.trips();
         bot.snapTo(Vec3.atBottomCenterOf(ore.north(3)), 0, 0);
         bot.setOnGround(true);
         bot.getInventory().clearContent();
@@ -129,15 +134,15 @@ public final class EnglishTripTest {
         for (var center : List.of(ore, other))
             for (var p : vein(center)) bot.level().setBlockAndUpdate(p, Blocks.IRON_ORE.defaultBlockState());
         owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore));
-        send("MB-Trip {" + EnglishCases.ORDER + "}");
-        test.assertTrue(slot.pending().isPresent() && owner.message.contains("pending"), owner.message);
+        send("talk MB-Trip " + EnglishCases.ORDER);
+        test.assertTrue(slot.active().isEmpty() && owner.message.contains("Received"), owner.message);
         test.assertValueEqual(model.calls() - previousCalls, 1, "Initial model calls");
     }
 
     private void checkOtherVein() {
         long wrongTargets = vein(other).stream().filter(p -> !bot.level().getBlockState(p).is(Blocks.IRON_ORE)).count();
         test.assertValueEqual(wrongTargets, 0L, "Mined a new target");
-        test.assertValueEqual(model.calls() - previousCalls, 1, "Calls per trip");
+        test.assertValueEqual(model.trips() - previousTrips, 1, "Restarted the trip");
     }
 
     private void trip(GameTestSequence seq, boolean busy) {
@@ -150,7 +155,7 @@ public final class EnglishTripTest {
                     owner.fixture.defer(mob::discard);
                     owner.player.snapTo(Vec3.atBottomCenterOf(ore.north(3 + step).west(2)), 0, 0);
                     int before = owner.messages;
-                    send("MB-Trip {status}");
+                    send("status MB-Trip");
                     test.assertTrue(owner.messages > before && owner.message.contains("pending"), owner.message);
                 });
             }
@@ -159,6 +164,7 @@ public final class EnglishTripTest {
             owner.player.snapTo(Vec3.atBottomCenterOf(ore.north(8)), 0, 0);
             owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(other));
             test.assertValueEqual(bot.getMainHandItem().getDamageValue(), 0, "Mined before reply");
+            test.assertValueEqual(model.calls() - previousCalls, 1, "Overlapping transport");
             test.assertTrue(model.reply() && slot.active().isEmpty(), "Executed in callback");
         }).thenExecuteAfter(1, () -> {
             test.assertValueEqual(slot.plan().size(), 3, owner.message);
@@ -186,15 +192,16 @@ public final class EnglishTripTest {
         seq.thenExecute(this::begin).thenExecuteAfter(8, () -> {
             owner.player.snapTo(Vec3.atBottomCenterOf(ore.north(8)), 0, 0);
             owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(other));
-            if (stop) send("MB-Trip {stop}");
+            if (stop) send("stop MB-Trip");
             else bot.level().removeBlock(ore, false);
             test.assertValueEqual(model.reply(), !stop, "Request cancellation");
         }).thenExecuteAfter(30, () -> {
             test.assertTrue(slot.active().isEmpty() && slot.pending().isEmpty(), slot.status());
             if (!stop) {
                 int before = owner.messages;
-                send("MB-Trip {Why did you stop?}");
-                test.assertTrue(owner.messages > before && owner.message.contains("original target"), owner.message);
+                test.assertTrue(owner.literals.stream().anyMatch(s -> s.contains("target")), owner.message);
+                send("status MB-Trip");
+                test.assertTrue(owner.messages > before && !owner.message.contains("pending"), owner.message);
             }
             for (var p : vein(ore))
                 test.assertValueEqual(bot.level().getBlockState(p).is(Blocks.IRON_ORE), stop || !p.equals(ore), "Ore");

@@ -360,7 +360,7 @@ public final class BridgeTest {
                         test.assertTrue(owner.message.contains("3 cobblestone")
                                 && owner.message.contains(lip.east(3).toShortString())
                                 && owner.message.contains(lip.east(5).toShortString())
-                                && owner.message.contains("/ai MB-Span {confirm}"), owner.message);
+                                && owner.message.contains("/minebot confirm MB-Span"), owner.message);
                     }).thenExecuteAfter(15, () -> {
                         check(2, 3);
                         command(test, owner, "confirm", 1);
