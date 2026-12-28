@@ -77,8 +77,10 @@
 原房主用 `/minebot model setup` 打开本机窗口，填写可信的完整 HTTPS 接口地址、模型标识、密钥和会话次数上限。只在遮罩框输入密钥。点「核对目标」，逐页确认后点「确认并启用」。`/minebot model status` 查用量，`/minebot model test` 可选且可能收费。
 
 ```text
-/minebot talk Atlas 你有能挖铁的镐吗？
+/minebot talk Atlas 你有镐吗？
 ```
+
+**只查伙伴状态时请用 `/minebot status Atlas`。** `talk` 让模型自行判断是否行动，含有施工意图的问句可能被误解成任务。想先关闭单机施工权限，可用 `/minebot work off`。
 
 `talk` 的正文和现场摘要会发送给所选服务商。任务期间默认每 10 秒更新，还可能因现场变化、后续步骤和重试增加请求。设置 `/minebot model limit 5` 可把本次会话总上限改成 5，已用次数保留。`/minebot model off` 停用连接并终止相关 AI 任务，已经发送的请求仍可能收费。详见[模型设置与费用](../api-key.md)。
 

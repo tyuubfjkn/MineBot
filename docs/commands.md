@@ -81,7 +81,7 @@
 
 | 指令 | 作用 |
 | --- | --- |
-| `/minebot talk Atlas 你有能挖铁的镐吗？` | 问当前情况。收到追问时，用相同名单再发一句 `talk` |
+| `/minebot talk Atlas 你有镐吗？` | 问当前情况。收到追问时，用相同名单再发一句 `talk` |
 | `/minebot talk Atlas 挖三块铁矿，把捡到的矿物带给我。` | 先授权并对准矿脉。模型可分步安排采集、返回和交货 |
 | `/minebot talk Atlas,Nova Follow me.` | 两人共享一轮决策。只想让两人跟随可直接用 `/minebot follow Atlas,Nova` |
 | `/minebot model setup` | 原房主打开本机设置窗。只在遮罩输入框填写密钥 |
