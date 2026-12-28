@@ -5,6 +5,20 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class AgentIntentTest {
+    @Test void unrelatedObjectsAndPersonalFactsCannotGrantQuantity() {
+        for (String text : List.of("我有八个苹果，帮我挖铁", "I am level 8. Mine iron.",
+                "I am level 8, build a bridge.", "我有五个苹果搭桥", "昨天挖矿，今天我有八个苹果",
+                "我有八个铁镐，帮我挖铁", "I have eight iron picks. Mine iron.",
+                "I have eight iron blocks. Mine iron.", "我已有八块铁矿，请继续挖铁。",
+                "I have eight blocks of dirt, mine iron.", "我有八块面包帮我挖矿", "我有八个苹果，帮我挖三块铁矿")) {
+            var cap = WorkLimits.parse(text);
+            assertTrue(cap.iron() + cap.bridge() <= 1, text);
+        }
+        assertEquals(3, WorkLimits.parse("把那三块挖了送过来").iron());
+        assertEquals(3, WorkLimits.parse("I have a pickaxe. Please mine three iron blocks.").iron());
+        assertEquals(3, WorkLimits.parse("Mine three blocks from this iron vein, then come back and give me the drops.").iron());
+    }
+
     @Test void semanticDecisionsStayWithTheModelWithinAnIndependentFiniteBound() {
         for (var text : List.of("挖两块", "这里能挖２块吗？", "挖二块铁矿", "采集2个铁矿", "帮忙挖兩塊鐵礦",
                 "Please bring two iron ore blocks", "mine 2", "dig out two blocks here.")) {

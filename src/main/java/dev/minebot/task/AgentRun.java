@@ -60,7 +60,8 @@ public final class AgentRun {
         Member previous;
         long revision;
         Progress progress = Progress.idle();
-        boolean installed, stalled, rechecking;
+        boolean installed, stalled, rechecking, needsPlan, progressed;
+        int stalls;
 
         Member(BotId id, String role, Run run) {
             this.id = id;
@@ -72,6 +73,27 @@ public final class AgentRun {
             int limit = run.shares.isEmpty() ? run.limits.iron() + run.limits.bridge()
                     : run.shares.getOrDefault(role, 0);
             return Math.max(0, limit - progress.work());
+        }
+
+        /** Retain verified contributions on the run even after an actor leaves or is reassigned. */
+        void record(Progress now) {
+            var previous = progress;
+            run.broken += now.broken() - previous.broken();
+            run.placed += now.placed() - previous.placed();
+            run.collected += now.collected() - previous.collected();
+            run.delivered += now.delivered() - previous.delivered();
+            progressed |= now.work() > previous.work() || now.collected() > previous.collected()
+                    || now.delivered() > previous.delivered();
+            progress = now;
+        }
+
+        boolean stalledThisRound() {
+            if (!installed || progressed || Set.of("follow", "retreat", "hold").contains(progress.action())) {
+                progressed = false;
+                stalls = 0;
+                return false;
+            }
+            return ++stalls >= 3;
         }
     }
 
@@ -88,15 +110,50 @@ public final class AgentRun {
         String question = "";
         Flight flight;
         final long received = System.nanoTime();
-        boolean awaiting, fresh = true, retried, measured, progressed;
-        int stalls;
+        boolean awaiting, fresh = true, retried, measured, deferredQuestion, deliveryRequired, negated;
+        int broken, placed, collected, delivered;
 
         Run(UUID owner, AgentTransport transport, String goal, int interval) {
             this.owner = owner;
             this.transport = transport;
             this.goal = goal;
             this.limits = WorkLimits.parse(goal);
+            this.negated = WorkLimits.negated(goal);
+            this.deliveryRequired = goal.toLowerCase(Locale.ROOT).matches(
+                    ".*(?:deliver|bring me|give me|bring back|带回来|交给|带给|送过来|送给|交付).*");
             clock.interval(interval);
+        }
+
+        void clarify(String answer) {
+            boolean installed = members.values().stream().anyMatch(m -> m.installed);
+            negated |= WorkLimits.negated(answer);
+            var next = negated ? WorkLimits.NONE : limits.clarified(goal, answer, installed);
+            if (installed && (next.iron() != limits.iron() || next.bridge() != limits.bridge() || negated)) {
+                // The existing ticket still authorizes the older amount. It must not be resumed.
+                int left = Math.max(0, next.iron() + next.bridge() - broken - placed);
+                var reduced = new LinkedHashMap<String, Integer>();
+                for (var m : members.values()) {
+                    m.needsPlan = true;
+                    if (shares.isEmpty()) continue;
+                    int count = Math.min(left, m.remaining());
+                    reduced.put(m.role, m.progress.work() + count);
+                    left -= count;
+                }
+                shares = Map.copyOf(reduced);
+            }
+            limits = next;
+            awaiting = false;
+            fresh = true;
+            addUpdate(this, answer);
+            clock.nextSegment();
+        }
+
+        boolean complete(List<Member> eligible) {
+            if (members.size() != eligible.size() || negated
+                    || WorkLimits.mentionsWork(goal) && limits.iron() + limits.bridge() == 0
+                    || broken < limits.iron() || placed < limits.bridge()
+                    || deliveryRequired && (collected == 0 || delivered < collected)) return false;
+            return eligible.stream().allMatch(m -> m.installed && m.progress.phase() == Phase.DONE);
         }
 
         void remember(String event) {
@@ -148,7 +205,7 @@ public final class AgentRun {
         if (m.run.transport.exhausted()) throw new IllegalArgumentException("No model requests left.");
         m.stalled = false;
         m.rechecking = true;
-        m.run.stalls = 0;
+        m.stalls = 0;
         m.run.clock.nextSegment();
         send(m.run);
         return true;
@@ -172,25 +229,15 @@ public final class AgentRun {
         var prior = first == null ? null : first.run;
         boolean answering = prior != null && prior.awaiting && prior.members.keySet().equals(Set.copyOf(targets))
                 && targets.stream().allMatch(id -> current.get(id) == prior.members.get(id));
-        if (answering && prior.members.values().stream().anyMatch(m -> m.installed)) {
-            // A partially executed task keeps its original sample, bound and receipts.
-            prior.awaiting = false;
-            prior.fresh = true;
-            addUpdate(prior, text);
-            prior.clock.nextSegment();
+        if (answering) {
+            // Answering a question cannot silently move the original site, even before the first plan.
+            prior.clarify(text);
             send(prior);
             return "Received.";
         }
 
-        var run = new Run(owner, transport, answering ? prior.goal : text, interval);
-        if (answering) {
-            run.question = prior.question;
-            run.updates.addAll(prior.updates);
-            addUpdate(run, text);
-            var clarified = WorkLimits.parse(text);
-            if (clarified.iron() + clarified.bridge() == 0) clarified = WorkLimits.parse(run.goal + " " + text);
-            run.limits = clarified;
-        } else if (prior != null && prior.members.keySet().equals(Set.copyOf(targets))
+        var run = new Run(owner, transport, text, interval);
+        if (prior != null && prior.members.keySet().equals(Set.copyOf(targets))
                 && targets.stream().allMatch(id -> current.get(id) == prior.members.get(id))) {
             if (prior.question.isEmpty()) run.updates.addAll(prior.updates);
             addUpdate(run, prior.goal);
@@ -314,9 +361,7 @@ public final class AgentRun {
                 continue;
             }
             if (before.equals(now)) continue;
-            member.progress = now;
-            if (now.work() > before.work() || now.collected() > before.collected()
-                    || now.delivered() > before.delivered()) run.progressed = true;
+            member.record(now);
             if (before.phase() == Phase.SUPPLIES) run.clock.event(Event.SUPPLIES_READY);
             if (now.phase() == Phase.SUPPLIES) {
                 member.revision++;
@@ -326,6 +371,10 @@ public final class AgentRun {
             } else if (now.version() != before.version()) {
                 run.remember("step_complete");
             }
+        }
+        if (run.deferredQuestion && run.members.values().stream().allMatch(this::active)) {
+            run.deferredQuestion = false;
+            run.clock.nextSegment();
         }
     }
 
@@ -407,19 +456,25 @@ public final class AgentRun {
         var choice = reply.resultNow();
         Result result = Result.FAILED;
         try {
-            if ((choice.kind() == AgentDecision.Kind.PLAN || choice.kind() == AgentDecision.Kind.CONTINUE)
-                    && stalled(run, eligible, flight.summary)) {
-                for (var member : eligible) {
+            if (choice.kind() == AgentDecision.Kind.PLAN || choice.kind() == AgentDecision.Kind.CONTINUE
+                    || choice.kind() == AgentDecision.Kind.REPLY) {
+                boolean paused = false;
+                for (var iterator = eligible.iterator(); iterator.hasNext();) {
+                    var member = iterator.next();
+                    if (!member.stalledThisRound()) continue;
+                    iterator.remove();
+                    paused = true;
                     member.stalled = true;
                     access.suspend(member.id);
                 }
-                access.tell(run.owner, "Paused after three rounds without progress. Check the site and use /minebot resume <name>.");
-                return;
+                if (paused) access.tell(run.owner,
+                        "Paused after three rounds without progress. Check the site and use /minebot resume <name>.");
+                if (eligible.isEmpty()) return;
             }
             switch (choice.kind()) {
                 case PLAN -> install(run, flight.summary, choice, eligible);
                 case CONTINUE -> {
-                    if (eligible.stream().anyMatch(m -> !m.installed || m.progress.phase() != Phase.RUNNING))
+                    if (eligible.stream().anyMatch(m -> !m.installed || m.needsPlan || m.progress.phase() != Phase.RUNNING))
                         throw new IllegalArgumentException("There is no active step to continue.");
                     for (var m : eligible) {
                         if (m.rechecking && !access.resume(run.id, m.id))
@@ -428,9 +483,23 @@ public final class AgentRun {
                     }
                 }
                 case REPLY -> {
-                    for (var member : eligible) restore(member);
+                    for (var member : eligible) {
+                        if (member.needsPlan || run.negated && !member.installed) retire(member);
+                        else if (!member.installed) restore(member);
+                        else if (member.rechecking) {
+                            if (!access.resume(run.id, member.id)) retire(member);
+                            else member.rechecking = false;
+                        }
+                        // A routine status reply does not replace or end an installed plan.
+                    }
                 }
                 case ASK -> {
+                    if (eligible.size() != run.members.size()) {
+                        // A partial turn cannot put absent members on hold. Re-sample on reunion.
+                        run.deferredQuestion = true;
+                        result = Result.CANCELLED;
+                        return;
+                    }
                     run.awaiting = true;
                     run.question = choice.message();
                     for (var member : eligible) {
@@ -440,9 +509,8 @@ public final class AgentRun {
                 }
                 case FINISH -> {
                     // Only verified world effects can be described as successful work.
-                    boolean partial = eligible.stream().anyMatch(m -> !m.installed || m.progress.phase() != Phase.DONE
-                            || !run.shares.isEmpty() && m.remaining() > 0);
-                    int done = eligible.stream().mapToInt(m -> m.progress.work()).sum();
+                    boolean partial = !run.complete(eligible);
+                    int done = run.broken + run.placed;
                     for (var member : eligible) retire(member);
                     access.tell(run.owner, partial ? "Task ended early. Verified blocks: " + done + "." : "Task complete.");
                 }
@@ -456,25 +524,6 @@ public final class AgentRun {
         } finally {
             stats.requestEnded(result);
         }
-    }
-
-    private static boolean stalled(Run run, List<Member> members, WorldSummary summary) {
-        if (run.progressed) {
-            run.progressed = false;
-            run.stalls = 0;
-            return false;
-        }
-        for (var m : members) {
-            var p = m.progress;
-            var before = summary.actors().get(m.role);
-            if (!m.installed || Set.of("follow", "retreat", "hold").contains(p.action())
-                    || p.broken() > before.broken() || p.placed() > before.placed()
-                    || p.collected() > before.collected() || p.delivered() > before.delivered()) {
-                run.stalls = 0;
-                return false;
-            }
-        }
-        return ++run.stalls >= 3;
     }
 
     private void install(Run run, WorldSummary summary, AgentDecision decision, List<Member> members) {
@@ -498,7 +547,9 @@ public final class AgentRun {
             }
             m.installed = true;
             m.rechecking = false;
-            m.progress = access.progress(run.id, m.id);
+            m.needsPlan = false;
+            run.deliveryRequired |= plans.get(m.id).stream().anyMatch(s -> s.action().equals("deliver"));
+            m.record(access.progress(run.id, m.id));
         }
         if (firstWork && run.limits.defaulted())
             access.tell(run.owner, "No quantity given. The limit for this task is one block.");

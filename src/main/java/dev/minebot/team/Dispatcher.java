@@ -53,8 +53,13 @@ public final class Dispatcher {
                 if (--left == 0) break;
             }
         }
-        if (choice.total() > 0 && left > 0 && requested.size() == 1)
-            shares.merge(requested.keySet().iterator().next(), left, Integer::sum);
+        // A step can be shorter than the declared task. Reserve later work in stable role order.
+        while (choice.total() > 0 && left > 0) {
+            for (var role : requested.keySet()) {
+                shares.merge(role, 1, Integer::sum);
+                if (--left == 0) break;
+            }
+        }
         return Map.copyOf(shares);
     }
 

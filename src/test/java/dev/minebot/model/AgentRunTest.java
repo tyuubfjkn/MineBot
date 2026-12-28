@@ -33,6 +33,7 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
     private final RunStats stats = new RunStats();
     private final AgentRun agent = new AgentRun(this, () -> this, stats);
     private int ore = 8, bridge = 5;
+    private int captures;
     private boolean capacity = true, exhausted, failInstall, failResume;
 
     @Override public boolean allowed(UUID owner) { return OWNER.equals(owner); }
@@ -47,7 +48,10 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
     }
 
     @Override public boolean valid(UUID owner, BotId id) { return OWNER.equals(owner) && !denied.contains(id); }
-    @Override public void capture(UUID run, UUID owner, BotId id) { assertTrue(valid(owner, id)); }
+    @Override public void capture(UUID run, UUID owner, BotId id) {
+        assertTrue(valid(owner, id));
+        captures++;
+    }
     @Override public WorldSummary.Actor observe(UUID run, BotId id) {
         return new WorldSummary.Actor(18, 20, true, 12, 5, true, ore, bridge, List.of());
     }
@@ -143,6 +147,7 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
         assertEquals(1, sent.size());
         assertFalse(agent.status(A).isEmpty());
         talk("两块就好");
+        assertEquals(1, captures, "The quantity answer must not sample a different site");
         assertEquals("把那几块铁矿挖了", sent.getLast().goal());
         assertEquals(List.of("两块就好"), sent.getLast().corrections());
         assertEquals("挖几块？", sent.getLast().question());
@@ -155,6 +160,183 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
         assertEquals(3, sent.size());
         assertTrue(messages.contains("你好！"));
         assertTrue(jobs.isEmpty());
+    }
+
+    @Test void correctionAfterInstalledQuestionCannotRestartOriginalAmount() {
+        talk("挖三块铁矿");
+        reply(plan(mine(3)));
+        ticks(199);
+        reply(ASK);
+        talk("不要再挖");
+        assertEquals(0, sent.getLast().limits().iron());
+        reply(CONTINUE);
+        assertTrue(jobs.isEmpty());
+        assertEquals(1, installs.size());
+
+        talk("挖三块铁矿");
+        reply(plan(mine(3)));
+        progress.put(A, new Progress(1, Phase.RUNNING, "mine_iron", 1, 0, 1, 0));
+        ticks(199);
+        reply(ASK);
+        talk("只挖两块");
+        assertEquals(1, sent.getLast().actors().get("b1").remaining());
+        reply(plan(mine(3)));
+        assertEquals(1, installs.getLast().get(A).getFirst().count());
+        ticks(199);
+        reply(ASK);
+        talk("一块就行");
+        reply(CONTINUE);
+        assertTrue(jobs.isEmpty());
+    }
+
+    @Test void aPartialGroupQuestionCannotFreezeSomeoneOutsideTheTurn() {
+        agent.talk(OWNER, BOTH, "挖三块铁矿");
+        reply(plan(mine(3)));
+        progress.put(B, new Progress(1, Phase.SUPPLIES, "mine_iron", 0, 0, 0, 0));
+        ticks(199);
+        assertEquals(Set.of("b1"), sent.getLast().actors().keySet());
+        reply(ASK);
+        assertFalse(agent.suspended(B));
+        assertFalse(agent.suspended(A));
+        progress.put(B, new Progress(2, Phase.RUNNING, "mine_iron", 0, 0, 0, 0));
+        agent.tick();
+        assertEquals(Set.of("b1", "b2"), sent.getLast().actors().keySet());
+        reply(CONTINUE);
+        assertEquals(1, installs.size());
+    }
+
+    @Test void interruptedRoleIgnoresAnOldAskEvenAfterItsConversationEnds() {
+        agent.talk(OWNER, BOTH, "跟我走");
+        reply(plan(FOLLOW));
+        ticks(199);
+        var oldTurn = pending.getLast();
+        agent.talk(OWNER, List.of(B), "刚才怎么样？");
+        oldTurn.complete(new PlanCodec().decision(ASK, Set.of("b1","b2")));
+        agent.tick();
+        assertFalse(agent.suspended(A));
+        assertTrue(agent.suspended(B));
+        reply(REPLY);
+        assertFalse(agent.suspended(B));
+        assertFalse(messages.contains("挖几块？"));
+        agent.tick();
+        assertEquals(Set.of("b1", "b2"), sent.getLast().actors().keySet());
+        reply(CONTINUE);
+        assertEquals(1, installs.size());
+    }
+
+    @Test void blockedOrRevokedSamplesNeverResurrectOnAQuantityAnswer() {
+        talk("帮我挖点矿");
+        reply(ASK);
+        ore = 0;
+        talk("两块就好");
+        assertEquals(1, captures);
+        assertEquals(0, sent.getLast().actors().get("b1").actor().iron());
+        ore = 4;
+        reply(plan(mine(2)));
+        assertTrue(jobs.isEmpty());
+        assertTrue(installs.isEmpty());
+        talk("帮我挖点铁矿");
+        reply(ASK);
+        talk("不要再挖");
+        reply(ASK);
+        talk("2");
+        reply(plan(mine(2)));
+        assertTrue(installs.isEmpty());
+    }
+
+    @Test void aMessageAfterReducingWorkCannotReleaseTheOldTicket() {
+        talk("mine three iron blocks");
+        reply(plan(mine(3)));
+        ticks(199);
+        reply(ASK);
+        talk("only two");
+        assertEquals(2, sent.getLast().actors().get("b1").remaining());
+        reply(REPLY);
+        assertTrue(jobs.isEmpty());
+        assertEquals(1, installs.size());
+    }
+
+    @Test void verifiedWorkStillRequiresARequestedDelivery() {
+        talk("Mine three iron ore and bring me the drops");
+        reply(plan(mine(3)));
+        progress.put(A, new Progress(2, Phase.DONE, "", 3, 0, 2, 0));
+        agent.tick();
+        reply(FINISH);
+        assertTrue(messages.getLast().contains("Verified blocks: 3"), messages.toString());
+    }
+
+    @Test void arbitraryWaitingDoesNotSatisfyAnUnresolvedRequest() {
+        talk("挖两块还是三块铁矿？");
+        reply(plan("{\"action\":\"hold\",\"target\":\"self\",\"count\":2}"));
+        progress.put(A, new Progress(2, Phase.DONE, "", 0, 0, 0, 0));
+        agent.tick();
+        reply(FINISH);
+        assertTrue(messages.getLast().contains("Verified blocks: 0"), messages.toString());
+    }
+
+    @Test void followingActorDoesNotHideStalledMinerOrLoseItsPlan() {
+        agent.talk(OWNER, BOTH, "挖三块铁矿");
+        reply("{\"decision\":\"plan\",\"plans\":{\"b1\":[" + mine(3) + "],\"b2\":[" + FOLLOW + "]}}");
+        for (int i = 0; i < 3; i++) {
+            ticks(199);
+            reply(CONTINUE);
+        }
+        assertTrue(agent.suspended(A));
+        assertFalse(agent.suspended(B));
+        ticks(199);
+        assertEquals(Set.of("b2"), sent.getLast().actors().keySet());
+        reply(REPLY);
+        assertEquals(Set.of(A, B), jobs.keySet());
+        assertEquals(1, installs.size());
+    }
+
+    @Test void routineReplyIsOnlyAPrivateMessageAndDoesNotEndFollowing() {
+        talk("Follow me");
+        reply(plan(FOLLOW));
+        ticks(199);
+        reply(REPLY);
+        assertEquals(Set.of(A), jobs.keySet());
+        assertEquals("你好！", messages.getLast());
+        ticks(199);
+        reply(CONTINUE);
+        assertEquals(1, installs.size());
+    }
+
+    @Test void finishingAHoldCannotClaimToHaveMinedAnything() {
+        talk("挖三块铁矿");
+        reply(plan("{\"action\":\"hold\",\"target\":\"self\",\"count\":2}"));
+        progress.put(A, new Progress(2, Phase.DONE, "", 0, 0, 0, 0));
+        agent.tick();
+        reply(FINISH);
+        assertTrue(messages.getLast().contains("Verified blocks: 0"), messages.toString());
+    }
+
+    @Test void finishedTeammateCannotClaimTheStoppedActorsObligation() {
+        agent.talk(OWNER, BOTH, "挖三块铁矿");
+        reply(plan(mine(3)));
+        agent.cancel(B);
+        progress.put(A, new Progress(2, Phase.DONE, "", 2, 0, 2, 0));
+        agent.tick();
+        reply(FINISH);
+        assertTrue(messages.getLast().contains("Verified blocks: 2"), messages.toString());
+    }
+
+    @Test void declaredTotalSurvivesShortSegmentsAndVerifiedResultsSurviveDeparture() {
+        agent.talk(OWNER, BOTH, "挖三块铁矿");
+        reply(plan(mine(1)).replace("\"plans\"", "\"total\":3,\"plans\""));
+        assertEquals(1, installs.getFirst().get(A).getFirst().count());
+        assertEquals(1, installs.getFirst().get(B).getFirst().count());
+        progress.put(B, new Progress(2, Phase.DONE, "", 1, 0, 1, 0));
+        progress.put(A, new Progress(2, Phase.DONE, "", 1, 0, 1, 0));
+        agent.tick();
+        assertEquals(1, sent.getLast().actors().get("b1").remaining());
+        assertEquals(0, sent.getLast().actors().get("b2").remaining());
+        agent.cancel(B);
+        reply(plan(mine(1)));
+        progress.put(A, new Progress(4, Phase.DONE, "", 2, 0, 2, 0));
+        agent.tick();
+        reply(FINISH);
+        assertEquals("Task complete.", messages.getLast());
     }
 
     @Test void boundedTeamShareCannotBeReallocatedAfterStopOrProgress() {
