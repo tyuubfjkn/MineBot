@@ -7,6 +7,7 @@ import dev.minebot.command.AiCommand;
 import dev.minebot.survival.Needs;
 import dev.minebot.task.Outcome;
 import dev.minebot.task.TaskSlot;
+import dev.minebot.world.ActionGuard;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -31,6 +32,7 @@ import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
@@ -43,13 +45,18 @@ public final class MineIronTest {
 
     @GameTest(environment = "minebot-gametest:mining", maxTicks = 1200)
     public void neverHitCrossingPlayer(GameTestHelper test) throws ReflectiveOperationException {
+        test.assertFalse(test.getLevel().getGameRules().get(GameRules.SPAWN_MOBS),
+                "Natural spawning must be disabled when testing a specific mining hazard");
         var server = test.getLevel().getServer();
         server.setUsesAuthentication(true);
         server.setUsingWhitelist(true);
         server.setEnforceWhitelist(true);
+        // Earlier batches share this flat world. Even the deepest shaft must stay out of
+        // sight range of ground mobs that were already present before the rule changed.
+        int floorY = 23;
         for (int x = 0; x <= 4; x++)
-            for (int z = 0; z <= 4; z++) test.setBlock(x, 10, z, Blocks.STONE);
-        var feet = test.absolutePos(new BlockPos(0, 11, 0)).immutable();
+            for (int z = 0; z <= 4; z++) test.setBlock(x, floorY, z, Blocks.STONE);
+        var feet = test.absolutePos(new BlockPos(0, floorY + 1, 0)).immutable();
         var camp = feet.east(2);
         var owner = new OverheadTest.Viewer(test, feet, "Miner");
         var other = new OverheadTest.Viewer(test, feet.east(4), "Bystander");
@@ -319,6 +326,7 @@ public final class MineIronTest {
                 if (shaft.motion() == Motion.DIAGONAL) other.player.setDeltaMovement(-.18, 0, -.18);
                 else other.player.setDeltaMovement(shaft.motion() == Motion.WALK_IN ? -0.4 : 0, 0, 0);
                 test.assertValueEqual(bot.hasLineOfSight(other.player), !wall.equals(shaft.barrier()), shaft.name());
+                test.assertFalse(ActionGuard.visibleHostile(bot), shaft.name() + " has an unrelated hostile near the shaft");
                 issue.run();
                 if (cleared) {
                     // Leave only the issue-time risk, then cross the radius before its warning is sent.
