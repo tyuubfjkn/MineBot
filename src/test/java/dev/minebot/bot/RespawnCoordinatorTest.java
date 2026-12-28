@@ -140,6 +140,8 @@ class RespawnCoordinatorTest {
             var coordinator = coordinator(new RespawnCoordinator.Snapshot(Map.of(binding, state)));
             coordinator.tick();
             assertFalse(coordinator.waiting(id));
+            assertEquals(mode == Mode.HARDCORE ? "dead (hardcore mode, revival disabled)" : "offline after death",
+                    coordinator.status(id).orElseThrow());
         }
         assertEquals(0, successfulPlacements);
     }

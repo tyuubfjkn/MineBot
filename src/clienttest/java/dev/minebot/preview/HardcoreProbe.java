@@ -34,7 +34,7 @@ import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 public final class HardcoreProbe implements ClientModInitializer {
     private static final UUID HOST = UUID.fromString("00000000-0000-4000-8000-000000000971");
     private static final String NAME = "MineBotHardcore";
-    private static final String LOCK = "hardcore death, revival disabled";
+    private static final String LOCK = "dead (hardcore mode, revival disabled)";
     private static final int DIAMONDS = 7;
     private enum Step { TITLE, LOAD, CREATE, VERIFY, SAVE }
     private record Frame(MinecraftServer server, int tick, boolean removed, int diamonds) {}

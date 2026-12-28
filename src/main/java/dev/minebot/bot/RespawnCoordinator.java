@@ -75,7 +75,7 @@ public final class RespawnCoordinator {
         boolean waiting() { return !blocked && mode == Mode.AUTO; }
 
         String status() {
-            if (mode == Mode.HARDCORE) return "hardcore death, revival disabled";
+            if (mode == Mode.HARDCORE) return "dead (hardcore mode, revival disabled)";
             if (blocked) return reason;
             if (mode == Mode.MANUAL) return "offline after death";
             return "respawning, " + reason;
