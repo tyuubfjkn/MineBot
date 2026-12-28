@@ -51,7 +51,9 @@
 
 ## 0.3.0 发行包校验值
 
-[变更记录](../../CHANGELOG.md) · [验收时的源码与探针](https://github.com/tyuubfjkn/MineBot/tree/3403aa54d2c9b2b9ee6a7d8e6c3fc9eb070c32b8) · [发布检查表](../ops/release-checklist.md)
+[变更记录](../../CHANGELOG.md) · [最终源码与探针](https://github.com/tyuubfjkn/MineBot/tree/3403aa54d2c9b2b9ee6a7d8e6c3fc9eb070c32b8) · [发布检查表](../ops/release-checklist.md)
+
+26.4 补测过程中更新过独立的测试探针，覆盖配套回退和死亡顺序反转。新版玩家 JAR 的摘要始终与下表一致。迁移测试的建档和回退阶段使用 0.2.0 旧包。测试探针不随玩家包分发。
 
 | 成品名 | 字节 | SHA-256 |
 | --- | ---: | --- |
