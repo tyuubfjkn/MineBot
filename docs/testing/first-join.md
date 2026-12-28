@@ -2,13 +2,15 @@
 
 这一页供独立服玩家使用。自己玩请按[单人生存指南](singleplayer.md)在客户端安装对应版本，无需另开服务器。
 
-在本机单独启动 Fabric 专用服务端，用一个新的空世界，确认它加载了[指定的依赖与 MineBot](baseline.md)。客户端用 Java 版的“多人游戏”连接这台测试服。下面的 `/ai` 口令都在绑定玩家自己的聊天框里输入，不需要 API Key。
+在本机单独启动 Fabric 专用服务端，用一个新的空世界，确认它加载了[指定的依赖与 MineBot](baseline.md)。客户端用 Java 版的“多人游戏”连接这台测试服。下面的 `/minebot` 指令都在绑定玩家自己的聊天框里输入，不需要 API Key。
 
 **自己试跟随时只需要一名绑定玩家 A。** 用没有 OP 权限的正版账号进入。测试伙伴由服务器创建，不需要给它提供密码或另一个登录账号。等到检查旁观者权限或[双端画面](vanilla-clients.md)时，再请另一名无 OP 的玩家 B 加入。
 
 在测试服启动前打开正版验证和白名单。服主在**服务端控制台**输入 `whitelist add 玩家名`，把“玩家名”换成 A 的正版名字。需要 B 时再单独添加 B。用 `whitelist list` 确认名单。**只加真人。** 不要把伙伴的登记名、昵称或 `body` 加入白名单或 OP 名单，身份冲突会让它无法上线。A 先进入测试服找好安全营地，记下位置后退出。服主在控制台输入 `stop`，等世界保存并关服。
 
 ## 准备一个角色
+
+0.3.0 可由服主先登记伙伴，也可按[创建权限与人数上限](../ops/install.md)开放自助创建。每位主人默认登记 1 位，离线也占名额。以下演示预先登记的做法。
 
 开发包里的 [bots.json 样例](../../src/main/resources/examples/bots.json)默认没有启用任何伙伴。`exampleOnly` 只用来展示字段。第一次请复制下面第 1 步链接中的整段示例，确认 `bots` 的方括号里有一个角色。
 
@@ -25,31 +27,31 @@
 
 ## 在游戏里输入
 
-逐条执行，每条只输入一行。花括号要保留。第一行把称呼改成 MineBot。也可以换成自己喜欢的名字，后面每一行都用新名字，配置文件中的注册名和两个身份编号保持原样。刚发出上线请求时可能显示正在加入，等伙伴出现后再查状态。
+逐条执行，每条只输入一行。先输入操作，再输入伙伴名。第一行把称呼改成 MineBot。也可以换成自己喜欢的名字，后面每一行都用新名字，配置文件中的注册名和两个身份编号保持原样。刚发出上线请求时可能显示正在加入，等伙伴出现后再查状态。
 
 ```text
-/ai MB-Scout {rename MineBot}
-/ai MineBot {join}
-/ai MineBot {status}
+/minebot rename MB-Scout MineBot
+/minebot join MineBot
+/minebot status MineBot
 ```
 
 确认状态是 `online` 后，在开阔平地上试试[跟随](navigation.md)。先走出几格，等它靠近，再让它原地等候。跑回去时它会留在原地。想让它只走回来一次，用 `return`。测试结束再下线。
 
 ```text
-/ai MineBot {follow}
-/ai MineBot {wait}
-/ai MineBot {return}
-/ai MineBot {leave}
+/minebot follow MineBot
+/minebot wait MineBot
+/minebot return MineBot
+/minebot leave MineBot
 ```
 
 改名后只有新称呼生效。上面示例中的 `MB-Scout` 是内部注册名，`MineBot` 是可以编辑的昵称。它们指向同一个角色，改名不会换背包。重启后，如果想恢复原称呼，可以输入下面两行。
 
 ```text
-/ai MineBot {resetname}
-/ai MB-Scout {join}
+/minebot resetname MineBot
+/minebot join MB-Scout
 ```
 
-昵称可以用中文，例如 `/ai MB-Scout {rename 星河}`，下次输入 `/ai 星河 {status}`。动作关键字使用英文。昵称不能与其他角色或已知玩家冲突，不使用保留字 `all`、空格、逗号或花括号。
+昵称可以用中文，例如 `/minebot rename MB-Scout 星河`，下次输入 `/minebot status 星河`。动作关键字使用英文。昵称要能唯一指向这位伙伴，避开已有角色和其他玩家的名字，不使用保留字 `all`、空格、逗号或花括号。
 
 等上下线和移动都试过，再根据[施工区配置](work-zone.md)准备矿场。只想让伙伴跟着走，可以保持默认的空施工区。
 
@@ -57,12 +59,14 @@
 
 | 观察 | 接下来怎么做 |
 | --- | --- |
-| 收到 `MineBot is offline.` | 已认出这个角色。用 `/ai MineBot {join}` 请求上线 |
+| 收到 `MineBot is offline` | 已认出这个角色。用 `/minebot join MineBot` 请求上线 |
 | 上线失败 | 第一次上线时到营地附近。正常下线后重登时，到伙伴上次下线的位置附近。等区块加载、让开站位，再发 `join`。仍失败就检查绑定、当前世界和[离线记录](rejoin.md)，保留存档 |
 | 名字不可用 | 确认用的是当前昵称、自己的角色和正确的大小写与标点。试另一个不冲突的名字 |
-| B 输入 `/ai MineBot {leave}` | 不应让 A 的伙伴下线。A 的 `status` 结果只有 A 收到 |
+| B 输入 `/minebot leave MineBot` | 不应让 A 的伙伴下线。A 的 `status` 结果只有 A 收到 |
 | 两个玩家看到的身体或文字不同 | 分开记录各自视角，参见[双客户端验收单](vanilla-clients.md) |
 
 ## T05 的实测范围
+
+本节保留早期版本的实测结果和当时的指令。当前验收见 [0.3.0 测试记录](agent-0.3.md)。
 
 独立空世界中，两个服务端测试连接通过游戏内指令分发器执行口令。已核对首次改名、旧名失效、中文昵称、冲突拒绝、私密查询、上下线、重启后保留昵称和重置。未加花括号、越权、混入未知名字、控制台或旁观者替换指令实体都没有改变伙伴。测试只检查服务端状态和数据包，真人登录与画面检查单列。

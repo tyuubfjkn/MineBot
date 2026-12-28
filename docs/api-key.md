@@ -65,7 +65,7 @@ sudo minebot setup
 }
 ```
 
-- `administrators` 允许查看 `/minebot model status` 的连接状态。`allowedPlayers` 允许为自己的伙伴请求模型。两项均不授予 OP、伙伴指挥权或名额管理权。
+- `administrators` 允许用 `/minebot model status` 查看连接状态、UTC 当日请求用量、剩余次数和反馈间隔。首次核算前、跨日后还未刷新或读数失效时，用量与剩余次数显示不可用。`allowedPlayers` 允许为自己的伙伴请求模型。两项均不授予 OP、伙伴指挥权或名额管理权。
 - 示例允许全服同时 1 个请求、每天最多 10 次、每次最多输出 512 个 token。这三项均需正整数。最后两项分别限制连接和单次请求等待时间，单位为毫秒。
 - 示例没有允许施工的世界和区域。需要改方块时另设[施工区和禁区](testing/work-zone.md)，禁区优先。玩家还要具备对应伙伴的绑定或创建权限。
 
