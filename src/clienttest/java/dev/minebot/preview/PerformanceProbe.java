@@ -15,6 +15,7 @@ import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.InactivityFpsLimit;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -109,6 +110,9 @@ public final class PerformanceProbe implements ClientModInitializer {
         mc.options.pauseOnLostFocus = false;
         mc.options.enableVsync().set(false);
         mc.options.framerateLimit().set(60);
+        // The second 30-second sample starts after vanilla's one-minute idle threshold.
+        // A synthetic host has no keyboard/mouse input, so the default would cap only that run.
+        mc.options.inactivityFpsLimit().set(InactivityFpsLimit.MINIMIZED);
         mc.options.renderDistance().set(4);
         mc.options.simulationDistance().set(5);
         mc.createWorldOpenFlows().createFreshLevel(NAME, ProbeApi.settings(NAME, false),
@@ -141,6 +145,8 @@ public final class PerformanceProbe implements ClientModInitializer {
                     target = local;
                 }
                 check(ProbeApi.screen(mc) == null && !ProbeApi.hasOverlay(mc), "client view interrupted");
+                if (recording != null)
+                    check(mc.getFramerateLimitTracker().getFramerateLimit() == 60, "frame cap changed during sample");
                 return;
             }
         } catch (Exception failure) {
@@ -266,7 +272,7 @@ public final class PerformanceProbe implements ClientModInitializer {
             check(moved > 0 && travel[0] > 11 && travel[1] > 11, "insufficient movement");
         }
         var runtime = Runtime.getRuntime();
-        System.out.printf(Locale.ROOT, "PERF_PROBE online=%d warmup=%d ticks=%d frames=%d tickP95Ms=%.4f "
+        System.out.printf(Locale.ROOT, "PERF_PROBE online=%d warmup=%d ticks=%d frames=%d fpsLimit=60 idle=minimized tickP95Ms=%.4f "
                         + "frameP95Ms=%.4f tickDeltaMs=%.4f frameDeltaPct=%.3f firstMoveMs=%s "
                         + "travel=%.2f,%.2f heapMiB=%d model=off requests=0%n",
                 bots.size(), WARMUP, SAMPLES, frames.length, tick / 1e6, frame / 1e6,
