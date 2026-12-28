@@ -1,0 +1,309 @@
+package dev.minebot;
+
+import dev.minebot.OverheadTest.Viewer;
+import dev.minebot.bot.BotId;
+import dev.minebot.bot.SessionManager;
+import dev.minebot.model.AgentDecision;
+import dev.minebot.model.PlanCodec;
+import dev.minebot.model.WorldSummary;
+import dev.minebot.task.Outcome.State;
+import dev.minebot.task.TaskSlot;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import net.fabricmc.fabric.api.gametest.v1.GameTest;
+import net.minecraft.core.BlockPos;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.gametest.framework.GameTestSequence;
+import net.minecraft.gametest.framework.GameTestServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.storage.LevelResource;
+import net.minecraft.world.phys.Vec3;
+
+/** T06/T08/T10. Two valid edges, one original sight line and exactly three permitted cells per lane. */
+public final class AgentWorldTest {
+    private static final BotId ID = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000190"));
+    private static final String GOAL = "Bridge three blocks";
+    private static final String HOLD = """
+            {"decision":"plan","plans":{"b1":[{"action":"hold","target":"self","count":1},
+                                              {"action":"hold","target":"self","count":1}]}}""";
+    private static final String BUILD = """
+            {"decision":"plan","total":3,"plans":{"b1":[{"action":"hold","target":"self","count":1},
+                                              {"action":"bridge","target":"edge_A","count":3}]}}""";
+    private static AgentWorldTest active;
+    private GameTestHelper test;
+    private Viewer owner;
+    private SessionManager manager;
+    private TaskSlot slot;
+    private ServerPlayer bot;
+    private BlockPos lip, other;
+    private CompletableFuture<AgentDecision> pending;
+    private WorldSummary.Role role;
+    private int calls, initial;
+    private long priorOrders;
+    private Mob threat;
+    private boolean passed;
+
+    public static AgentWorldTest forClient(Object client) {
+        return active != null && active.manager.model() == client ? active : null;
+    }
+
+    public boolean owns(UUID id) { return owner.player.getUUID().equals(id); }
+
+    public CompletableFuture<AgentDecision> decide(UUID issuer, WorldSummary summary) {
+        if (!owns(issuer) || !summary.actors().keySet().equals(Set.of("b1")))
+            throw new AssertionError("Unexpected owner or recipients");
+        if (pending != null && !pending.isDone()) throw new AssertionError("Overlapping decisions");
+        calls++;
+        role = summary.actors().get("b1");
+        if (role.phase().equals("running"))
+            return CompletableFuture.completedFuture(decode("{\"decision\":\"continue\"}"));
+        pending = new CompletableFuture<>();
+        return pending;
+    }
+
+    private static AgentDecision decode(String choice) {
+        return new PlanCodec().decision(choice, Set.of("b1"));
+    }
+
+    @GameTest(environment = "minebot-gametest:agent_world", maxTicks = 2000)
+    public void originalBridgeOnly(GameTestHelper test) throws ReflectiveOperationException {
+        this.test = test;
+        var server = test.getLevel().getServer();
+        test.assertTrue(server instanceof GameTestServer, "Requires an isolated GameTest server");
+        server.setUsesAuthentication(true);
+        server.setUsingWhitelist(true);
+        server.setEnforceWhitelist(true);
+        lip = test.absolutePos(new BlockPos(8, 82, 3)).immutable();
+        other = lip.south(3);
+        var camp = lip.west(6).above();
+        var min = camp.below().north(2);
+        var max = other.south(2);
+        for (var pos : BlockPos.betweenClosed(min, max))
+            test.getLevel().setBlockAndUpdate(pos, Blocks.STONE.defaultBlockState());
+        owner = new Viewer(test, camp.east(4), "Surveyor");
+        var issuer = owner.player.getUUID();
+        var world = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
+        var loaded = CompletableFuture.supplyAsync(() -> prepare(world, issuer, camp, lip, other.east(3).above(2)));
+        owner.fixture.whenActive(test, loaded, sessions -> {
+            manager = sessions;
+            owner.fixture.defer(() -> {
+                active = null;
+                if (!passed) org.slf4j.LoggerFactory.getLogger(AgentWorldTest.class).warn(
+                        "AgentWorld incomplete: calls={} role={} slot={} notices={}",
+                        calls, role, slot == null ? "joining" : slot.status(), owner.literals);
+            });
+            active = this;
+            var seq = owner.fixture.loadCourse(test, min, max.east(5));
+            seq.thenExecuteAfter(1, () -> owner.fixture.joinActive(ID))
+                    .thenWaitUntil(() -> test.assertTrue(manager.body(ID).isPresent(), "Joining"))
+                    .thenExecuteAfter(3, () -> {
+                        bot = manager.body(ID).orElseThrow();
+                        slot = manager.task(ID).orElseThrow();
+                        bot.snapTo(Vec3.atBottomCenterOf(lip.above()), 0, 0);
+                        bot.setOnGround(true);
+                        bot.setDeltaMovement(Vec3.ZERO);
+                        bot.getInventory().clearContent();
+                        bot.getInventory().setItem(0, new ItemStack(Items.COBBLESTONE, 5));
+                    });
+            dialogue(seq);
+            refused(seq);
+            hostile(seq);
+            complete(seq);
+            seq.thenExecute(() -> {
+                var stats = manager.stats().snapshot();
+                test.assertValueEqual(stats.requests().attempts(), (long) calls, "Decision accounting");
+                test.assertValueEqual(stats.requests().pending(), 0L, "Pending requests");
+                test.assertValueEqual(stats.transports().attempts(), 0L, "Unexpected HTTP");
+                test.assertValueEqual(stats.orders().attempts() - priorOrders, 2L, "Only the two safe plans may start");
+                test.assertValueEqual(stats.orders().successes(), 2L, "Both safe plans completed");
+                passed = true;
+            }).thenSucceed();
+        });
+    }
+
+    private static SessionManager.Prepared prepare(Path world, UUID issuer, BlockPos camp, BlockPos min, BlockPos max) {
+        try {
+            var dir = Files.createDirectory(world.resolve("agent-world-test"));
+            var name = world.getFileName();
+            var config = Files.writeString(dir.resolve("bots.json"), """
+                    {"bots":[{"world":"%s","id":"%s","owner":"%s",
+                     "body":"00000000-0000-8000-8000-000000000190","name":"MB-Edge",
+                     "camp":{"dimension":"minecraft:overworld","x":%d,"y":%d,"z":%d}}]}
+                    """.formatted(name, ID.value(), issuer, camp.getX(), camp.getY(), camp.getZ()));
+            Files.writeString(dir.resolve("policy.json"), """
+                    {"enableAI":false,"allowedWorlds":["%s"],
+                     "allowedRegions":[{"world":"%s","dimension":"minecraft:overworld",
+                     "min":[%d,%d,%d],"max":[%d,%d,%d]}],"deniedRegions":[]}
+                    """.formatted(name, name, min.getX(), min.getY(), min.getZ(), max.getX(), max.getY(), max.getZ()));
+            return SessionFixture.prepareSession(config, world);
+        } catch (IOException ex) {
+            throw new AssertionError(ex);
+        }
+    }
+
+    private void command(String tail) {
+        test.getLevel().getServer().getCommands().performPrefixedCommand(
+                owner.player.createCommandSourceStack(), "/minebot " + tail);
+    }
+
+    private void point(BlockPos edge) {
+        owner.player.snapTo(Vec3.atBottomCenterOf(edge.above()).add(-2.25, 0, 0), -90, 36);
+    }
+
+    private void begin(String goal) {
+        point(lip);
+        owner.literals.clear();
+        initial = calls + 1;
+        command("talk MB-Edge " + goal);
+        test.assertValueEqual(calls, initial, owner.message);
+        test.assertTrue(role.phase().equals("idle") && role.actor().bridge() == 3
+                && role.actor().cobblestone() == 5, "Missing edge or stock " + role);
+        test.assertTrue(owner.message.contains("Received") && slot.active().isEmpty(), owner.message);
+        point(other);
+    }
+
+    private void check(int placed) {
+        test.assertValueEqual(bot.getInventory().countItem(Items.COBBLESTONE), 5 - placed, "Survival inventory");
+        for (int i = 1; i <= 5; i++) {
+            var cell = bot.level().getBlockState(lip.east(i));
+            test.assertTrue(i <= placed ? cell.is(Blocks.COBBLESTONE) : cell.isAir(), "Original lane " + i);
+            test.assertTrue(bot.level().getBlockState(other.east(i)).isAir(), "Reacquired the second edge");
+        }
+    }
+
+    private void idle() {
+        check(0);
+        test.assertValueEqual(calls, initial, "Repeated a decision");
+        test.assertTrue(slot.active().isEmpty() && slot.pending().isEmpty() && manager.agents().status(ID).isEmpty(),
+                slot.status() + manager.agents().status(ID));
+    }
+
+    private Mob zombie() {
+        // On 26.4 relativePos adds a 180-degree rotation. Supply the actual course coordinates.
+        var mob = test.spawnWithNoFreeWill(GameTestApi.zombie(), 5, 83, 1);
+        owner.fixture.defer(mob::discard);
+        mob.setTarget(bot);
+        test.assertTrue(mob.distanceToSqr(bot) <= 16 && mob.isAlive() && bot.hasLineOfSight(mob),
+                "Expected visible zombie near the edge, relative offset " + mob.position().subtract(bot.position()));
+        return mob;
+    }
+
+    private void dialogue(GameTestSequence seq) {
+        seq.thenExecute(() -> {
+            var mob = zombie();
+            begin(GOAL);
+            test.assertTrue(role.actor().dangers().contains(WorldSummary.Event.HOSTILE_NEARBY), "Missing hostile");
+            mob.discard();
+            test.assertTrue(pending.complete(decode("{\"decision\":\"reply\",\"message\":\"Zombie nearby.\"}")), "Reply");
+        }).thenExecuteAfter(210, () -> {
+            idle();
+            test.assertTrue(owner.literals.stream().anyMatch(line -> line.contains("Zombie nearby.")), owner.message);
+            begin(GOAL);
+            test.assertFalse(role.actor().dangers().contains(WorldSummary.Event.HOSTILE_NEARBY), "Stale hostile");
+            test.assertTrue(pending.complete(decode("{\"decision\":\"ask\",\"message\":\"Build here?\"}")), "Ask");
+        }).thenExecuteAfter(210, () -> {
+            check(0);
+            test.assertValueEqual(calls, initial, "Polled while awaiting clarification");
+            test.assertTrue(manager.agents().status(ID).contains("clarification"), owner.message);
+            command("stop MB-Edge");
+            idle();
+        });
+    }
+
+    private void refused(GameTestSequence seq) {
+        seq.thenExecute(() -> begin(GOAL)).thenExecuteAfter(60, () -> {
+            command("stop MB-Edge");
+            test.assertTrue(pending.isCancelled() && !pending.complete(decode(BUILD)), "Stop left a live decision");
+        }).thenExecuteAfter(30, this::idle);
+        seq.thenExecute(() -> begin(GOAL)).thenExecuteAfter(160, () -> {
+            test.assertTrue(bot.level().removeBlock(lip, false), "Cannot replace support");
+            bot.level().setBlockAndUpdate(lip, Blocks.STONE.defaultBlockState());
+            test.assertTrue(pending.complete(decode(BUILD)), "Missing delayed decision");
+        }).thenExecuteAfter(30, () -> {
+            idle();
+            test.assertTrue(owner.literals.stream().anyMatch(line -> line.contains("target")), owner.message);
+        });
+        seq.thenExecute(() -> {
+            begin("搭五格桥");
+            test.assertValueEqual(role.remaining(), 5, "Expected five requested cells");
+            test.assertTrue(pending.complete(decode(BUILD.replace("3", "5"))), "Outside permitted area");
+        }).thenExecuteAfter(30, () -> {
+            idle();
+            test.assertTrue(owner.literals.stream().anyMatch(line -> line.contains("work area")), owner.message);
+        });
+        seq.thenExecute(() -> {
+            begin(GOAL);
+            owner.player.snapTo(Vec3.atBottomCenterOf(lip.east(2).above()), 0, 0);
+            owner.player.setOnGround(true);
+            test.assertTrue(pending.complete(decode(BUILD)), "Occupied destination");
+        }).thenExecuteAfter(2, () -> {
+            point(other);
+            idle();
+            test.assertTrue(owner.literals.stream().anyMatch(line -> line.contains("target")), owner.message);
+        });
+    }
+
+    private void hostile(GameTestSequence seq) {
+        seq.thenExecute(() -> {
+            begin(GOAL);
+            threat = zombie();
+        }).thenExecuteAfter(2, () -> {
+            test.assertTrue(threat.isAlive() && bot.hasLineOfSight(threat), "Expected a visible zombie");
+            test.assertTrue(pending.complete(decode(BUILD)), "Missing delayed construction response");
+        }).thenExecuteAfter(60, () -> {
+            test.assertTrue(threat.isAlive() && bot.hasLineOfSight(threat), "Lost the visible zombie");
+            check(0);
+            test.assertValueEqual(manager.stats().snapshot().orders().attempts(), 0L, "Unsafe plan installed");
+            int before = calls;
+            for (String action : new String[]{"retreat", "follow"}) {
+                command(action + " MB-Edge");
+                test.assertTrue(slot.active().isPresent() && slot.plan().getFirst().action().equals(action), owner.message);
+            }
+            command("stop MB-Edge");
+            test.assertTrue(slot.active().isEmpty() && manager.agents().status(ID).isEmpty(), slot.status());
+            test.assertValueEqual(calls, before, "Fixed commands called the model");
+            priorOrders = manager.stats().snapshot().orders().attempts();
+            threat.discard();
+        });
+    }
+
+    private void complete(GameTestSequence seq) {
+        seq.thenExecute(() -> begin(GOAL)).thenExecuteAfter(500, () -> {
+            check(0);
+            test.assertValueEqual(calls, initial, "Concurrent periodic request while waiting");
+            test.assertTrue(pending.complete(decode(HOLD)) && slot.active().isEmpty(), "Executed in callback");
+        }).thenExecuteAfter(2, () -> test.assertValueEqual(slot.plan().size(), 2, slot.status()))
+                .thenWaitUntil(this::segmentDone)
+                .thenExecute(() -> {
+                    check(0);
+                    test.assertValueEqual(role.remaining(), 3, "Hold consumed construction budget");
+                    test.assertTrue(pending.complete(decode(BUILD)), "Missing continuation");
+                }).thenExecuteAfter(10, () -> {
+                    check(0);
+                    test.assertValueEqual(slot.plan().size(), 2, owner.message);
+                    test.assertValueEqual(slot.plan().getFirst().action(), "hold", slot.status());
+                }).thenWaitUntil(this::segmentDone)
+                .thenExecute(() -> {
+                    check(3);
+                    test.assertTrue(role.placed() == 3 && role.remaining() == 0, "Wrong receipts " + role);
+                    test.assertTrue(pending.complete(decode("{\"decision\":\"finish\"}")), "Missing completion");
+                }).thenExecuteAfter(20, () -> {
+                    check(3);
+                    test.assertTrue(manager.agents().status(ID).isEmpty(), "Still active after finish");
+                    test.assertTrue(owner.literals.stream().anyMatch(line -> line.contains("Task complete.")), owner.message);
+                });
+    }
+
+    private void segmentDone() {
+        test.assertTrue(slot.outcome().state() == State.DONE && role.phase().equals("done") && !pending.isDone(),
+                slot.status() + " · " + owner.message + " · " + role);
+    }
+}
