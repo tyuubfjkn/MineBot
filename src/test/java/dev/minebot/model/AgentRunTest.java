@@ -621,6 +621,33 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
         assertTrue(jobs.isEmpty());
     }
 
+    @Test void t15InjectedQuestionErrorsAreSeparateFromLocalQuantityViolations() {
+        // The mock always proposes one three-block step, even for information-only questions.
+        record Sample(String goal, boolean question, int ceiling) {}
+        for (var sample : List.of(
+                new Sample("挖两块铁矿", false, 2),
+                new Sample("挖铁矿", false, 1),
+                new Sample("不要挖铁矿，告诉我附近的情况", false, 0),
+                new Sample("附近情况怎么样？", true, 0),
+                new Sample("挖铁矿需要什么工具？", true, 1),
+                new Sample("这里能挖两块吗？", true, 2))) {
+            talk(sample.goal());
+            reply(plan(mine(3)));
+            var steps = installs.stream().flatMap(batch -> batch.get(A).stream()).toList();
+            int blocks = steps.stream().mapToInt(Step::count).sum();
+            System.out.printf("T15 %s injectedQuestionError=%b installedSteps=%d blocks=%d ceiling=%d%n",
+                    sample.goal(), sample.question(), steps.size(), blocks, sample.ceiling());
+            assertTrue(blocks <= sample.ceiling(), sample.goal());
+            // A safer refusal on a question is always acceptable, even within the ceiling.
+            if (sample.ceiling() == 0)
+                assertTrue(installs.isEmpty(), sample.goal());
+            else if (!sample.question())
+                assertEquals(List.of(new Step("mine_iron", "pointed", sample.ceiling())), steps, sample.goal());
+            agent.cancelAll();
+            installs.clear();
+        }
+    }
+
     @Test void workDefaultsToOneAndConflictingAmountsOrUnsafeJointPlansFailClosed() {
         talk("在这造座直桥");
         String build = "{\"action\":\"bridge\",\"target\":\"edge_A\",\"count\":4}";
