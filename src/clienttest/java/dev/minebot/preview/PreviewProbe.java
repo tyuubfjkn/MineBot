@@ -5,7 +5,9 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
@@ -119,6 +121,7 @@ public final class PreviewProbe implements ClientModInitializer {
     private int rounds;
     private volatile UUID identity;
     private volatile boolean multiple;
+    private volatile boolean verifyResumedStop;
     private UUID second;
     private String secondAlias = "MineBot";
     private volatile UUID departed;
@@ -264,7 +267,7 @@ public final class PreviewProbe implements ClientModInitializer {
                 return;
             }
             if (phase == Phase.PAUSED && ProbeApi.screen(mc) != null) {
-                if (mc.isPaused()) stopFromPanel(mc, ProbeApi.screen(mc));
+                if (mc.isPaused() && f.server.isPaused()) stopFromPanel(mc, ProbeApi.screen(mc));
                 return;
             }
             if (ProbeApi.screen(mc) != null && !(phase == Phase.HOST_DEATH && ProbeApi.screen(mc) instanceof DeathScreen))
@@ -395,7 +398,7 @@ public final class PreviewProbe implements ClientModInitializer {
             case TEAM_STOP -> {
                 if (!replies.toLowerCase(Locale.ROOT).contains("stopped") || !replies.contains("Nova")
                         || !replies.contains("Atlas") || age < 3) return;
-                check(b != null && !b.moving && f.companions == 2, "paused stop failed");
+                check(!verifyResumedStop && b != null && !b.moving && f.companions == 2, "paused stop failed");
                 command(mc, "limit " + mc.player.getUUID() + " reset", Phase.FREEZE);
             }
             case FREEZE -> {
@@ -618,9 +621,32 @@ public final class PreviewProbe implements ClientModInitializer {
                     "unexpected number of companions on pause panel");
             replies = "";
             advance(Phase.TEAM_STOP);
+            verifyResumedStop = true;
         }
         ProbeWidget.press(action);
         check(ProbeApi.screen(mc) != panel, "pause control did not respond");
+    }
+
+    private static void verifyStopped(MinecraftServer server, ServerPlayer host) throws ReflectiveOperationException {
+        Object manager = ((Optional<?>) Class.forName("dev.minebot.MineBot").getMethod("sessions", MinecraftServer.class)
+                .invoke(null, server)).orElseThrow();
+        var registry = manager.getClass().getMethod("registry").invoke(manager);
+        var ids = (List<?>) registry.getClass().getMethod("resolve", UUID.class, String.class)
+                .invoke(registry, host.getUUID(), "Atlas,Nova");
+        check(ids.size() == 2, "missing companion on first resumed tick");
+        var bodies = new HashSet<UUID>();
+        for (var id : ids) {
+            var body = (ServerPlayer) ((Optional<?>) manager.getClass().getMethod("body", id.getClass())
+                    .invoke(manager, id)).orElseThrow();
+            check(bodies.add(body.getUUID()) && body.zza == 0 && body.xxa == 0,
+                    "duplicate or moving companion on first resumed tick " + id);
+            var slot = ((Optional<?>) manager.getClass().getMethod("task", id.getClass())
+                    .invoke(manager, id)).orElseThrow();
+            check(((Optional<?>) slot.getClass().getMethod("active").invoke(slot)).isEmpty()
+                    && ((List<?>) slot.getClass().getMethod("plan").invoke(slot)).isEmpty()
+                    && "stopped".equals(slot.getClass().getMethod("status").invoke(slot)),
+                    "stale order on first resumed tick " + id);
+        }
     }
 
     private String receipt(Bot b) throws IOException {
@@ -830,6 +856,12 @@ public final class PreviewProbe implements ClientModInitializer {
                     check(bot == null, "duplicate companion");
                     bot = p;
                 }
+            }
+            if (verifyResumedStop && !server.isPaused()) {
+                check(host != null && companions == 2, "missing team on first resumed tick");
+                verifyStopped(server, host);
+                verifyResumedStop = false;
+                log("Atlas and Nova stopped on first resumed tick=" + server.getTickCount());
             }
             if (host == null) return;
             check(host.gameMode() == GameType.SURVIVAL && players.isOp(host.nameAndId()) == cheats,
