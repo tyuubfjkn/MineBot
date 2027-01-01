@@ -51,9 +51,9 @@ class LocalModelTest {
             // The panel can poll between the vanilla listener update and the next server tick.
             assertEquals("Off", model.status(owner));
             assertThrows(IllegalArgumentException.class, () -> model.test(replacement, owner));
-            model.resume(new Object(), replacement);
+            model.replace(new Object(), replacement);
             assertFalse(model.client().allowed(owner));
-            model.resume(session, replacement);
+            model.replace(session, replacement);
             model.tick();
             assertSame(active, model.client());
             assertEquals(2, model.client().remaining());
@@ -79,9 +79,40 @@ class LocalModelTest {
             connected = null;
             model.tick();
             connected = current = new Object();
-            model.resume(session, current);
+            model.replace(session, current);
             assertFalse(active.allowed(owner));
             assertFalse(model.client().allowed(owner));
+        }
+    }
+
+    @Test void twoReplacementsBeforeAuthorizationPreserveTheProviderAndItsRemainingBudget() {
+        var budget = new Budget(5);
+        try (var active = ModelClient.local(owner, "https://127.0.0.1/v1/chat/completions", "test", "dummy", budget)) {
+            model.enable(session, CompletableFuture.completedFuture(active));
+            model.tick();
+            assertTrue(budget.tryAcquire(owner, UUID.randomUUID()));
+            for (boolean waitOnSecondDeath : List.of(true, false)) {
+                var first = current;
+                var middle = new Object();
+                var last = new Object();
+                current = null;
+                model.pause(first);
+                // AFTER_RESPAWN precedes assigning listener.player. No command or probe may use this gap.
+                model.replace(first, middle);
+                connected = current = middle;
+                assertFalse(model.client().allowed(owner));
+                current = null;
+                model.pause(middle);
+                if (waitOnSecondDeath) model.tick();
+                assertFalse(model.client().allowed(owner));
+                model.replace(middle, last);
+                connected = current = last;
+                assertFalse(model.client().allowed(owner));
+                model.tick();
+                assertSame(active, model.client());
+                assertEquals(4, model.client().remaining());
+            }
+            assertEquals(1, messages.size());
         }
     }
 

@@ -49,6 +49,7 @@ import org.slf4j.LoggerFactory;
 /** One world, one server thread. A Session object is the unrepeatable token for one join. */
 public final class SessionManager {
     public enum State { OFFLINE, JOINING, ONLINE, LEAVING }
+    enum OwnerState { ACTIVE, DEAD, REPLACED }
 
     public static final class Prepared implements AutoCloseable {
         private final Path world;
@@ -122,7 +123,7 @@ public final class SessionManager {
         final Binding binding;
         final ServerGamePacketListenerImpl connection;
         ServerPlayer owner;
-        boolean awaitingOwner;
+        OwnerState ownerState = OwnerState.ACTIVE;
         final Needs needs = new Needs(() -> System.nanoTime() / 1_000_000);
         Needs.Notice notice = Needs.Notice.NONE;
         State state = State.JOINING;
@@ -149,7 +150,6 @@ public final class SessionManager {
     private final Prepared data;
     private final Executor io;
     private final Map<BotId, Session> sessions = new HashMap<>();
-    private final Map<ServerPlayer, ServerPlayer> replacements = new IdentityHashMap<>();
     private final Map<BotId, CompletableFuture<Void>> pending = new HashMap<>();
     private final Runner runner = new Runner(this, id -> sessions.get(id).work);
     private final PendingRequests requests;
@@ -595,7 +595,7 @@ public final class SessionManager {
             }
             // Capture direct follow before cancelling the conversation or revoking the local permit.
             boolean follow = death && (session.task.continuousFollow() || session.task.followPending());
-            if (death) session.awaitingOwner = true;
+            if (death) session.ownerState = OwnerState.DEAD;
             agents.cancel(id);
             if (session.player == player) overhead.remove(id);
             watch.forget(id);
@@ -621,44 +621,45 @@ public final class SessionManager {
                 || previous.level().getServer() != server || current.level().getServer() != server
                 || !previous.nameAndId().equals(current.nameAndId()) || !previous.getUUID().equals(current.getUUID())
                 || previous.connection == null || previous.connection != current.connection
+                || data.local && !MineBot.originalHostConnection(current)
                 || server.getPlayerList().getPlayer(current.getUUID()) != current) return;
-        // In vanilla, AFTER_RESPAWN precedes listener.player assignment and hardcore spectator mode.
-        replacements.put(previous, current);
-    }
-
-    private void rebindOwners() {
-        if (replacements.isEmpty()) return;
-        replacements.entrySet().removeIf(entry -> entry.getKey().connection != entry.getValue().connection
-                || !CommandAccess.eligible(entry.getValue()));
-        if (data.local) replacements.forEach(localModel::resume);
+        // Advance identity now so a second death before the next tick belongs to the right player.
+        // Vanilla still has to assign listener.player and may switch the replacement to spectator.
+        if (data.local) localModel.replace(previous, current);
         for (var session : sessions.values()) {
-            var current = replacements.get(session.owner);
-            if (current == null || session.connection != current.connection || !session.awaitingOwner
-                    || session.state != State.ONLINE || session.restore.died() || !session.player.isAlive()
-                    || !session.attempt.owns(session.player) || !isUsable(session.binding)) continue;
+            if (session.owner != previous || session.connection != current.connection
+                    || session.ownerState == OwnerState.ACTIVE || session.state != State.ONLINE
+                    || session.restore.died()) continue;
             session.owner = current;
-            session.awaitingOwner = false;
+            session.ownerState = OwnerState.REPLACED;
         }
-        replacements.clear();
     }
 
     private boolean connected(Session session) {
         var player = session.owner;
         if (stopped || player.level().getServer() != server || session.connection != player.connection
                 || !session.binding.owner().equals(player.getUUID())) return false;
-        if (data.local || session.awaitingOwner) return CommandAccess.present(player);
+        if (data.local || session.ownerState != OwnerState.ACTIVE) return CommandAccess.present(player);
         return player.connection != null && player.connection.player == player && !player.hasDisconnected()
                 && !player.isRemoved() && !player.isSpectator()
                 && server.getPlayerList().getPlayer(session.binding.owner()) == player && CommandAccess.admitted(player);
     }
 
     private boolean ownerPresent(Session session) {
-        return !session.awaitingOwner && session.owner.isAlive() && connected(session);
+        return session.ownerState == OwnerState.ACTIVE && session.owner.isAlive() && connected(session);
     }
 
-    private boolean retained(Session session) {
+    /** Tick only. A new entity cannot reuse the old player's authority, even on the same connection. */
+    private boolean refreshBinding(Session session) {
         if (sessions.get(session.binding.id()) != session || !connected(session) || !isUsable(session.binding)) return false;
-        return session.awaitingOwner ? !session.owner.isAlive() && session.state == State.ONLINE : session.owner.isAlive();
+        if (session.state == State.ONLINE && !session.attempt.owns(session.player)) return false;
+        if (session.ownerState == OwnerState.ACTIVE) return session.owner.isAlive();
+        if (session.state != State.ONLINE) return false;
+        if (!session.owner.isAlive() || session.restore.died()) return true;
+        if (session.ownerState != OwnerState.REPLACED || !session.player.isAlive()
+                || !CommandAccess.eligible(session.owner)) return false;
+        session.ownerState = OwnerState.ACTIVE;
+        return true;
     }
 
     private boolean authorized(Session session) {
@@ -786,7 +787,6 @@ public final class SessionManager {
         tickStart = System.nanoTime();
         ticking = true;
         data.profiles.beginTick();
-        rebindOwners();
         workZone.tick();
         if (data.local) localModel.tick();
         if (data.local || server.isDedicatedServer()) {
@@ -802,10 +802,9 @@ public final class SessionManager {
             BotId id = session.binding.id();
             if (session.state == State.LEAVING && session.player != null && !session.attempt.present())
                 finish(session);
-            else if (!retained(session) || session.state == State.ONLINE && !session.attempt.owns(session.player))
-                leave(id);
+            else if (!refreshBinding(session)) leave(id);
             else if (session.state == State.JOINING) session.attempt.tick();
-            else if (session.state == State.ONLINE && !session.restore.died() && !session.awaitingOwner) {
+            else if (session.state == State.ONLINE && !session.restore.died() && session.ownerState == OwnerState.ACTIVE) {
                 guard.tick(id);
                 if (session.task.followPending() && !agents.suspended(id) && guard.safeToResume(id)) {
                     try {

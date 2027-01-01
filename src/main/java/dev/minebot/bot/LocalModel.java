@@ -1,5 +1,6 @@
 package dev.minebot.bot;
 
+import dev.minebot.bot.SessionManager.OwnerState;
 import dev.minebot.model.ModelClient;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -14,7 +15,7 @@ final class LocalModel<S> {
     private final BiConsumer<S, String> send;
     private final Runnable retire;
     private S session;
-    private boolean paused;
+    private OwnerState state = OwnerState.ACTIVE;
     private ModelClient active;
     private CompletableFuture<ModelClient> opening;
     private CompletableFuture<ModelClient.ProbeResult> probe;
@@ -29,20 +30,25 @@ final class LocalModel<S> {
 
     /** An installed provider can wait for this connection only. Never finish setup across death. */
     void pause(S owner) {
-        if (session != owner || paused) return;
+        if (session != owner) return;
+        if (state != OwnerState.ACTIVE) {
+            state = OwnerState.DEAD;
+            return;
+        }
         if (active == null || !retained.test(owner)) {
             disable();
             return;
         }
-        paused = true;
+        state = OwnerState.DEAD;
         cancelProbe();
         retire.run();
     }
 
-    void resume(S previous, S current) {
-        if (!paused || session != previous || !valid.test(current)) return;
+    /** The server verified continuity. Only tick() may restore access to the provider. */
+    void replace(S previous, S current) {
+        if (state == OwnerState.ACTIVE || session != previous) return;
         session = current;
-        paused = false;
+        state = OwnerState.REPLACED;
     }
 
     private void cancelProbe() {
@@ -59,7 +65,7 @@ final class LocalModel<S> {
     void disable() {
         if (session == null) return;
         session = null;
-        paused = false;
+        state = OwnerState.ACTIVE;
         // Do not cancel the future. A client created during cancellation still needs closing.
         if (opening != null) opening.thenAccept(ModelClient::close);
         opening = null;
@@ -70,12 +76,12 @@ final class LocalModel<S> {
     }
 
     ModelClient client() {
-        return !paused && active != null && valid.test(session) ? active : fallback;
+        return state == OwnerState.ACTIVE && active != null && valid.test(session) ? active : fallback;
     }
 
     String status(UUID owner) {
         // A panel poll may precede the first tick after vanilla updates listener.player.
-        if (paused) return "Off";
+        if (state != OwnerState.ACTIVE) return "Off";
         tick();
         if (opening != null) return "Starting";
         if (active == null) return "Off";
@@ -84,8 +90,8 @@ final class LocalModel<S> {
     }
 
     void test(S caller, UUID owner) {
-        if (!paused) tick();
-        if (paused || session != caller || active == null || !active.allowed(owner))
+        if (state == OwnerState.ACTIVE) tick();
+        if (state != OwnerState.ACTIVE || session != caller || active == null || !active.allowed(owner))
             throw new IllegalArgumentException("Enable the model first.");
         if (probe != null) throw new IllegalArgumentException("A test is already in progress.");
         if (active.remaining() == 0) throw new IllegalArgumentException("No requests left.");
@@ -94,8 +100,9 @@ final class LocalModel<S> {
 
     void tick() {
         if (session == null) return;
-        if (paused) {
+        if (state != OwnerState.ACTIVE) {
             if (!retained.test(session)) disable();
+            else if (state == OwnerState.REPLACED && valid.test(session)) state = OwnerState.ACTIVE;
             return;
         }
         if (!valid.test(session)) {

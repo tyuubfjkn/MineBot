@@ -407,6 +407,33 @@ public final class DeliveryTest {
                 }
             });
         }
+        for (boolean waitOnSecondDeath : List.of(true, false)) {
+            String order = waitOnSecondDeath ? "follow" : "wait";
+            seq.thenExecute(() -> {
+                var first = owner.player.connection.player;
+                test.assertValueEqual(AiCommand.dispatch(first, "MB-Give {" + order + "}"), 1, owner.message);
+                die(test, first);
+                respawn(test, first);
+                var middle = first.connection.player;
+                test.assertTrue(manager.task(ID).isEmpty(), "First replacement acquired execution before validation");
+                die(test, middle);
+                if (!waitOnSecondDeath) respawn(test, middle);
+                test.assertTrue(manager.task(ID).isEmpty(), "Early execution after second death");
+            }).thenExecuteAfter(3, () -> {
+                test.assertTrue(manager.isOnlineBody(bot), "Lost original body across a rapid second death");
+                if (waitOnSecondDeath) {
+                    test.assertTrue(manager.task(ID).isEmpty(), "Dead replacement retained execution");
+                    respawn(test, owner.player.connection.player);
+                }
+            }).thenExecuteAfter(3, () -> {
+                var last = owner.player.connection.player;
+                test.assertTrue(manager.body(ID).orElseThrow() == bot && manager.owner(ID).orElseThrow() == last,
+                        "Second replacement did not inherit the original body");
+                var resumed = manager.task(ID).orElseThrow();
+                if (waitOnSecondDeath) test.assertTrue(resumed.continuousFollow(), "Lost follow after two deaths");
+                else test.assertTrue(resumed.held() && resumed.status().equals("waiting"), "Lost wait after two deaths");
+            });
+        }
         seq.thenExecute(() -> {
             var current = owner.player.connection.player;
             die(test, current);
