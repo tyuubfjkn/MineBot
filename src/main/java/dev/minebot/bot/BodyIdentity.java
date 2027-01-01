@@ -73,12 +73,12 @@ final class BodyIdentity implements BotRegistry.IdentityGuard {
             return Verdict.CONFLICT;
         var owner = server == null ? null : server.getPlayerList().getPlayer(b.owner());
         var names = new Names(b, alias, explicitAlias && owner != null && sameName(owner.nameAndId().name(), alias)
-                && CommandAccess.eligible(owner)
+                && CommandAccess.present(owner)
                 ? owner.nameAndId() : null);
         if (departedConflict(names)) return Verdict.CONFLICT;
         if (server == null) return new BodySave(world, b).available() ? Verdict.VERIFIED : Verdict.UNKNOWN;
         if (MineBot.integrated(server)) {
-            if (owner == null || !MineBot.localOwner(owner)) return Verdict.UNKNOWN;
+            if (owner == null || !MineBot.localPresent(owner)) return Verdict.UNKNOWN;
         } else if (!server.usesAuthentication() || !server.isUsingWhitelist()) return Verdict.UNKNOWN;
         var players = server.getPlayerList();
         for (var p : players.getPlayers()) {

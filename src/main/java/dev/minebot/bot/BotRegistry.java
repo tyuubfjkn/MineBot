@@ -265,7 +265,20 @@ public final class BotRegistry {
         var result = new LinkedHashSet<BotId>();
         for (String part : selector.split(",", -1)) {
             BotId id = names.get(key(alias(part)));
-            if (id == null) throw unavailable();
+            if (id == null) {
+                // Only the actual local owner may learn why an already registered name is unavailable.
+                if (owner.equals(host)) {
+                    for (var entry : localRoster(owner).entrySet()) {
+                        if (!key(entry.getValue()).equals(key(part))) continue;
+                        if (quarantined.contains(entry.getKey()))
+                            throw new IllegalArgumentException("Registered companion unavailable. Cannot verify saved data. "
+                                    + "Preserve the player save and check the matching world backup.");
+                        throw new IllegalArgumentException("Registered companion unavailable due to an identity conflict. "
+                                + "Check for another player using this name.");
+                    }
+                }
+                throw unavailable();
+            }
             result.add(id);
         }
         return List.copyOf(result);

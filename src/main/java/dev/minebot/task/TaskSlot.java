@@ -65,6 +65,7 @@ public final class TaskSlot {
     private Ticket pending;
     private boolean pendingEffects;
     private boolean pendingWork;
+    private boolean pendingDirect;
     private Runnable onDiscard;
     private String requestFailure = "";
     private Ticket executing;
@@ -76,6 +77,8 @@ public final class TaskSlot {
     private List<Step> plan = List.of();
     private Outcome outcome = new Outcome(State.IDLE, "idle", 0);
     private boolean explicitHold;
+    private boolean directFollow;
+    private boolean followPending;
     private boolean closed;
 
     public TaskSlot(BotId bot, Runnable release) {
@@ -122,6 +125,10 @@ public final class TaskSlot {
 
     /** Only a standalone follow can continue while an admitted action request is being resolved. */
     boolean promote(Ticket ticket, List<Step> steps) {
+        return promote(ticket, steps, false);
+    }
+
+    boolean promote(Ticket ticket, List<Step> steps, boolean fixed) {
         requireThread();
         if (!ticket.equals(candidate)) return false;
         discardPending();
@@ -130,6 +137,8 @@ public final class TaskSlot {
         pendingTarget = candidateTarget;
         candidateTarget = null;
         pending = ticket;
+        pendingDirect = fixed;
+        followPending = false;
         ++revision;
         pendingEffects = hasEffects(steps);
         pendingWork = steps.isEmpty() || hasWork(steps); // begin() has no allowlist yet.
@@ -209,6 +218,7 @@ public final class TaskSlot {
         pending = null;
         pendingEffects = false;
         pendingWork = false;
+        pendingDirect = false;
         requestFailure = "";
         var action = onDiscard;
         onDiscard = null;
@@ -273,6 +283,7 @@ public final class TaskSlot {
         }
         runningOrder = pendingOrder;
         pendingOrder = null;
+        directFollow = pendingDirect && accepted.size() == 1 && accepted.getFirst().action().equals("follow");
         var action = clearRequest();
         executing = ticket;
         if (!ticket.requestId().equals(receipts.run())) receipts = new Receipts(ticket.requestId(), 0, 0, 0);
@@ -441,10 +452,23 @@ public final class TaskSlot {
 
     /** Revoke every ticket across a level change, retaining only an explicit owner's hold. */
     public TaskSlot transition(String reason) {
+        return transition(reason, false);
+    }
+
+    /** A pending conversation may coexist with direct follow. Neither AI plans nor their tails qualify. */
+    public boolean continuousFollow() {
+        requireThread();
+        return directFollow && outcome.state() == State.RUNNING;
+    }
+
+    public boolean followPending() { requireThread(); return followPending; }
+
+    public TaskSlot transition(String reason, boolean resumeFollow) {
         requireThread();
         if (closed) throw new IllegalStateException("Session ended");
         var next = new TaskSlot(bot, release, relinquish, stats);
         next.explicitHold = explicitHold;
+        next.followPending = !explicitHold && resumeFollow;
         next.outcome = explicitHold ? outcome : new Outcome(State.CANCELLED, "stopped, " + reason, 0);
         close();
         return next;
@@ -460,6 +484,7 @@ public final class TaskSlot {
         requireThread();
         if (closed) return;
         closed = endSession;
+        followPending = false;
         ++revision;
         ++ticketNumber;
         clearCandidate();
@@ -479,6 +504,7 @@ public final class TaskSlot {
         pause = null;
         if (executing != null) relinquish.accept(executing);
         executing = null;
+        directFollow = false;
         plan = List.of();
         outcome = new Outcome(state, reason, outcome.completed());
         var old = executingTarget;

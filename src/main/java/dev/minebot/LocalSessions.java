@@ -3,6 +3,7 @@ package dev.minebot;
 import dev.minebot.bot.LocalRegistration;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.carpet.CarpetBody;
+import dev.minebot.command.CommandAccess;
 import dev.minebot.command.Order;
 import dev.minebot.compat.WorldApi;
 import dev.minebot.mixin.ListenerConnection;
@@ -32,7 +33,7 @@ final class LocalSessions {
     private final Path skins;
     private final NameAndId host;
     private final UUID originalOwner;
-    private final HostLink<Connection> transport = new HostLink<>();
+    private final HostLink<Connection, ServerPlayer> transport = new HostLink<>();
     private final Set<NameAndId> earlyVisitors = new HashSet<>();
     private boolean published;
     private boolean disabled;
@@ -53,15 +54,23 @@ final class LocalSessions {
         disabled = originalOwner == null;
     }
 
-    static final class HostLink<C> {
+    static final class HostLink<C, P> {
         private C original;
+        private P active;
 
-        void capture(C link, boolean memory, boolean fake) {
-            if (original == null && memory && !fake) original = link;
+        void capture(C link, P player, boolean memory, boolean fake) {
+            if (original == null && memory && !fake) {
+                original = link;
+                active = player;
+            }
         }
 
-        boolean current(C link) {
-            return original != null && original == link;
+        boolean current(C link, P player) {
+            return original != null && original == link && active == player;
+        }
+
+        void replace(C link, P previous, P current) {
+            if (current(link, previous)) active = current;
         }
     }
 
@@ -71,11 +80,12 @@ final class LocalSessions {
 
     // Respawn replaces the player entity, never the original local transport.
     void connected(ServerPlayer player) {
-        if (disabled || CarpetBody.fake(player) || player.connection == null) return;
+        if (disabled || CarpetBody.fake(player) || player.connection == null
+                || player.connection.player != player || player.level().getServer() != server) return;
         var link = ((ListenerConnection) player.connection).minebot$connection();
         if (matches(host, originalOwner, player.nameAndId())) {
-            transport.capture(link, link.isMemoryConnection(), CarpetBody.fakeConnection(link));
-            if (transport.current(link)) return;
+            transport.capture(link, player, link.isMemoryConnection(), CarpetBody.fakeConnection(link));
+            if (transport.current(link, player)) return;
         }
         if (CarpetBody.fakeConnection(link)) return;
         MineBot.sessions(server).ifPresentOrElse(manager -> manager.visitor(player.nameAndId()),
@@ -83,13 +93,18 @@ final class LocalSessions {
     }
 
     boolean owner(ServerPlayer player) {
+        return !player.isRemoved() && player.isAlive() && present(player);
+    }
+
+    /** A death screen retains the original connection but cannot issue commands. */
+    boolean present(ServerPlayer player) {
         if (!server.isSameThread() || disabled || !server.isRunning() || server.isStopped()
-                || CarpetBody.fake(player)
-                || !player.isAlive() || player.isRemoved() || player.gameMode() != GameType.SURVIVAL
+                || CarpetBody.fake(player) || player.level().getServer() != server
+                || !CommandAccess.retainedEntity(player) || player.gameMode() != GameType.SURVIVAL
                 || player.connection == null || player.connection.player != player || player.hasDisconnected()
                 || !player.connection.isAcceptingMessages() || server.getSingleplayerProfile() == null) return false;
         var connection = ((ListenerConnection) player.connection).minebot$connection();
-        if (!transport.current(connection) || connection.getPacketListener() != player.connection
+        if (!transport.current(connection, player) || connection.getPacketListener() != player.connection
                 || !connection.isConnected() || !server.getConnection().getConnections().contains(connection)
                 || !connection.isMemoryConnection() || CarpetBody.fakeConnection(connection)) return false;
         return host.equals(new NameAndId(server.getSingleplayerProfile()))
@@ -186,7 +201,7 @@ final class LocalSessions {
             cancel();
             deactivate();
             if (owner(source)) source.sendSystemMessage(Component.literal(
-                    "Companion unavailable. Check the name, owner and matching world backup."));
+                    "Cannot verify saved data. Preserve the save and check the owner and matching world backup."));
             return;
         }
         if (continuation != null && owner(source)) continuation.accept(manager);
@@ -215,12 +230,20 @@ final class LocalSessions {
     }
 
     boolean originalConnection(ServerPlayer player) {
-        return player.connection != null && transport.current(((ListenerConnection) player.connection).minebot$connection());
+        return player.connection != null && transport.current(((ListenerConnection) player.connection).minebot$connection(), player);
+    }
+
+    void respawn(ServerPlayer previous, ServerPlayer current) {
+        // Vanilla updates listener.player after AFTER_RESPAWN. present() still denies access until then.
+        if (!originalConnection(previous) || previous.connection != current.connection
+                || previous.level().getServer() != server || current.level().getServer() != server
+                || CarpetBody.fake(current) || !matches(host, originalOwner, current.nameAndId())
+                || server.getPlayerList().getPlayer(host.id()) != current) return;
+        transport.replace(((ListenerConnection) current.connection).minebot$connection(), previous, current);
     }
 
     void transition(ServerPlayer player) {
         if (requester == player) cancel();
-        if (originalConnection(player)) MineBot.sessions(server).ifPresent(SessionManager::retireHost);
     }
 
     boolean joinPending(ServerPlayer source) {

@@ -3,6 +3,7 @@ package dev.minebot;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.command.AiCommand;
+import dev.minebot.command.CommandAccess;
 import dev.minebot.task.Outcome;
 import dev.minebot.task.TaskSlot;
 import java.io.IOException;
@@ -16,6 +17,10 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.gametest.framework.GameTestSequence;
+import net.minecraft.network.DisconnectionDetails;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ServerboundClientCommandPacket;
+import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.item.ItemEntity;
@@ -23,6 +28,8 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.storage.LevelData;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
@@ -64,8 +71,17 @@ public final class DeliveryTest {
             }
         });
         owner.fixture.whenActive(test, loaded, manager -> {
+            other.player.snapTo(Vec3.atBottomCenterOf(camp), 0, 0);
             owner.fixture.joinActive(ID);
-            test.startSequence().thenWaitUntil(() -> test.assertTrue(manager.body(ID).isPresent(), "Joining"))
+            test.startSequence().thenWaitUntil(() -> test.assertValueEqual(manager.state(ID),
+                            SessionManager.State.OFFLINE, "Reject occupied camp"))
+                    .thenExecute(() -> {
+                        test.assertTrue(owner.message.contains("occupied") && owner.message.contains("registered"),
+                                "Missing occupied-camp diagnostic " + owner.message);
+                        test.assertValueEqual(manager.registry().roster(ownerId), List.of(ID), "Repeated registration");
+                        other.player.snapTo(Vec3.atBottomCenterOf(feet.east(4)), 0, 0);
+                        owner.fixture.joinActive(ID);
+                    }).thenWaitUntil(() -> test.assertTrue(manager.body(ID).isPresent(), "Joining"))
                     .thenExecuteAfter(3, () -> exercise(test, manager, owner, other, feet));
         });
     }
@@ -339,10 +355,80 @@ public final class DeliveryTest {
                 .thenExecute(() -> {
                     owner.player.snapTo(Vec3.atBottomCenterOf(root.north(3).west()), 0, 0);
                     test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 1, owner.message);
+                    owner.fixture.defer(() -> {
+                        var player = owner.player.connection.player;
+                        if (player != owner.player && player.level().getServer().getPlayerList().getPlayer(player.getUUID()) == player)
+                            player.connection.onDisconnect(new DisconnectionDetails(Component.literal("Test logout")));
+                    });
+                    die(test, owner.player);
+                    test.assertFalse(CommandAccess.eligible(owner.player), "Dead owner retained command access");
+                    test.assertTrue(manager.task(ID).isEmpty() && slot.active().isEmpty(), "Delivery still executable");
+                }).thenExecuteAfter(25, () -> {
+                    test.assertValueEqual(bot.getInventory().countItem(Items.RAW_IRON), 1, "Toss after owner transition");
+                    test.assertTrue(manager.isOnlineBody(bot), "Lost companion on death screen");
+                    respawn(test, owner.player);
+                }).thenExecuteAfter(3, () -> {
+                    var current = owner.player.connection.player;
+                    test.assertTrue(manager.owner(ID).orElseThrow() == current && manager.body(ID).orElseThrow() == bot,
+                            "Replacement did not inherit the living body");
+                    test.assertValueEqual(AiCommand.dispatch(current, "MB-Give {deliver}"), 0, "Death replay");
+                    test.assertTrue(owner.message.contains("No verified mining drops"), owner.message);
+                    test.assertValueEqual(AiCommand.dispatch(current, "MB-Give {follow}"), 1, owner.message);
+                    manager.onLeave(owner.player);
                     manager.onTransition(owner.player, "death");
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 0, "Death replay");
-                }).thenExecuteAfter(3, () -> test.assertValueEqual(bot.getInventory().countItem(Items.RAW_IRON),
-                        1, "Toss after owner transition"));
+                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {stop}"), 0, "Stale command");
+                    test.assertValueEqual(manager.task(ID).orElseThrow().plan().getFirst().action(), "follow",
+                            "Stale callback cancelled follow");
+                });
+        for (String order : List.of("follow", "wait", "stop")) {
+            seq.thenExecute(() -> {
+                var current = owner.player.connection.player;
+                test.assertValueEqual(AiCommand.dispatch(current, "MB-Give {" + order + "}"), 1, owner.message);
+                die(test, current);
+            }).thenExecuteAfter(2, () -> {
+                respawn(test, owner.player.connection.player);
+                if (order.equals("follow")) owner.player.connection.player.setRemainingFireTicks(55);
+            }).thenExecuteAfter(3, () -> {
+                if (order.equals("follow")) {
+                    var slotAfterDeath = manager.task(ID).orElseThrow();
+                    test.assertTrue(slotAfterDeath.followPending() && slotAfterDeath.active().isEmpty(),
+                            "Follow ran before the owner's landing was safe");
+                    owner.player.connection.player.clearFire();
+                }
+            }).thenExecuteAfter(5, () -> {
+                var resumed = manager.task(ID).orElseThrow();
+                test.assertTrue(manager.body(ID).orElseThrow() == bot, "Replaced body");
+                if (order.equals("follow")) {
+                    test.assertTrue(resumed.active().isPresent() && resumed.plan().getFirst().action().equals("follow"),
+                            resumed.status());
+                } else {
+                    test.assertTrue(resumed.held() && resumed.active().isEmpty(), "Lost " + order);
+                    test.assertValueEqual(resumed.status(), order.equals("wait") ? "waiting" : "stopped", "Hold");
+                }
+            });
+        }
+        seq.thenExecute(() -> {
+            var current = owner.player.connection.player;
+            die(test, current);
+            respawn(test, current);
+            // Vanilla applies hardcore spectator mode after the respawn event, before the next tick.
+            current.connection.player.setGameMode(GameType.SPECTATOR);
+            test.assertFalse(CommandAccess.eligible(current.connection.player), "Spectator gained control");
+        }).thenExecuteAfter(3, () -> test.assertFalse(manager.isOnlineBody(bot), "Spectator retained the body"));
+    }
+
+    private static void die(GameTestHelper test, ServerPlayer player) {
+        player.setRespawnPosition(new ServerPlayer.RespawnConfig(
+                LevelData.RespawnData.of(player.level().dimension(), player.blockPosition(), 0, 0), true), false);
+        test.assertTrue(player.hurtServer(player.level(), player.level().damageSources().genericKill(), Float.MAX_VALUE),
+                "Lethal damage refused");
+    }
+
+    private static void respawn(GameTestHelper test, ServerPlayer player) {
+        player.connection.handleClientCommand(new ServerboundClientCommandPacket(
+                ServerboundClientCommandPacket.Action.PERFORM_RESPAWN));
+        player.connection.handleAcceptPlayerLoad(new ServerboundPlayerLoadedPacket());
+        test.assertTrue(player.connection.player != player && player.connection.player.isAlive(), "Missing replacement");
     }
 
     private static void mixed(GameTestHelper test, GameTestSequence seq, OverheadTest.Viewer owner,

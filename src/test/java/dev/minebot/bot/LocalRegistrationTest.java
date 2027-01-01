@@ -47,6 +47,33 @@ class LocalRegistrationTest {
         return registry;
     }
 
+    @Test void registeredJoinReportsIdentityConflictOrUnreadableSaveWithoutAllocatingAgain() throws IOException {
+        Path file = open("MineBot");
+        byte[] before = Files.readAllBytes(file);
+        BotRegistry.Binding first;
+        try (var profiles = ProfileStore.open(world)) {
+            var identity = new BodyIdentity(world);
+            var registry = BotRegistry.load(file, world.getFileName().toString(), profiles, identity);
+            first = registry.binding(owner, registry.resolve(owner, "MineBot").getFirst());
+            identity.remember(new net.minecraft.server.players.NameAndId(UUID.randomUUID(), "MINEBOT"));
+            var conflict = assertThrows(IllegalArgumentException.class, () -> registry.resolve(owner, "minebot"));
+            assertTrue(conflict.getMessage().contains("identity conflict"), conflict.getMessage());
+            assertEquals(List.of(first.id()), registry.roster(owner));
+            assertFalse(assertThrows(IllegalArgumentException.class, () -> registry.resolve(UUID.randomUUID(), "MineBot"))
+                    .getMessage().contains("identity conflict"));
+        }
+        var marker = file.resolveSibling(first.body() + ".state");
+        Files.writeString(marker, "damaged");
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = registry(file, profiles);
+            var damaged = assertThrows(IllegalArgumentException.class, () -> registry.resolve(owner, "MineBot"));
+            assertTrue(damaged.getMessage().contains("saved data"), damaged.getMessage());
+            assertEquals(List.of(first.id()), registry.roster(owner));
+            assertEquals("damaged", Files.readString(marker));
+        }
+        assertArrayEquals(before, Files.readAllBytes(file));
+    }
+
     private CompletableFuture<Void> pauseWriter(ProfileStore profiles) throws ReflectiveOperationException {
         var gate = new CompletableFuture<Void>();
         var writer = ProfileStore.class.getDeclaredField("writer");

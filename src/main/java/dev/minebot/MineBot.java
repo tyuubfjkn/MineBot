@@ -93,6 +93,12 @@ public final class MineBot implements ModInitializer {
                 transition(player, "death");
             }
         });
+        ServerPlayerEvents.AFTER_RESPAWN.register((previous, current, alive) -> {
+            var server = current.level().getServer();
+            var local = LOCAL.get(server);
+            if (local != null) local.respawn(previous, current);
+            sessions(server).ifPresent(manager -> manager.onOwnerRespawn(previous, current));
+        });
         FabricHooks.onTransfer(player -> transition(player, "changed dimension"));
         ServerPlayerEvents.LEAVE.register(player -> {
             SurvivalRestore.onRemoving(player);
@@ -145,6 +151,13 @@ public final class MineBot implements ModInitializer {
         if (source == null) return false;
         var local = LOCAL.get(source.level().getServer());
         return local != null && local.owner(source);
+    }
+
+    /** Identity checks during death only. Does not grant command or model access. */
+    public static boolean localPresent(ServerPlayer source) {
+        if (source == null) return false;
+        var local = LOCAL.get(source.level().getServer());
+        return local != null && local.present(source);
     }
 
     public static boolean handleLocal(ServerPlayer source, Order order, Consumer<SessionManager> continuation) {

@@ -13,6 +13,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.PermissionLevel;
 import net.minecraft.server.players.NameAndId;
+import net.minecraft.world.entity.Entity;
 
 /** Live authority. Never trust chat text, the apparent /execute entity or a remote client panel. */
 public final class CommandAccess {
@@ -24,15 +25,26 @@ public final class CommandAccess {
     }
 
     public static boolean eligible(ServerPlayer player) {
-        if (player == null || CarpetBody.fake(player) || player.isRemoved() || player.hasDisconnected()
-                || player.connection == null || player.connection.player != player
+        return player != null && !player.isRemoved() && player.isAlive() && present(player);
+    }
+
+    /** After twenty ticks vanilla removes the corpse but leaves the player and connection in the list. */
+    public static boolean retainedEntity(ServerPlayer player) {
+        return !player.isRemoved() || player.getRemovalReason() == Entity.RemovalReason.KILLED && player.isDeadOrDying();
+    }
+
+    /** Death can retain a verified connection. Only eligible() grants control. */
+    public static boolean present(ServerPlayer player) {
+        if (player == null || CarpetBody.fake(player) || !retainedEntity(player) || player.hasDisconnected()
+                || player.isSpectator() || player.connection == null || player.connection.player != player
                 || !player.connection.isAcceptingMessages()) return false;
         var server = player.level().getServer();
         if (!server.isSameThread() || server.getPlayerList().getPlayer(player.getUUID()) != player) return false;
-        if (MineBot.integrated(server)) return MineBot.localOwner(player);
+        if (MineBot.integrated(server)) return MineBot.localPresent(player);
         var connection = ((ListenerConnection) player.connection).minebot$connection();
         if (!server.usesAuthentication() || !server.isUsingWhitelist()
-                || CarpetBody.fakeConnection(connection) || connection.isMemoryConnection()) return false;
+                || CarpetBody.fakeConnection(connection) || connection.isMemoryConnection()
+                || !connection.isConnected()) return false;
         return admitted(player);
     }
 

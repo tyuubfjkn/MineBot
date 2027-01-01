@@ -1,5 +1,6 @@
 package dev.minebot.bot;
 
+import dev.minebot.model.Budget;
 import dev.minebot.model.FakeEndpoint;
 import dev.minebot.model.ModelClient;
 import dev.minebot.model.WorkLimits;
@@ -22,13 +23,66 @@ class LocalModelTest {
     private final UUID owner = UUID.randomUUID();
     private final Object session = new Object();
     private Object current = session;
+    private Object connected = session;
     private final ArrayList<String> messages = new ArrayList<>();
     private final TaskSlot slot = new TaskSlot(new BotId(UUID.randomUUID()), () -> {});
-    private final LocalModel<Object> model = new LocalModel<>(ModelClient.disabled(), s -> s == current,
+    private final LocalModel<Object> model = new LocalModel<>(ModelClient.disabled(), s -> s == current, s -> s == connected,
             (s, message) -> messages.add(message), () -> slot.pending().ifPresent(slot::reject));
 
     private ModelClient client(int limit) {
         return ModelClient.local(owner, "https://127.0.0.1/v1/chat/completions", "test", "dummy", limit);
+    }
+
+    @Test void deathPausesAccessAndOldRepliesButKeepsTheOriginalBudget() {
+        var budget = new Budget(3);
+        try (var active = ModelClient.local(owner, "https://127.0.0.1/v1/chat/completions", "test", "dummy", budget)) {
+            model.enable(session, CompletableFuture.completedFuture(active));
+            model.tick();
+            assertTrue(budget.tryAcquire(owner, UUID.randomUUID()));
+            var old = slot.begin(UUID.randomUUID());
+            current = null;
+            model.pause(session);
+            model.tick();
+            assertFalse(model.client().allowed(owner));
+            assertThrows(IllegalArgumentException.class, () -> model.test(session, owner));
+            assertFalse(slot.accept(old, List.of(new Step("follow", "owner", 0))));
+            var replacement = new Object();
+            connected = current = replacement;
+            // The panel can poll between the vanilla listener update and the next server tick.
+            assertEquals("Off", model.status(owner));
+            assertThrows(IllegalArgumentException.class, () -> model.test(replacement, owner));
+            model.resume(new Object(), replacement);
+            assertFalse(model.client().allowed(owner));
+            model.resume(session, replacement);
+            model.tick();
+            assertSame(active, model.client());
+            assertEquals(2, model.client().remaining());
+            model.pause(session);
+            assertSame(active, model.client(), "stale owner paused the replacement");
+            assertEquals(1, messages.size());
+        }
+    }
+
+    @Test void deathDuringSetupOrDisconnectDuringDeathCannotReviveAClient() {
+        var late = new CompletableFuture<ModelClient>();
+        model.enable(session, late);
+        model.pause(session);
+        try (var stale = client(2); var active = client(3)) {
+            late.complete(stale);
+            model.tick();
+            assertFalse(stale.allowed(owner));
+            assertTrue(messages.isEmpty());
+            model.enable(session, CompletableFuture.completedFuture(active));
+            model.tick();
+            current = null;
+            model.pause(session);
+            connected = null;
+            model.tick();
+            connected = current = new Object();
+            model.resume(session, current);
+            assertFalse(active.allowed(owner));
+            assertFalse(model.client().allowed(owner));
+        }
     }
 
     @Test void busyProbeKeepsItsOwnReasonEvenWhenTalkFinishesBeforeTick(@TempDir Path temp) throws Exception {

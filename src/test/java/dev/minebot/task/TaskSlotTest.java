@@ -16,6 +16,43 @@ class TaskSlotTest {
     private final List<Step> bridge = List.of(new Step("bridge", "pointed", 3));
     private final TaskSlot slot = new TaskSlot(id, () -> {});
 
+    @Test void deathRetainsOnlyDirectFollowAndInvalidatesAnOverlappingModelReply() {
+        var active = slot.prepare(UUID.randomUUID());
+        assertTrue(slot.promote(active, follow, true));
+        assertTrue(slot.accept(active, follow));
+        var late = slot.begin(UUID.randomUUID());
+        assertTrue(slot.continuousFollow());
+        var next = slot.transition("death", slot.continuousFollow());
+        assertTrue(next.followPending());
+        assertFalse(slot.accept(late, bridge));
+        assertFalse(next.accept(late, follow));
+        next.waitHere();
+        assertFalse(next.followPending());
+        assertTrue(next.accept(next.begin(UUID.randomUUID()), follow));
+        assertFalse(next.continuousFollow(), "model response must not grant persistent follow");
+        var issued = next.prepare(UUID.randomUUID());
+        assertTrue(next.promote(issued, follow, true));
+        assertTrue(next.accept(issued, follow));
+        var retry = next.transition("death", next.continuousFollow());
+        retry.stop();
+        assertFalse(retry.followPending());
+        assertTrue(retry.held());
+    }
+
+    @Test void deathDoesNotRetainSuppliesOrAFollowAtTheEndOfAnOldPlan() {
+        var active = slot.begin(UUID.randomUUID());
+        assertTrue(slot.accept(active, List.of(bridge.getFirst(), follow.getFirst())));
+        assertTrue(slot.finish(active, Outcome.State.DONE, "done"));
+        assertFalse(slot.continuousFollow());
+        var mining = slot.begin(UUID.randomUUID());
+        assertTrue(slot.accept(mining, bridge));
+        assertTrue(slot.pauseForSupplies(mining, UUID.randomUUID(), 0, left -> Needs.bridge(left, 0), () -> true));
+        var next = slot.transition("death", slot.continuousFollow());
+        assertFalse(next.followPending());
+        assertTrue(next.pause().isEmpty());
+        assertTrue(slot.pause().isEmpty());
+    }
+
     @Test void cancellingAnInterruptedOrderNeverTouchesTheNewerPendingOrRunningTicket() {
         var old = slot.begin(UUID.randomUUID());
         assertTrue(slot.accept(old, follow));

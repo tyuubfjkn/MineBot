@@ -29,16 +29,27 @@ class LocalSessionsTest {
     @Test void originalTransportIsNeverReplacedByASecondMemoryLinkOrAGuest() {
         var first = new Object();
         var second = new Object();
-        var link = new LocalSessions.HostLink<>();
-        link.capture(second, false, false);
-        link.capture(second, true, true);
-        assertFalse(link.current(second));
-        assertFalse(link.current(null));
-        link.capture(first, true, false);
-        assertTrue(link.current(first));
-        link.capture(second, true, false);
-        assertFalse(link.current(second));
-        assertTrue(link.current(first));
+        var owner = new Object();
+        var next = new Object();
+        var link = new LocalSessions.HostLink<Object, Object>();
+        link.capture(second, owner, false, false);
+        link.capture(second, owner, true, true);
+        assertFalse(link.current(second, owner));
+        assertFalse(link.current(null, owner));
+        link.capture(first, owner, true, false);
+        assertTrue(link.current(first, owner));
+        link.capture(second, next, true, false);
+        link.capture(first, next, true, false);
+        assertFalse(link.current(second, next));
+        assertTrue(link.current(first, owner));
+        link.replace(second, owner, next);
+        link.replace(first, new Object(), next);
+        assertTrue(link.current(first, owner));
+        link.replace(first, owner, next);
+        assertFalse(link.current(first, owner), "a stale leave can retire the new player");
+        assertTrue(link.current(first, next));
+        link.replace(first, owner, new Object());
+        assertTrue(link.current(first, next));
     }
 
     @Test void onlyTheDefaultNameMayImplicitlyCreateAnIdentity() {

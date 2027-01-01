@@ -21,6 +21,7 @@ import dev.minebot.skin.SkinService;
 import dev.minebot.survival.Needs;
 import dev.minebot.survival.Vitals;
 import dev.minebot.task.Runner;
+import dev.minebot.task.Step;
 import dev.minebot.task.SupplyPause;
 import dev.minebot.task.TaskSlot;
 import dev.minebot.task.Ticket;
@@ -39,6 +40,7 @@ import java.util.function.IntSupplier;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.server.players.NameAndId;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.storage.LevelResource;
@@ -118,7 +120,9 @@ public final class SessionManager {
     private final class Session {
         final Runner.Work work = new Runner.Work(SessionManager.this);
         final Binding binding;
-        final ServerPlayer owner;
+        final ServerGamePacketListenerImpl connection;
+        ServerPlayer owner;
+        boolean awaitingOwner;
         final Needs needs = new Needs(() -> System.nanoTime() / 1_000_000);
         Needs.Notice notice = Needs.Notice.NONE;
         State state = State.JOINING;
@@ -130,6 +134,7 @@ public final class SessionManager {
         Session(Binding binding, ServerPlayer owner) {
             this.binding = binding;
             this.owner = owner;
+            this.connection = owner.connection;
             task = new TaskSlot(binding.id(), this::release, reservations::release, stats());
         }
 
@@ -144,6 +149,7 @@ public final class SessionManager {
     private final Prepared data;
     private final Executor io;
     private final Map<BotId, Session> sessions = new HashMap<>();
+    private final Map<ServerPlayer, ServerPlayer> replacements = new IdentityHashMap<>();
     private final Map<BotId, CompletableFuture<Void>> pending = new HashMap<>();
     private final Runner runner = new Runner(this, id -> sessions.get(id).work);
     private final PendingRequests requests;
@@ -174,7 +180,7 @@ public final class SessionManager {
     private SessionManager(MinecraftServer server, Prepared data, Executor io) {
         this.server = server;
         this.data = data;
-        this.localModel = data.local ? new LocalModel<>(data.model, this::currentHost,
+        this.localModel = data.local ? new LocalModel<>(data.model, this::currentHost, this::retainedHost,
                 (player, text) -> player.sendSystemMessage(Component.literal(text)), this::cancelRequests) : null;
         this.requests = new PendingRequests(this, data.local);
         this.actions = new WorldActions(this);
@@ -353,7 +359,11 @@ public final class SessionManager {
     }
 
     private boolean currentHost(ServerPlayer player) {
-        return data.local && !stopped && MineBot.localOwner(player) && player.level().getServer() == server
+        return player != null && !player.isRemoved() && player.isAlive() && retainedHost(player);
+    }
+
+    private boolean retainedHost(ServerPlayer player) {
+        return data.local && !stopped && MineBot.localPresent(player) && player.level().getServer() == server
                 && MineBot.sessions(server).orElse(null) == this;
     }
 
@@ -570,30 +580,85 @@ public final class SessionManager {
 
     public void onTransition(ServerPlayer player, String reason) {
         requireThread();
+        if (player.level().getServer() != server || server.getPlayerList().getPlayer(player.getUUID()) != player) return;
         overhead.stopTracking(null, player);
-        if (!CarpetBody.fake(player) && (!data.local || MineBot.originalHostConnection(player))) {
-            cancelAdmissions(player.getUUID());
-            if (data.local) workZone.revoke();
-        }
+        boolean owner = !CarpetBody.fake(player) && (!data.local || MineBot.originalHostConnection(player));
+        boolean death = owner && reason.equals("death");
+        boolean dismiss = owner && data.local && !death && !reason.equals("changed dimension");
+        if (owner) cancelAdmissions(player.getUUID());
         for (var session : List.copyOf(sessions.values())) {
             if (session.state == State.LEAVING || session.owner != player && session.player != player) continue;
-            agents.cancel(session.binding.id());
-            if (data.local && session.owner == player && !reason.equals("changed dimension")) {
-                leave(session.binding.id());
+            var id = session.binding.id();
+            if (session.owner == player && (dismiss || death && session.state != State.ONLINE)) {
+                leave(id);
                 continue;
             }
-            if (session.player == player) overhead.remove(session.binding.id());
-            watch.forget(session.binding.id());
+            // Capture direct follow before cancelling the conversation or revoking the local permit.
+            boolean follow = death && (session.task.continuousFollow() || session.task.followPending());
+            if (death) session.awaitingOwner = true;
+            agents.cancel(id);
+            if (session.player == player) overhead.remove(id);
+            watch.forget(id);
             session.work.forgetDrops();
-            session.task = session.task.transition(reason);
+            if (session.restore.died()) session.task.close();
+            else session.task = session.task.transition(reason, follow);
+        }
+        if (owner && data.local) {
+            if (dismiss) retireHost();
+            else {
+                workZone.revoke();
+                if (death) {
+                    generation++;
+                    localModel.pause(player);
+                }
+            }
         }
     }
 
+    public void onOwnerRespawn(ServerPlayer previous, ServerPlayer current) {
+        requireThread();
+        if (stopped || previous == current || CarpetBody.fake(previous) || CarpetBody.fake(current)
+                || previous.level().getServer() != server || current.level().getServer() != server
+                || !previous.nameAndId().equals(current.nameAndId()) || !previous.getUUID().equals(current.getUUID())
+                || previous.connection == null || previous.connection != current.connection
+                || server.getPlayerList().getPlayer(current.getUUID()) != current) return;
+        // In vanilla, AFTER_RESPAWN precedes listener.player assignment and hardcore spectator mode.
+        replacements.put(previous, current);
+    }
+
+    private void rebindOwners() {
+        if (replacements.isEmpty()) return;
+        replacements.entrySet().removeIf(entry -> entry.getKey().connection != entry.getValue().connection
+                || !CommandAccess.eligible(entry.getValue()));
+        if (data.local) replacements.forEach(localModel::resume);
+        for (var session : sessions.values()) {
+            var current = replacements.get(session.owner);
+            if (current == null || session.connection != current.connection || !session.awaitingOwner
+                    || session.state != State.ONLINE || session.restore.died() || !session.player.isAlive()
+                    || !session.attempt.owns(session.player) || !isUsable(session.binding)) continue;
+            session.owner = current;
+            session.awaitingOwner = false;
+        }
+        replacements.clear();
+    }
+
+    private boolean connected(Session session) {
+        var player = session.owner;
+        if (stopped || player.level().getServer() != server || session.connection != player.connection
+                || !session.binding.owner().equals(player.getUUID())) return false;
+        if (data.local || session.awaitingOwner) return CommandAccess.present(player);
+        return player.connection != null && player.connection.player == player && !player.hasDisconnected()
+                && !player.isRemoved() && !player.isSpectator()
+                && server.getPlayerList().getPlayer(session.binding.owner()) == player && CommandAccess.admitted(player);
+    }
+
     private boolean ownerPresent(Session session) {
-        return !stopped && server.getPlayerList().getPlayer(session.binding.owner()) == session.owner
-                && !session.owner.hasDisconnected() && !session.owner.isRemoved()
-                && (data.local ? MineBot.localOwner(session.owner)
-                        : CommandAccess.admitted(session.owner));
+        return !session.awaitingOwner && session.owner.isAlive() && connected(session);
+    }
+
+    private boolean retained(Session session) {
+        if (sessions.get(session.binding.id()) != session || !connected(session) || !isUsable(session.binding)) return false;
+        return session.awaitingOwner ? !session.owner.isAlive() && session.state == State.ONLINE : session.owner.isAlive();
     }
 
     private boolean authorized(Session session) {
@@ -608,9 +673,9 @@ public final class SessionManager {
         if (!isUsable(binding)) throw new IllegalArgumentException("Companion frozen. Check /minebot limit.");
         respawns.requireAvailable(id);
         var player = server.getPlayerList().getPlayer(owner);
+        if (player == null || CarpetBody.fake(player)) throw new IllegalArgumentException("Owner unavailable");
         var session = new Session(binding, player);
-        if (player == null || CarpetBody.fake(player) || !ownerPresent(session))
-            throw new IllegalArgumentException("Owner unavailable");
+        if (!ownerPresent(session)) throw new IllegalArgumentException("Owner unavailable");
         if (sessions.putIfAbsent(id, session) != null) return;
         admissions.remove(id);
         respawns.starting(binding);
@@ -631,9 +696,8 @@ public final class SessionManager {
             session.attempt.disconnect();
             finish(session);
             boolean handled = respawns.failed(id, error);
-            if (notify && !handled) session.owner.sendSystemMessage(Component.literal(data.local
-                    ? "Companion could not join. Find open ground or clear the last logout area and retry /minebot join <name>."
-                    : "Companion could not join. Check the camp, identity and saved data."));
+            if (notify && !handled) session.owner.sendSystemMessage(Component.literal(
+                    "Companion is registered but offline. " + session.attempt.refusal()));
         }, server);
     }
 
@@ -678,8 +742,11 @@ public final class SessionManager {
 
     public void onLeave(ServerPlayer player) {
         requireThread();
+        var current = server.getPlayerList().getPlayer(player.getUUID());
+        if (player.level().getServer() != server || current != null && current != player) return;
         overhead.stopTracking(null, player);
         if (!CarpetBody.fake(player)) {
+            if (data.local && MineBot.originalHostConnection(player)) retireHost();
             data.identity.remember(player.nameAndId());
             cancelAdmissions(player.getUUID());
             announced.remove(player.getUUID());
@@ -719,6 +786,7 @@ public final class SessionManager {
         tickStart = System.nanoTime();
         ticking = true;
         data.profiles.beginTick();
+        rebindOwners();
         workZone.tick();
         if (data.local) localModel.tick();
         if (data.local || server.isDedicatedServer()) {
@@ -734,11 +802,18 @@ public final class SessionManager {
             BotId id = session.binding.id();
             if (session.state == State.LEAVING && session.player != null && !session.attempt.present())
                 finish(session);
-            else if (!authorized(session) || session.state == State.ONLINE && !session.attempt.owns(session.player))
+            else if (!retained(session) || session.state == State.ONLINE && !session.attempt.owns(session.player))
                 leave(id);
             else if (session.state == State.JOINING) session.attempt.tick();
-            else if (session.state == State.ONLINE && !session.restore.died()) {
+            else if (session.state == State.ONLINE && !session.restore.died() && !session.awaitingOwner) {
                 guard.tick(id);
+                if (session.task.followPending() && !agents.suspended(id) && guard.safeToResume(id)) {
+                    try {
+                        runner.issue(session.binding.owner(), id, new Step("follow", "owner", 0));
+                    } catch (IllegalArgumentException refused) {
+                        // Admission rechecks the world. Retry only while the same unclaimed intent survives.
+                    }
+                }
                 if (session.state == State.ONLINE && !agents.suspended(id)) {
                     long start = System.nanoTime();
                     runner.tick(id);

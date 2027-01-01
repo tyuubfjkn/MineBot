@@ -63,7 +63,7 @@ public final class PreviewProbe implements ClientModInitializer {
         INDIRECT, CANCEL, DUPLICATE, DAMAGE, DEATH, RESPAWN, KEEP_DEATH, KEEP_RESPAWN, RETURN_B, STATUS_B,
         STAND_NEAR, AIM, ACTIVE_TASK, BEFORE_LAN, LAN_STATUS, REAUTHORIZE, OLD_CONFIRM, FRESH_FOLLOW, FRESH_STATUS,
         VISIT, VISIT_STATUS, COLLISION, CONFLICT_JOIN, GUEST_GONE, RECOVER, RECOVER_JOIN,
-        AIR, NO_FLOOR, CLEARING, PORTAL_FOLLOW, PORTAL_DENIED, HOST_DEATH, HOST_RESPAWN, HOST_REJOIN,
+        AIR, NO_FLOOR, CLEARING, PORTAL_FOLLOW, PORTAL_DENIED, HOST_DEATH, HOST_RESPAWN,
         NETHER, DIMENSION_CHECK, BACK, BACK_REJOIN
     }
 
@@ -127,6 +127,7 @@ public final class PreviewProbe implements ClientModInitializer {
     private volatile UUID departed;
     private ServerPlayer originalBody; // Server thread only, cleared on LEAVE.
     private ServerGamePacketListenerImpl originalConnection;
+    private ServerPlayer previousHost; // Server thread only, from lethal damage until the next transfer.
     private Bot beforeSwitch;
     private String activeReceipt;
     private volatile Vec3 respawn;
@@ -563,7 +564,7 @@ public final class PreviewProbe implements ClientModInitializer {
             }
             case CONFLICT_JOIN -> {
                 check(b == null, "conflicting selector admitted");
-                if (age < 12 || !replies.contains("unavailable")) return;
+                if (age < 12 || !replies.contains("identity conflict")) return;
                 request.set(Fixture.DEPART);
                 advance(Phase.GUEST_GONE);
             }
@@ -657,7 +658,7 @@ public final class PreviewProbe implements ClientModInitializer {
         return frame.cheats ? secondAlias : "Atlas";
     }
 
-    /** One ordinary world. Only the host changes dimension, and each return requires an explicit join. */
+    /** One ordinary world. Only the host dies and changes dimension. */
     private void runNatural(Minecraft mc, Frame f) {
         Bot b = f.bot;
         int age = f.tick - sinceTick;
@@ -681,6 +682,8 @@ public final class PreviewProbe implements ClientModInitializer {
                 check(b == null && aboveClearing(f.host) && aboveClearing(mc.player.position()),
                         "unsafe admission or unstable no-floor fixture");
                 if (!replies.contains("Find open ground")) return;
+                check(replies.contains("registered but offline") && replies.contains("No safe ground"),
+                        "no-floor failure did not distinguish registration from placement");
                 request.set(Fixture.CLEARING);
                 advance(Phase.CLEARING);
             }
@@ -722,23 +725,24 @@ public final class PreviewProbe implements ClientModInitializer {
             }
             case HOST_DEATH -> {
                 if (!(ProbeApi.screen(mc) instanceof DeathScreen) || !mc.player.isDeadOrDying() || f.alive
-                        || age < 25 || b != null) return;
-                log("host death screen, companion offline, requesting vanilla respawn");
+                        || age < 25) return;
+                restored(b);
+                log("host death screen, original companion waiting, requesting vanilla respawn");
                 advance(Phase.HOST_RESPAWN);
                 mc.player.respawn();
             }
             case HOST_RESPAWN -> {
-                check(b == null, "automatic join on host return");
+                check(b != null, "companion lost during host respawn");
                 if (!home || !f.alive || !mc.player.isAlive() || !mc.player.onGround() || age < 15) return;
-                log("host back in overworld after " + phase);
-                command(mc, "join MineBot", Phase.HOST_REJOIN);
+                if (!visible(mc, b, "Following")) return;
+                log("host respawn resumed follow without another command " + b);
+                advance(Phase.ACTIVE_TASK);
             }
-            case REJOIN, HOST_REJOIN, BACK_REJOIN -> {
+            case REJOIN, BACK_REJOIN -> {
                 if (b == null || !visible(mc, b, phase == Phase.BACK_REJOIN ? "Waiting" : "Idle")) return;
                 restored(b);
                 log("server " + phase + " same companion, position and inventory " + b);
                 if (phase == Phase.REJOIN) command(mc, "follow MineBot", Phase.FOLLOW);
-                else if (phase == Phase.HOST_REJOIN) command(mc, "follow MineBot", Phase.ACTIVE_TASK);
                 else command(mc, "leave MineBot", Phase.FINISH);
             }
             case NETHER -> {
@@ -881,6 +885,16 @@ public final class PreviewProbe implements ClientModInitializer {
             check(host.gameMode() == GameType.SURVIVAL && players.isOp(host.nameAndId()) == cheats,
                     "unexpected survival host permissions");
             Fixture action = request.getAndSet(null);
+            if (previousHost != null) {
+                check(bot != null && bot == originalBody && bot.connection == originalConnection
+                                && originalConnection.player == bot && server.overworld().getEntity(identity) == bot
+                                && bot.isAlive() && !bot.hasDisconnected(),
+                        "host death removed or replaced the companion or its connection");
+                check(bot.getHealth() == 15 && bot.getFoodData().getFoodLevel() == 14
+                                && bot.getInventory().countItem(Items.DIAMOND) == 7,
+                        "host death reset the companion's survival state");
+                if (!host.isAlive()) check(bot.zza == 0 && bot.xxa == 0, "active input on host death screen");
+            }
             if (action == Fixture.VISITOR) {
                 lan.join(host, "Visitor");
             } else if (action == Fixture.COLLIDE) {
@@ -939,6 +953,9 @@ public final class PreviewProbe implements ClientModInitializer {
                     log("companion denied Nether teleport, still in overworld");
                 } else if (action == Fixture.KILL_HOST) {
                     LanFixture.allowWork(host);
+                    previousHost = host;
+                    originalBody = bot;
+                    originalConnection = bot.connection;
                     saved = bot.position();
                     var level = host.level();
                     host.setRespawnPosition(new ServerPlayer.RespawnConfig(
@@ -946,6 +963,9 @@ public final class PreviewProbe implements ClientModInitializer {
                     check(host.hurtServer(level, level.damageSources().genericKill(), Float.MAX_VALUE),
                             "lethal host damage rejected");
                 } else if (action == Fixture.NETHER) {
+                    check(previousHost != null && previousHost != host && previousHost.connection == host.connection,
+                            "expected a new host entity on the original connection");
+                    previousHost = null;
                     LanFixture.allowWork(host); // Also verifies the host's previous death cleared its permit.
                     saved = bot.position();
                     returnPoint = host.position();

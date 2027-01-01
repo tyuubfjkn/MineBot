@@ -224,7 +224,7 @@ public final class Runner {
                 if (!sessions.guard().safeToResume(id)) throw new IllegalArgumentException("We cannot work safely here.");
             tickets.forEach((id, ticket) -> check(ticket, plans.get(id), fixed));
             tickets.forEach((id, ticket) -> {
-                if (!slots.get(id).promote(ticket, plans.get(id))) throw invalid();
+                if (!slots.get(id).promote(ticket, plans.get(id), fixed)) throw invalid();
             });
             return tickets;
         } catch (RuntimeException refusal) {

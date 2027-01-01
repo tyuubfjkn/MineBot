@@ -82,6 +82,8 @@ public final class CarpetBody {
     private final SurvivalRestore restore;
     private final BooleanSupplier current;
     private EntityPlayerMPFake placed;
+    private static final String SAVE_FAILURE = "Cannot verify saved data. Preserve the player save and check the matching world backup.";
+    private String refusal = "Join failed. Check the companion's status before retrying.";
 
     public CarpetBody(MinecraftServer server, Binding binding, SurvivalRestore restore, BooleanSupplier current) {
         this.server = server;
@@ -108,6 +110,7 @@ public final class CarpetBody {
         admission.thenCombine(verified, (loaded, ignored) -> loaded).whenCompleteAsync((loaded, failure) -> {
             if (result.isDone()) return;
             if (failure != null) {
+                if (admission.isCompletedExceptionally()) refusal = SAVE_FAILURE;
                 result.completeExceptionally(failure);
                 return;
             }
@@ -145,6 +148,9 @@ public final class CarpetBody {
         result.completeExceptionally(failure);
     }
 
+    /** Report the failed check without relaying paths, provider errors or internal account names. */
+    public String refusal() { return refusal; }
+
     private ServerPlayer owner() {
         var player = server.getPlayerList().getPlayer(binding.owner());
         if (player == null || fake(player) || !player.isAlive() || player.hasDisconnected()
@@ -158,8 +164,10 @@ public final class CarpetBody {
         if (!current.getAsBoolean() || placed != null || result.isDone()) throw new Retry("admission cancelled");
         if (players.getPlayer(binding.body()) != null || players.getPlayerByName(binding.name()) != null
                 || server.overworld().getEntityInAnyDimension(binding.body()) != null || !ordinary(profile)
-                || !returning && server.services().nameToIdCache().get(binding.body()).isPresent())
+                || !returning && server.services().nameToIdCache().get(binding.body()).isPresent()) {
+            refusal = "Join unavailable due to an identity conflict. Check for a player using this name.";
             throw new IllegalStateException("Identity unavailable");
+        }
     }
 
     private ServerPlayer place() {
@@ -168,9 +176,14 @@ public final class CarpetBody {
         checkIdentity(new NameAndId(profile));
         var options = companionOptions();
         if (original == null) {
-            var level = returning ? restore.savedLevel(server) : campLevel(owner);
-            original = EntityPlayerMPFake.respawnFake(server, level, profile, options);
-            respawn = returning && restore.load(original);
+            try {
+                var level = returning ? restore.savedLevel(server) : campLevel(owner);
+                original = EntityPlayerMPFake.respawnFake(server, level, profile, options);
+                respawn = returning && restore.load(original);
+            } catch (RuntimeException failure) {
+                if (returning) refusal = SAVE_FAILURE;
+                throw failure;
+            }
         }
 
         var body = original;
@@ -178,9 +191,15 @@ public final class CarpetBody {
         if (!returning) {
             var camp = binding.camp();
             boolean nearby = BotRegistry.atOwner(binding);
-            BlockPos pos = nearby ? WorldWatch.localCamp(owner).orElseThrow(() -> new IllegalStateException("No safe ground"))
+            BlockPos pos = nearby ? WorldWatch.localCamp(owner).orElseThrow(() -> {
+                refusal = "No safe ground nearby. Find open ground and retry /minebot join <name>.";
+                return new IllegalStateException("No safe ground");
+            })
                     : new BlockPos(camp.x(), camp.y(), camp.z());
-            if (!nearby && !clearSpawn(body.level(), pos)) throw new IllegalStateException("Camp unavailable");
+            if (!nearby && !clearSpawn(body.level(), pos)) {
+                refusal = "No safe ground at camp. Clear the landing and retry /minebot join <name>.";
+                throw new IllegalStateException("Camp unavailable");
+            }
             body.snapTo(Vec3.atBottomCenterOf(pos), 0, 0);
         } else if (respawn) {
             var transition = preview(owner);
@@ -223,17 +242,22 @@ public final class CarpetBody {
         var level = body.level();
         var pos = body.blockPosition();
         var box = body.getBoundingBox();
-        if (!matches(body, binding) || !WorldWatch.loaded(level, box) || !level.noCollision(body))
+        for (var other : level.players()) {
+            if (box.intersects(other.getBoundingBox())) {
+                refusal = "The landing is occupied. Clear it and retry /minebot join <name>.";
+                throw new Retry("spawn occupied");
+            }
+        }
+        if (!matches(body, binding) || !WorldWatch.loaded(level, box) || !level.noCollision(body)) {
+            refusal = "The landing is blocked or unloaded. Clear the area before retrying.";
             throw new Retry("waiting for a clear spawn area");
+        }
         // Vanilla places a forced non-bed spawn 0.1 blocks above the specified feet position.
         if (respawn && (level.noCollision(body, box.move(0, -0.11, 0))
                 || WorldWatch.hazardous(level.getBlockState(pos.below()))
                 || WorldWatch.hazardous(level.getBlockState(pos))
                 || WorldWatch.hazardous(level.getBlockState(pos.above()))))
             throw new Retry("waiting for safe ground");
-        for (var other : level.players()) {
-            if (box.intersects(other.getBoundingBox())) throw new Retry("spawn occupied");
-        }
     }
 
     private TeleportTransition preview(ServerPlayer owner) {
