@@ -77,7 +77,8 @@ public final class AgentRun {
         boolean unresolvedHold;
         long revision;
         Progress progress = Progress.idle();
-        boolean installed, stalled, rechecking, needsPlan, progressed, followDisabled, includesFollow;
+        boolean installed, stalled, rechecking, needsPlan, progressed;
+        boolean survivalAtStart, followRevoked, approachesOwner;
         int stalls;
 
         Member(BotId id, String role, Run run) {
@@ -219,6 +220,11 @@ public final class AgentRun {
 
     public boolean assigned(BotId id) { return current.containsKey(id); }
 
+    public boolean unresolvedHold(BotId id) {
+        var member = current.get(id);
+        return member != null && member.unresolvedHold;
+    }
+
     public String status(BotId id) {
         var m = current.get(id);
         if (m == null) return "";
@@ -306,7 +312,7 @@ public final class AgentRun {
         try {
             for (var id : targets) {
                 var member = new Member(id, "b" + (run.members.size() + 1), run);
-                member.followDisabled = !access.canFollow(owner);
+                member.survivalAtStart = access.canFollow(owner);
                 run.members.put(id, member);
                 access.capture(run.id, owner, id);
             }
@@ -354,8 +360,8 @@ public final class AgentRun {
     /** A trip out of survival permanently disallows follow on this generation, even on same-tick return. */
     public void disableFollow(BotId id) {
         for (var m = current.get(id); m != null; m = m.previous) {
-            m.followDisabled = true;
-            if (m.includesFollow || m.fixed != null && m.fixed.progress().action().equals("follow")) {
+            m.followRevoked = true;
+            if (m.approachesOwner || m.fixed != null && m.fixed.progress().action().equals("follow")) {
                 cancel(id);
                 return;
             }
@@ -682,8 +688,11 @@ public final class AgentRun {
         var plans = new LinkedHashMap<BotId, List<Step>>();
         for (var m : members) {
             if (!active(m) || !access.valid(run.owner, m.id)) throw new IllegalArgumentException("Companion unavailable.");
-            if ((m.followDisabled || !access.canFollow(run.owner)) && decision.plans().get(m.role).stream()
-                    .anyMatch(step -> step.action().equals("follow")))
+            var proposed = decision.plans().get(m.role);
+            boolean survival = access.canFollow(run.owner);
+            if ((m.followRevoked || m.survivalAtStart != survival) && proposed.stream().anyMatch(Step::approachesOwner))
+                throw new IllegalArgumentException("游戏模式已改变。请重新下达跟随、返回或撤退指令。");
+            if (!survival && proposed.stream().anyMatch(step -> step.action().equals("follow")))
                 throw new IllegalArgumentException("已停止跟随。请在生存模式下重新下达跟随指令。");
             int bound = Math.min(m.remaining(), offered.getOrDefault(m.role, 0));
             plans.put(m.id, Dispatcher.validate(decision.plans().get(m.role),
@@ -695,7 +704,7 @@ public final class AgentRun {
             if (!active(m)) continue;
             discardPrevious(m);
             m.installed = true;
-            m.includesFollow = plans.get(m.id).stream().anyMatch(step -> step.action().equals("follow"));
+            m.approachesOwner = plans.get(m.id).stream().anyMatch(Step::approachesOwner);
             m.rechecking = false;
             m.needsPlan = false;
             run.deliveryRequired |= plans.get(m.id).stream().anyMatch(s -> s.action().equals("deliver"));

@@ -162,12 +162,12 @@ public final class TaskSlot {
         requireThread();
         lastRevokedFollow = ticketNumber;
         followPending = false;
-        if (plan.stream().anyMatch(s -> "follow".equals(s.action()) || "retreat".equals(s.action())))
+        if (plan.stream().anyMatch(Step::approachesOwner))
             retirePlan(State.CANCELLED, "owner left survival");
     }
 
     private boolean staleFollow(Ticket ticket, List<Step> steps) {
-        return ticket.revision() <= lastRevokedFollow && steps.stream().anyMatch(s -> "follow".equals(s.action()));
+        return ticket.revision() <= lastRevokedFollow && steps.stream().anyMatch(Step::approachesOwner);
     }
 
     private static boolean hasEffects(List<Step> steps) {

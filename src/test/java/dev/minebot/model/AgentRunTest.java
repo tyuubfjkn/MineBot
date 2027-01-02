@@ -33,6 +33,8 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
     private final RunStats stats = new RunStats();
     private int providerReads;
     private boolean offline;
+    private boolean survival = true;
+    @Override public boolean canFollow(UUID owner) { return survival; }
     private AgentRun.FixedOrder fixed;
     private final AgentRun agent = new AgentRun(this, () -> { providerReads++; return this; }, stats);
     private int ore = 8, bridge = 5;
@@ -295,6 +297,40 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
         assertTrue(pending.getLast().isCancelled());
         assertTrue(jobs.isEmpty());
         assertFalse(agent.assigned(A));
+    }
+
+    @Test void delayedRetreatCannotTurnIntoContinuousPursuitWhenSurvivalIsRestored() {
+        String retreat = FOLLOW.replace("follow", "retreat");
+        survival = false;
+        talk("撤退");
+        survival = true;
+        reply(plan(retreat));
+        assertTrue(installs.isEmpty(), "A creative order was upgraded into continuous pursuit");
+        talk("撤退");
+        agent.disableFollow(A);
+        reply(plan(retreat));
+        assertTrue(installs.isEmpty(), "Survival round trip revived a stale retreat");
+        talk("撤退");
+        reply(plan(retreat));
+        assertEquals("retreat", progress.get(A).action(), "A fresh order should still work");
+    }
+
+    @Test void everydayChineseStopPhrasesBypassQuotaAndProgressQuestionsPreserveFixedWork() {
+        for (var phrase : List.of("停止一下", "不用跟了", "不挖了", "停一停", "暂停一下")) {
+            fixedOrder("follow");
+            int reads = providerReads;
+            exhausted = true;
+            talk(phrase);
+            assertEquals(reads, providerReads, phrase);
+            assertNull(fixed, phrase);
+        }
+        exhausted = false;
+        for (var phrase : List.of("你挖了多少铁", "铁矿在哪")) {
+            fixedOrder("follow");
+            talk(phrase);
+            reply(REPLY);
+            assertNotNull(fixed, phrase);
+        }
     }
 
     @Test void orderCannotResurrectAfterTimeoutEvenIfItWasWaitingForSupplies() {

@@ -8,6 +8,7 @@ import dev.minebot.nav.TimedFollow;
 import dev.minebot.task.Outcome.State;
 import dev.minebot.task.Step;
 import dev.minebot.task.Ticket;
+import dev.minebot.task.WorldActions;
 import dev.minebot.world.WorldWatch;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -203,10 +204,32 @@ public final class FollowTest {
                         "Restoring survival restarted follow or teleported");
                 unboosted();
                 fixedReturn("retreat", GameType.CREATIVE, () ->
-                        fixedReturn("return", GameType.SPECTATOR, () -> {
-                            owner.player.setGameMode(GameType.SURVIVAL);
-                            test.runAfterDelay(4, () -> obstacle(true));
-                        }));
+                        fixedReturn("return", GameType.SPECTATOR, this::delayedRetreat));
+            });
+        }
+
+        void delayedRetreat() {
+            bot.snapTo(origin, -90, 0);
+            bot.setOnGround(true);
+            bot.setDeltaMovement(Vec3.ZERO);
+            moveOwner(7);
+            var actions = new WorldActions(manager);
+            var run = UUID.randomUUID();
+            var player = owner.player.getUUID();
+            actions.capture(run, player, PACE);
+            moveOwner(14);
+            test.assertTrue(actions.install(run, player, Map.of(PACE,
+                    List.of(new Step("hold", "self", 1), new Step("retreat", "owner", 0)))),
+                    "Could not schedule a one-shot retreat");
+            owner.player.setGameMode(GameType.SURVIVAL);
+            moveOwner(24);
+            test.runAfterDelay(105, () -> {
+                var slot = manager.requireTask(PACE);
+                test.assertTrue(slot.active().isEmpty() && slot.outcome().state() == State.DONE
+                                && bot.position().distanceTo(origin.add(7, 0, 0)) <= 4.5,
+                        "Late retreat tracked a moving owner: " + slot.status() + " " + bot.position());
+                actions.release(run, PACE);
+                test.runAfterDelay(4, () -> obstacle(true));
             });
         }
 
@@ -441,6 +464,11 @@ public final class FollowTest {
                     test.assertTrue(manager.owner(PET).orElseThrow() == current && manager.body(PET).orElseThrow() == bot
                             && bot.distanceToSqr(current) <= 16 && manager.task(PET).orElseThrow().continuousFollow(),
                             "No prompt catch-up after respawn at exactly 12");
+                    manager.agents().talk(current.getUUID(), List.of(PET), "换一个");
+                    test.assertTrue(manager.agents().suspended(PET), "Missing clarification hold");
+                    manager.onTransition(current, "changed dimension");
+                    test.assertFalse(manager.requireTask(PET).followPending(),
+                            "A clarification hold turned back into follow during transition");
                 }).thenSucceed();
     }
 

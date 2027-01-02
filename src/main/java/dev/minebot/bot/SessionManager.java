@@ -669,6 +669,7 @@ public final class SessionManager {
             }
             // Capture direct follow before cancelling the conversation or revoking the local permit.
             boolean follow = (death || session.owner == player && reason.equals("changed dimension"))
+                    && !agents.unresolvedHold(id)
                     && (session.task.continuousFollow() || session.task.followPending());
             if (death) session.ownerState = OwnerState.DEAD;
             agents.cancel(id);

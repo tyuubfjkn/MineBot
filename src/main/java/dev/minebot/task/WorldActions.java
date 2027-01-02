@@ -23,10 +23,14 @@ import net.minecraft.server.level.ServerPlayer;
 public final class WorldActions implements AgentRun.Access {
     private static final class Group {
         final UUID owner;
+        final Runner.ReturnTarget destination;
         final Map<BotId, Sample> actors = new LinkedHashMap<>();
         final Set<BlockPos> mined = new HashSet<>();
         int placed;
-        Group(UUID owner) { this.owner = owner; }
+        Group(UUID owner, Runner.ReturnTarget destination) {
+            this.owner = owner;
+            this.destination = destination;
+        }
     }
 
     private static final class Sample implements AutoCloseable {
@@ -75,9 +79,10 @@ public final class WorldActions implements AgentRun.Access {
 
     @Override public void capture(UUID run, UUID owner, BotId id) {
         if (!valid(owner, id)) throw invalid();
-        var group = groups.computeIfAbsent(run, key -> new Group(owner));
-        if (!group.owner.equals(owner) || group.actors.containsKey(id)) throw invalid();
         var host = sessions.requireOwner(id);
+        var group = groups.computeIfAbsent(run, key ->
+                new Group(owner, Runner.ReturnTarget.capture(host, sessions.canFollow(owner))));
+        if (!group.owner.equals(owner) || group.actors.containsKey(id)) throw invalid();
         var life = sessions.requireTask(id);
         var watch = sessions.watch();
         var iron = watch.sample(host, life.sample(run), false);
@@ -251,7 +256,7 @@ public final class WorldActions implements AgentRun.Access {
                     sites.addAll(selected);
                 }
             }
-            if (!sessions.runner().installTeam(tickets, plans)) return false;
+            if (!sessions.runner().installTeam(tickets, plans, group.destination)) return false;
             for (var id : tickets.keySet()) {
                 var actor = require(group, id);
                 actor.installed = true;

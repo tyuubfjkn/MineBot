@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
@@ -27,6 +28,13 @@ public final class Runner {
     private static final String STOPPED = " Previous construction, mining or delivery stopped for safety.";
     private static final String NO_ORE = "No ore assigned.";
     private enum Phase { IDLE, NEXT, STARTED }
+
+    /** For non-survival owners take one snapshot when the request arrives. */
+    record ReturnTarget(boolean fixed, Optional<BlockPos> landing) {
+        static ReturnTarget capture(ServerPlayer owner, boolean canFollow) {
+            return new ReturnTarget(!canFollow, canFollow ? Optional.empty() : WorldWatch.localCamp(owner));
+        }
+    }
 
     /** Owned by the online session. Receipts survive a change of task but never a new lifetime. */
     public static final class Work {
@@ -54,9 +62,9 @@ public final class Runner {
             mining = null;
             bridge = null;
             delivery = null;
-            rally = null;
             if (slot.active().isEmpty()) {
                 phase = Phase.IDLE;
+                rally = null;
                 target = null;
                 automatic = null;
             }
@@ -352,7 +360,7 @@ public final class Runner {
     }
 
     /** Every preflight has succeeded. No game input is scheduled until the next server tick. */
-    boolean installTeam(Map<BotId, Ticket> tickets, Map<BotId, List<Step>> plans) {
+    boolean installTeam(Map<BotId, Ticket> tickets, Map<BotId, List<Step>> plans, ReturnTarget destination) {
         for (var entry : tickets.entrySet()) {
             var id = entry.getKey();
             var slot = sessions.task(id).orElseThrow(Runner::invalid);
@@ -361,7 +369,7 @@ public final class Runner {
         for (var entry : tickets.entrySet()) {
             var id = entry.getKey();
             var slot = sessions.task(id).orElseThrow(Runner::invalid);
-            accept(slot, entry.getValue(), plans.get(id), true);
+            accept(slot, entry.getValue(), plans.get(id), Optional.of(destination));
         }
         return tickets.entrySet().stream().allMatch(e -> sessions.task(e.getKey()).flatMap(TaskSlot::active)
                 .filter(e.getValue()::equals).isPresent());
@@ -394,11 +402,12 @@ public final class Runner {
     }
 
     private String accept(TaskSlot slot, Ticket ticket, List<Step> steps) {
-        return accept(slot, ticket, steps, false);
+        return accept(slot, ticket, steps, Optional.empty());
     }
 
-    private String accept(TaskSlot slot, Ticket ticket, List<Step> steps, boolean agent) {
+    private String accept(TaskSlot slot, Ticket ticket, List<Step> steps, Optional<ReturnTarget> captured) {
         var id = ticket.bot();
+        boolean agent = captured.isPresent();
         var job = work.apply(id);
         try {
             if (steps == null || steps.isEmpty() || steps.size() > 3) throw invalid();
@@ -443,8 +452,17 @@ public final class Runner {
                 job.balance(sessions.requireBody(id));
                 if (!sessions.guard().allowHandoff(id, null)) throw handoff();
             }
+            BlockPos rally = null;
+            if (plan.stream().anyMatch(Step::returnsToOwner)) {
+                var owner = sessions.requireOwner(id);
+                var destination = captured.orElseGet(() -> ReturnTarget.capture(owner, sessions.canFollow(owner.getUUID())));
+                if (destination.fixed()) rally = destination.landing().orElseThrow(() ->
+                        new IllegalArgumentException("No safe ground near your position. Choose a clear landing."));
+                else requireFollow(owner.getUUID());
+            }
             if (!slot.accept(ticket, plan)) throw invalid();
             job.target = target;
+            job.rally = rally;
             job.automatic = agent ? ticket.requestId() : null;
             String message = start(slot, ticket, job);
             // A return before mining starts a new trip too. Direct mining replaces drops only after its claim.
@@ -498,11 +516,8 @@ public final class Runner {
                 yield "Waiting for " + step.count() + "s.";
             }
             case "return", "return_to_owner", "retreat" -> {
-                if (!sessions.canFollow(sessions.requireOwner(id).getUUID())) {
-                    job.rally = WorldWatch.localCamp(sessions.requireOwner(id)).orElseThrow(() ->
-                            new IllegalArgumentException("No safe ground near your position. Choose a clear landing."));
-                    yield "Returning to the safe spot near your current position.";
-                }
+                if (job.rally != null) yield "Returning to the safe spot where you gave the order.";
+                requireFollow(sessions.requireOwner(id).getUUID());
                 yield step.action().equals("retreat") ? "Retreating with you." : "Returning to you.";
             }
             case "follow" -> {

@@ -12,10 +12,11 @@ enum TalkIntent {
     private static final String ACTIVITY = "(?:跟(?:着我|我|随我?|上来)?|挖(?:掘)?(?:矿石?|铁(?:矿石?)?)?|"
             + "采(?:集)?(?:矿石?|铁(?:矿石?)?)|搭(?:建)?桥|建桥|施工|工作|移动)";
     private static final Pattern STOP_ONLY = Pattern.compile(
-            "(?:请|麻烦|先|马上|立刻|现在|给我|你)*+(?:停|停下|停手|停工|停止|暂停|打住|别动|等一下|等等|等一等|原地待命"
-            + "|停下来|停一下|取消|(?:停止|暂停|取消)(?:任务|当前任务|" + ACTIVITY + ")"
+            "(?:请|麻烦|先|马上|立刻|现在|给我|你)*+(?:不(?:用)?再?" + ACTIVITY + "了[吧啊]?"
+            + "|(?:停|停下|停手|停工|停止|暂停|打住|别动|等一下|等等|等一等|原地待命"
+            + "|停下来|停一停|(?:停|停止|暂停)一下|取消|(?:停止|暂停|取消)(?:任务|当前任务|" + ACTIVITY + ")"
             + "|(?:不要|别)(?:再)?(?:动|做|" + ACTIVITY + "))"
-            + "(?:了|吧|啊)?|(?:please )?(?:stop(?: now| following(?: me)?| mining| building| working)?"
+            + "(?:了|吧|啊)?)|(?:please )?(?:stop(?: now| following(?: me)?| mining| building| working)?"
             + "|pause|wait(?: here| a moment)?|hold on|cancel(?: the task)?|stay here)(?:,? please)?");
     private static final Pattern KEEP_GOING = Pattern.compile(
             "(?:(?:请|先)?(?:不要|别|不用)停(?:止|下|下来)?(?:[, ]*继续(?:跟我|跟随我|跟着我)?)?|继续|继续吧|"
@@ -24,6 +25,11 @@ enum TalkIntent {
             "^(?:如果|假如|假设|为什么|怎么回事|告诉我|你在|你现在在|你刚才|刚才|代号|记住|你好|谢谢|"
             + "(?:what|where|why|who|when|how|if|is|are|tell me|remember|hello|thanks)\\b)"
             + "|会怎样|会怎么样|需要什么|在干什么|在做什么|进度如何|什么意思");
+    // Completed work and location queries can omit punctuation. Bare 挖几块铁 is still an order.
+    private static final Pattern WORK_QUESTION = Pattern.compile(
+            "(?:你?(?:现在)?(?:已经)?(?:(?:挖|采集?)(?:了|到了?|出了?)|还?剩下?|还?有)"
+            + "(?:多少|几)[块个]?(?:铁(?:矿石?)?|矿石)?了?"
+            + "|(?:附近的?|最近的)?(?:铁(?:矿石?)?|矿石|桥)在哪[里儿]?)呢?\\??");
     private static final Pattern MOTION = Pattern.compile(
             "跟(?:随|着|我|上)|回来|返回|撤退|撤离|过来|带回来|交给|交付|送给|送过来|"
             + "\\b(?:follow|return|retreat|come (?:back|here|with)|walk with|deliver|hold|wait|bring|give)\\b");
@@ -36,7 +42,7 @@ enum TalkIntent {
         String body = normalize(text);
         if (STOP_ONLY.matcher(body).matches()) return STOP;
         if (KEEP_GOING.matcher(body).matches() || INFORMATION.matcher(body).find()
-                || body.endsWith("吗") || body.endsWith("么")) return QUESTION;
+                || WORK_QUESTION.matcher(body).matches() || body.endsWith("吗") || body.endsWith("么")) return QUESTION;
         if (WorkLimits.negated(text)) return WITHDRAW;
         if (MOTION.matcher(body).find() || WorkLimits.mentionsWork(body)) {
             if (body.endsWith("?") && !body.matches("(?:(?:can|could|would) you |请|麻烦|帮我).*")
