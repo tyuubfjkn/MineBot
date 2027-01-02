@@ -20,6 +20,28 @@ class TalkIntentLanguageTest {
             assertEquals(TalkIntent.QUESTION, TalkIntent.classify(text), text);
     }
 
+    @Test void politeInformationRequestsDoNotAuthorizeWork() {
+        for (String text : new String[]{"请问铁矿在哪里？", "请问一下，铁矿在哪里", "请 问 铁矿 在 哪里 ？",
+                "请告诉我桥在哪", "麻烦告诉我你挖了多少铁", "请问铁矿怎么找", "请问 附近有铁矿吗？"})
+            assertEquals(TalkIntent.QUESTION, TalkIntent.classify(text), text);
+        assertEquals(TalkIntent.ORDER, TalkIntent.classify("请挖三块铁？"));
+    }
+
+    @Test void onlyWholeNegatedStopsCanContinueAnActivity() {
+        for (String text : new String[]{"不要停止跟随我", "请 别 停止 挖矿！", "不要停止搭桥",
+                "Don't stop following me", "Please do not stop mining", "Don’t stop building!"}) {
+            assertEquals(TalkIntent.QUESTION, TalkIntent.classify(text), text);
+            assertTrue(TalkIntent.keepsGoing(text), text);
+        }
+        for (String text : new String[]{"停止跟随我", "取消挖矿", "不要跟随我", "stop building"})
+            assertEquals(TalkIntent.STOP, TalkIntent.classify(text), text);
+        for (String text : new String[]{"“不要停止跟随我”", "如果我说不要停止跟随我", "不要停止跟随我，然后挖矿",
+                "Don't stop mining?", "If I say don't stop mining", "Don't stop mining and build a bridge"}) {
+            assertFalse(TalkIntent.keepsGoing(text), text);
+            assertNotEquals(TalkIntent.ORDER, TalkIntent.classify(text), text);
+        }
+    }
+
     @Test void quotedConditionalAndNegatedStopsAreNotLocalCancellations() {
         for (String text : new String[]{"不要停止", "不用停", "如果不挖了会怎样", "停止一下是什么意思",
                 "“停一停”", "不用跟了吗", "不挖了？", "停一停然后跟我"})

@@ -333,6 +333,52 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
         }
     }
 
+    @Test void politeLocationQuestionsPreserveFixedFollowWithoutAProvider() {
+        fixedOrder("follow");
+        var original = fixed;
+        offline = true;
+        for (var phrase : List.of("请问铁矿在哪里？", "请问一下，铁矿在哪里", "麻烦告诉我铁矿在哪？")) {
+            assertThrows(IllegalArgumentException.class, () -> talk(phrase));
+            assertSame(original, fixed, phrase);
+        }
+    }
+
+    @Test void politeLocationQuestionCannotGrantADefaultMiningPlan() {
+        talk("请问铁矿在哪里？");
+        reply(plan(mine(1)));
+        assertTrue(installs.isEmpty());
+    }
+
+    @Test void negatedStopsPreserveActiveFollowAndOnlyReleaseMatchingHolds() {
+        talk("跟随我");
+        reply(plan(FOLLOW));
+        var ticket = jobs.get(A);
+        talk("不要停止跟随我");
+        reply(REPLY);
+        assertEquals(ticket, jobs.get(A));
+        talk("换一个");
+        for (var phrase : List.of("“不要停止跟随我”", "如果我说不要停止跟随我", "Don't stop mining")) {
+            talk(phrase);
+            reply(REPLY);
+            assertTrue(agent.suspended(A), phrase);
+            assertEquals(ticket, jobs.get(A), phrase);
+        }
+        talk("Don't stop following me");
+        reply(CONTINUE);
+        assertFalse(agent.suspended(A));
+        assertEquals(ticket, jobs.get(A));
+        assertEquals(1, installs.size());
+    }
+
+    @Test void idleNegatedStopsCannotStartWork() {
+        talk("别 停止 挖矿");
+        reply(plan(mine(1)));
+        assertTrue(installs.isEmpty());
+        talk("Don't stop following me");
+        reply(CONTINUE);
+        assertFalse(agent.assigned(A));
+    }
+
     @Test void orderCannotResurrectAfterTimeoutEvenIfItWasWaitingForSupplies() {
         talk("挖两块铁矿");
         reply(plan(mine(2)));

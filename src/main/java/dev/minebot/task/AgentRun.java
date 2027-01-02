@@ -618,10 +618,10 @@ public final class AgentRun {
                     }
                 }
                 case REPLY -> {
-                    boolean continuing = TalkIntent.keepsGoing(run.goal);
                     for (var member : eligible) {
                         if (member.needsPlan || run.negated && !member.installed) retire(member);
-                        else if (member.unresolvedHold && !continuing) run.awaiting = true;
+                        else if (member.unresolvedHold && !TalkIntent.continuesAction(run.goal,
+                                flight.summary.actors().get(member.role).action())) run.awaiting = true;
                         else if (!member.installed) restore(member);
                         else if (member.rechecking) {
                             if (!access.resume(run.id, member.id)) retire(member);
