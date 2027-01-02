@@ -188,9 +188,8 @@ final class ConversationLog {
     }
 
     void reset(BotId id) {
-        for (var key : List.copyOf(windows.keySet())) {
-            if (id == null || key.targets().contains(id)) clear(key.owner(), key.targets());
-        }
+        store.reset(id);
+        removeWindows(k -> id == null || k.targets().contains(id));
     }
 
     void endSession() {

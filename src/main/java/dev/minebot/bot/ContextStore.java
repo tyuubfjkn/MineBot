@@ -28,26 +28,6 @@ public final class ContextStore implements AutoCloseable {
             + "(?: target=[1-8])? (?:started|running|paused|stopped|ended|finished|failed)");
     private static final Pattern RECEIPT = Pattern.compile(
             "verified: broken=[0-9]{1,6}, placed=[0-9]{1,6}, collected=[0-9]{1,6}, delivered=[0-9]{1,6}");
-    // Persistent free text needs additional checks beyond the transient exchange filter.
-    private static final Pattern IDENTITY = Pattern.compile("""
-            (?iux)
-            (?:玩家|用户|角色|游戏|主人|好友)\\s*(?:的?名|叫|是|[:=]|[a-z0-9_])
-            | 姓名|名字|昵称|我叫|叫我|账[号户]|帐号|邮箱|电话|手机|微信|住址|口令|验证码
-            | (?<![a-z0-9])(?:
-                  (?:user|player|owner|screen|real|display|nick|account)[\\s_-]*(?:name|id)
-                | name|uuid|xuid|uid|id|ign|qq|gamertag|account|e-?mail|phone|address|call\\s+me
-                | secret|access[\\s_-]*key|passcode|passwd
-              )(?![a-z0-9])
-            | ^\\s*(?:player|user|owner)\\s+[a-z]
-            | \\b(?:player|user|owner)(?:\\s*[:=]|\\s+(?:is\\b|(?-i:[A-Z])|[a-z]*[0-9_]))
-            """);
-    private static final Pattern LOCATION_OR_COMMAND = Pattern.compile("""
-            (?iux)
-            [@/\\\\\\p{Cf}\\p{Zl}\\p{Zp}] | [a-z0-9_-][.。][a-z]{2,}
-            | (?:[a-f0-9]{0,4}:){2}
-            | (?<![a-z])[xyz]\\s*(?:轴|[:=])?\\s*[-+−~^]?\\s*\\p{Nd}
-            | \\p{Nd}++(?:[^\\p{L}\\p{Nd}]++\\p{Nd}++){2}
-            """);
 
     public record Key(String endpoint, UUID owner, Set<BotId> targets) {
         public Key {
@@ -77,10 +57,9 @@ public final class ContextStore implements AutoCloseable {
         if (!note.startsWith("preference: ")) return false;
         String preference = note.substring("preference: ".length());
         try {
-            if (Exchange.context(preference).equals("[redacted]")) return false;
-            String normalized = Normalizer.normalize(preference, Normalizer.Form.NFKC);
-            return !normalized.isBlank() && !IDENTITY.matcher(normalized).find()
-                    && !LOCATION_OR_COMMAND.matcher(normalized).find();
+            // Literal backslashes are valid dialogue but paths should not become durable notes.
+            return !Exchange.context(preference).equals("[redacted]")
+                    && Normalizer.normalize(preference, Normalizer.Form.NFKC).indexOf('\\') < 0;
         } catch (IllegalArgumentException invalid) {
             return false;
         }
@@ -137,6 +116,12 @@ public final class ContextStore implements AutoCloseable {
     public synchronized void clear(UUID owner, Set<BotId> targets) {
         if (closed) throw new IllegalStateException("Context store closed.");
         if (entries.keySet().removeIf(k -> k.owner().equals(owner) && k.targets().equals(targets))) changed();
+    }
+
+    /** Hard reset across endpoints and owners. A null id selects every scope in this world. */
+    public synchronized void reset(BotId id) {
+        if (closed) throw new IllegalStateException("Context store closed.");
+        if (entries.keySet().removeIf(k -> id == null || k.targets().contains(id))) changed();
     }
 
     private void changed() {

@@ -27,6 +27,27 @@ public record WorldSummary(String goal, List<String> corrections, String questio
 
     /** Older words are context only. Never replay credentials, links, identifiers or commands. */
     public record Exchange(String player, String answer) {
+        // Apply the same privacy checks before retaining dialogue, excerpts or explicit preferences.
+        // A bare lower-case label plus handle is identifying. In prose require stronger name clues.
+        private static final Pattern IDENTITY = Pattern.compile("""
+                (?iux)
+                (?:玩家|用户|角色|游戏|主人|好友)\\s*(?:的?名|叫|是|[:=]|[a-z0-9_])
+                | 姓名|名字|昵称|我叫|叫我|账[号户]|帐号|邮箱|电话|手机|微信|住址|口令|验证码
+                | (?<![a-z0-9])(?:
+                      (?:user|player|owner|screen|real|display|nick|account)[\\s_-]*(?:name|id)
+                    | name|uuid|xuid|uid|id|ign|qq|wechat|gamertag|account|e-?mail|phone|address|call\\s+me
+                    | secret|access[\\s_-]*key|passcode|passwd
+                  )(?![a-z0-9])
+                | ^\\s*(?:player|user|owner)\\s+[a-z]+[.!?]?\\s*$
+                | \\b(?:player|user|owner)(?:\\s*[:=]|\\s+(?:is\\b|(?-i:[A-Z])|[a-z]*[0-9_]))
+                """);
+        private static final Pattern LOCATION_OR_COMMAND = Pattern.compile("""
+                (?iux)
+                [/\\p{Cf}\\p{Zl}\\p{Zp}]
+                | (?:[a-f0-9]{0,4}:){2}
+                | (?<![a-z])[xyz]\\s*(?:轴|[:=])?\\s*[-+−~^]?\\s*\\p{Nd}
+                | (?<!\\p{Nd})\\p{Nd}++(?:[^\\p{L}\\p{Nd}]++\\p{Nd}++){2}
+                """);
         private static final Pattern SENSITIVE = Pattern.compile(
                 "(?iu)://|www\\.|@|[a-z0-9_-][.。][a-z]{2,}|[a-z0-9_-]{24,}|\\d{7,}|(?:^|[^a-z0-9])/\\w|"
                 + "(?:\\d{1,3}\\.){3}\\d{1,3}|(?:[a-f0-9]{0,4}:){3,7}[a-f0-9]{0,4}|"
@@ -44,7 +65,8 @@ public record WorldSummary(String goal, List<String> corrections, String questio
         public static String context(String text) {
             IntentInput.talk(text);
             String normalized = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC);
-            if (SENSITIVE.matcher(normalized).find()) return "[redacted]";
+            if (normalized.isBlank() || SENSITIVE.matcher(normalized).find() || IDENTITY.matcher(normalized).find()
+                    || LOCATION_OR_COMMAND.matcher(normalized).find()) return "[redacted]";
             return text;
         }
 

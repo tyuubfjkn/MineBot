@@ -1,6 +1,7 @@
 package dev.minebot.model;
 
 import dev.minebot.bot.BotId;
+import dev.minebot.bot.ContextStore;
 import dev.minebot.metrics.RunStats;
 import dev.minebot.task.AgentRun;
 import dev.minebot.task.AgentRun.Phase;
@@ -385,6 +386,140 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
         assertFalse(before.isCancelled());
         reply(plan(FOLLOW));
         assertEquals(2, installs.getLast().size());
+    }
+
+    @Test void forgettingAnInstalledJobCannotWriteBackItsLastReceipt() {
+        talk("挖五块铁矿");
+        reply(plan(mine(5)));
+        progress.put(A, new Progress(2, Phase.RUNNING, "mine_iron", 3, 0, 2, 0));
+        agent.tick();
+        assertTrue(agent.context(OWNER, List.of(A), "show", "").toString().contains("broken=3"));
+        agent.forget(A);
+        assertTrue(jobs.isEmpty());
+        var display = agent.context(OWNER, List.of(A), "show", "").toString();
+        talk("刚才的进度如何？");
+        var request = sent.getLast();
+        assertAll(() -> assertFalse(display.contains("task:") || display.contains("verified:")),
+                () -> assertTrue(request.notes().isEmpty()), () -> assertTrue(request.history().isEmpty()));
+    }
+
+    @Test void cancelAllErasesDurableNotesEvenAfterDeparture() {
+        agent.context(OWNER, List.of(A), "limit", "8192");
+        talk("记住我喜欢桦木");
+        reply(REPLY);
+        agent.depart(A);
+        agent.cancelAll();
+        talk("我的偏好是什么？");
+        assertTrue(sent.getLast().notes().isEmpty());
+        assertEquals(65536, sent.getLast().contextLimit());
+    }
+
+    @Test void forgetOnReopenErasesEveryMatchingRosterButKeepsUnrelatedNotes(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path root) {
+        try (var store = ContextStore.open(root, true)) {
+            var first = new AgentRun(this, () -> this, stats, store);
+            first.context(OWNER, BOTH, "limit", "8192");
+            first.talk(OWNER, BOTH, "记住我喜欢桦木");
+            answer(first, REPLY);
+            first.talk(OWNER, List.of(A), "记住我喜欢石砖");
+            answer(first, REPLY);
+            first.talk(OWNER, List.of(B), "记住我喜欢云杉");
+            answer(first, REPLY);
+            first.endSession();
+        }
+        try (var store = ContextStore.open(root, true)) {
+            assertTrue(store.healthy());
+            new AgentRun(this, () -> this, stats, store).forget(A);
+        }
+        try (var store = ContextStore.open(root, true)) {
+            assertTrue(store.healthy());
+            var last = new AgentRun(this, () -> this, stats, store);
+            assertTrue(last.context(OWNER, List.of(B), "show", "").toString().contains("云杉"));
+            assertFalse(last.context(OWNER, List.of(A), "show", "").toString().contains("石砖"));
+            last.talk(OWNER, BOTH, "我的偏好是什么？");
+            assertTrue(sent.getLast().notes().isEmpty());
+            assertEquals(65536, sent.getLast().contextLimit());
+        }
+    }
+
+    @Test void clearingAPrivateQuestionResumesTheSameTeamTicketOnlyIfSafe() {
+        agent.talk(OWNER, BOTH, "跟随我");
+        reply(plan(FOLLOW));
+        var ticket = jobs.get(A);
+        talk("你在做什么？");
+        assertTrue(agent.suspended(A));
+        agent.context(OWNER, List.of(A), "clear", "");
+        assertTrue(pending.getLast().isCancelled());
+        assertEquals(Map.of(A, ticket, B, ticket), jobs);
+        assertTrue(agent.assigned(A));
+        assertFalse(agent.suspended(A) || suspended.contains(A));
+        talk("你在做什么？");
+        failResume = true;
+        agent.context(OWNER, List.of(A), "clear", "");
+        assertEquals(Map.of(B, ticket), jobs);
+        assertFalse(agent.assigned(A));
+        assertEquals(1, installs.size());
+    }
+
+    @Test void clearingAQuestionPreservesAnUnrelatedSafeFixedOrder() {
+        fixedOrder("follow");
+        var ticket = fixed;
+        talk("你在做什么？");
+        agent.context(OWNER, List.of(A), "clear", "");
+        assertSame(ticket, fixed);
+        assertFalse(agent.assigned(A));
+        talk("你在做什么？");
+        failResume = true;
+        agent.context(OWNER, List.of(A), "clear", "");
+        assertNull(fixed);
+    }
+
+    @Test void clearingASuspendedTeamDoesNotLeaveAStaleTicketUnderAPrivateQuestion() {
+        agent.talk(OWNER, BOTH, "跟随我");
+        reply(plan(FOLLOW));
+        talk("你在做什么？");
+        agent.context(OWNER, BOTH, "clear", "");
+        assertTrue(jobs.isEmpty());
+        assertTrue(agent.assigned(A));
+        reply(REPLY);
+        assertEquals(List.of("你好！"), messages, "A cleared ticket must not be resumed or produce a safety warning");
+        assertFalse(agent.assigned(A));
+    }
+
+    @Test void bothSidesOfConversationAreFilteredBeforeDisplayReplayAndCompaction() {
+        talk("我的微信是 maple_123");
+        reply(REPLY);
+        talk("你知道联系方式吗？");
+        reply(REPLY.replace("你好！", "我的微信是 birch_456"));
+        var display = agent.context(OWNER, List.of(A), "show", "").toString();
+        talk("树林在哪里？");
+        var recent = sent.getLast().json();
+        reply(REPLY);
+        agent.context(OWNER, List.of(A), "compact", "");
+        var compacted = agent.context(OWNER, List.of(A), "show", "").toString();
+        talk("还有什么？");
+        var request = sent.getLast();
+        assertTrue(request.json().contains("树林在哪里"));
+        for (String value : List.of(display, recent, compacted, request.json(), request.notes().toString()))
+            assertFalse(value.contains("maple_123") || value.contains("birch_456"), value);
+    }
+
+    @Test void sensitiveClarifyingQuestionsDoNotLeakThroughLastQuestion() {
+        talk("挖铁矿");
+        reply(ASK.replace("挖几块？", "微信是 maple_123 吗？"));
+        talk("两块");
+        assertEquals(2, sent.getLast().limits().iron());
+        assertFalse(sent.getLast().json().contains("maple_123"));
+    }
+
+    @Test void priorSensitiveGoalDoesNotReturnAsBackgroundForAClarification() {
+        talk("挖铁矿，我的微信是 maple_123");
+        reply(ASK);
+        talk("两块");
+        var request = sent.getLast();
+        assertEquals(2, request.limits().iron());
+        assertEquals(List.of("两块"), request.corrections());
+        assertFalse(request.json().contains("maple_123"));
     }
 
     @Test void worldRestartKeepsOnlySanitizedNotesAndVerifiedWork(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root)

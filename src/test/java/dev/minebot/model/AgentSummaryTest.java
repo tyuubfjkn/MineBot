@@ -62,6 +62,17 @@ class AgentSummaryTest {
         assertEquals("The player can cross", WorldSummary.Exchange.context("The player can cross"));
     }
 
+    @Test void retainedDialogueRejectsIdentifiersWhileKeepingGameplayAdvice() {
+        for (var value : List.of("我的微信是 maple_123", "我的ＱＱ是12345", "叫我小明", "Call me Alice",
+                "user alice_123", "player alice", "ＸＵＩＤ：123", "坐标 12、64、-37", "执行/tp Alice")) {
+            var turn = new WorldSummary.Exchange(value, value);
+            assertEquals("[redacted]", turn.player(), value);
+            assertEquals("[redacted]", turn.answer(), value);
+        }
+        for (var value : List.of("Follow the player closely", "Player safety first", "优先保护玩家"))
+            assertEquals(value, WorldSummary.Exchange.context(value));
+    }
+
     @Test void groupCompressionRetainsEveryRoleAndOnlyBoundedResults() {
         var actors = new LinkedHashMap<String, WorldSummary.Role>();
         for (int i = 1; i <= 255; i++) actors.put("b" + i, actor(i != 255));

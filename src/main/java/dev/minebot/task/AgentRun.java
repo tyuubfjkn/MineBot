@@ -145,7 +145,7 @@ public final class AgentRun {
         final Map<BotId, Member> members = new LinkedHashMap<>();
         final FeedbackScheduler clock = new FeedbackScheduler();
         final List<String> recent = new ArrayList<>(), updates = new ArrayList<>();
-        final String goal;
+        final String goal, backgroundGoal;
         WorkLimits limits;
         Map<String, Integer> shares = Map.of();
         String question = "";
@@ -165,6 +165,7 @@ public final class AgentRun {
             this.transport = transport;
             this.utterance = goal;
             this.goal = goal;
+            this.backgroundGoal = WorldSummary.Exchange.context(goal);
             this.limits = intent == TalkIntent.ORDER ? WorkLimits.parse(goal) : WorkLimits.NONE;
             this.negated = intent == TalkIntent.WITHDRAW;
             this.deliveryRequired = HANDOFF.matcher(goal.toLowerCase(Locale.ROOT)).find();
@@ -193,7 +194,7 @@ public final class AgentRun {
             limits = next;
             awaiting = false;
             fresh = true;
-            addUpdate(this, answer);
+            addUpdate(this, WorldSummary.Exchange.context(answer));
             clock.nextSegment();
         }
 
@@ -283,14 +284,26 @@ public final class AgentRun {
     public List<String> context(UUID owner, List<BotId> targets, String op, String argument) {
         var scope = scope(owner, targets);
         var transport = client.get();
-        if (op.equals("clear")) {
-            for (var run : List.copyOf(runs)) {
-                if (!run.scope.equals(scope)) continue;
-                run.detached = true;
-                for (var member : List.copyOf(run.members.values())) retire(member);
+        if (op.equals("clear")) clearRuns(scope);
+        return conversations.manage(ConversationLog.key(transport, owner, scope.targets()), op, argument, transport);
+    }
+
+    private void clearRuns(Scope scope) {
+        // Cut incoming references first. An intervening question may outlive the ticket underneath it.
+        for (var run : runs) {
+            if (run.scope.equals(scope)) run.detached = true;
+            for (var m : run.members.values()) {
+                if (m.previous != null && m.previous.run.scope.equals(scope)) m.previous = null;
             }
         }
-        return conversations.manage(ConversationLog.key(transport, owner, scope.targets()), op, argument, transport);
+        for (var run : List.copyOf(runs)) {
+            if (!run.scope.equals(scope)) continue;
+            for (var m : List.copyOf(run.members.values())) {
+                // A question may suspend another roster or a fixed ticket. Never release an ambiguous hold.
+                if (current.get(m.id) == m && !m.unresolvedHold) restore(m);
+                else retire(m);
+            }
+        }
     }
 
     public String talk(UUID owner, List<BotId> targets, String text) {
@@ -333,7 +346,7 @@ public final class AgentRun {
         var run = new Run(scope, transport, text, interval, intent, replacing);
         if (same && !replacing && prior.fresh && !prior.awaiting) {
             if (prior.question.isEmpty()) run.updates.addAll(prior.updates);
-            addUpdate(run, WorldSummary.Exchange.context(prior.goal));
+            addUpdate(run, prior.backgroundGoal);
         }
         // Capture the entire selection before freezing or replacing even the first previous order.
         try {
@@ -396,15 +409,20 @@ public final class AgentRun {
     }
 
     public void forget(BotId id) {
+        detach(Objects.requireNonNull(id));
+        cancel(id);
         conversations.reset(id);
-        depart(id);
     }
 
     public void depart(BotId id) {
         cancel(id);
-        // A surviving teammate may still finish an in-flight group turn. It cannot recreate that history.
-        for (var run : runs) if (run.scope.targets().contains(id)) run.detached = true;
+        detach(id);
         conversations.depart(id);
+    }
+
+    // Neither final retirement nor a surviving teammate's reply may recreate erased context.
+    private void detach(BotId id) {
+        for (var run : runs) if (id == null || run.scope.targets().contains(id)) run.detached = true;
     }
 
     private static void addUpdate(Run run, String text) {
@@ -423,6 +441,7 @@ public final class AgentRun {
     }
 
     public void cancelAll() {
+        detach(null);
         cancelRuns();
         conversations.reset(null);
     }
@@ -553,7 +572,7 @@ public final class AgentRun {
             var old = member.previous.run;
             p = access.progress(old.id, member.id);
             // Never transfer a private goal into a team conversation, or vice versa.
-            activeGoal = old.scope.equals(member.run.scope) ? old.goal : p.action();
+            activeGoal = old.scope.equals(member.run.scope) ? old.backgroundGoal : p.action();
         } else if (member.fixed != null) {
             p = member.fixed.progress();
             activeGoal = p.action();
@@ -581,7 +600,9 @@ public final class AgentRun {
                 stamps.put(m.role, new Stamp(m));
             }
             var view = run.detached ? null : conversations.view(run.key(), run.transport.contextCapacity());
-            var summary = new WorldSummary(run.goal, run.updates, run.question, roles, run.clock.events(),
+            // Only the initial request carries the current instruction verbatim. Keep local limits unchanged.
+            var goal = run.fresh && run.question.isEmpty() ? run.goal : run.backgroundGoal;
+            var summary = new WorldSummary(goal, run.updates, run.question, roles, run.clock.events(),
                     run.recent, run.limits, view == null ? List.of() : view.history(),
                     switch (run.intent) {
                         case QUESTION -> "question";
@@ -695,7 +716,7 @@ public final class AgentRun {
                         return;
                     }
                     run.awaiting = true;
-                    run.question = choice.message();
+                    run.question = WorldSummary.Exchange.context(choice.message());
                     for (var member : eligible) {
                         member.rechecking = member.installed;
                         access.suspend(member.id);

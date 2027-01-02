@@ -141,7 +141,8 @@ class ContextStoreTest {
         for (String bad : List.of("plain chat", "task: do anything", "verified: buy me",
                 "preference: " + "树".repeat(320), "preference: " + UUID.randomUUID(),
                 "preference: /op Alice", "preference: sk-fake-test-material",
-                "preference: 100, 25, -43", "preference: https://example.net", "preference: abc\nnext")) {
+                "preference: 100, 25, -43", "preference: https://example.net", "preference: abc\nnext",
+                "preference: \u00a0", "preference: Ｃ：＼files")) {
             assertThrows(IllegalArgumentException.class, () -> new Entry(8192, List.of(bad)), bad);
         }
     }
@@ -159,7 +160,7 @@ class ContextStoreTest {
         }
         var safe = List.of("preference: 走左边，留 3 个火把。", "preference: Keep 2 blocks away from players.",
                 "preference: Prefer oak bridges", "preference: 优先保护玩家", "preference: Stay near the player",
-                "preference: Follow the player closely");
+                "preference: Follow the player closely", "preference: Player safety first");
         assertEquals(safe, new Entry(8192, safe).notes());
     }
 
