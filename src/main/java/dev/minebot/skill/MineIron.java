@@ -22,7 +22,7 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
-/** One plan. Only an actual survival removal advances the index into the original vein. */
+/** One plan. Only an actual vanilla removal advances the index into the original vein. */
 public final class MineIron {
     private final SessionManager sessions;
     private final FollowTask movement;
@@ -67,7 +67,9 @@ public final class MineIron {
         if (!target.valid(t, pos) || !remainingValid(target, done + 1, limit))
             return finish(slot, t, State.BLOCKED, "The original ore changed or is protected");
         var ore = bot.level().getBlockState(pos);
-        var choice = MiningTool.choose(bot, ore, drops.ledger.reserved());
+        var choice = MiningTool.choose(bot, pos, ore, drops.ledger.reserved());
+        if (choice.adventureDenied())
+            return finish(slot, t, State.BLOCKED, "Adventure mode requires a pickaxe allowed to break this ore");
         if (!choice.gaps().isEmpty()) return pause(slot, t, bot, owner, target, pos, done);
         if (!sessions.reservations().owns(t, pos))
             return finish(slot, t, State.BLOCKED, "Lost the mining reservation");
@@ -101,7 +103,7 @@ public final class MineIron {
                 && sessions.guard().allowEffect(t, pos, pos, "break")
                 && sessions.guard().safeToResume(t.bot())
                 && ItemStack.matches(tool, bot.getMainHandItem())
-                && MiningTool.equipped(bot, ore, drops.ledger.reserved()));
+                && MiningTool.equipped(bot, pos, ore, drops.ledger.reserved()));
         if (drops.dig(driver, bot, pos, tool, ore)) {
             slot.action(t);
             if (!slot.progress(t, done + 1)) return slot.outcome();
@@ -109,6 +111,7 @@ public final class MineIron {
             sessions.guard().release(t);
             tool = null;
             failedStances.clear();
+            if (bot.isCreative()) return slot.outcome();
             brokenAt = bot.tickCount;
             pickup = landing(bot, pos);
             if (pickup == null && !warned && slot.isCurrent(t)) {
@@ -119,7 +122,7 @@ public final class MineIron {
             if (driver.inProgress()) slot.action(t);
             if (!target.valid(t, pos) || !remainingValid(target, done + 1, limit))
                 return finish(slot, t, State.BLOCKED, "The original ore changed");
-            if (!MiningTool.choose(bot, ore, drops.ledger.reserved()).gaps().isEmpty())
+            if (!MiningTool.choose(bot, pos, ore, drops.ledger.reserved()).gaps().isEmpty())
                 return pause(slot, t, bot, owner, target, pos, done);
             if (!ItemStack.matches(tool, bot.getMainHandItem()) || !driver.inProgress())
                 return finish(slot, t, State.BLOCKED, "The mining interaction was refused");
@@ -140,7 +143,7 @@ public final class MineIron {
         stance = null;
         var ore = bot.level().getBlockState(pos);
         int limit = slot.plan().getFirst().count();
-        slot.pauseWithReason(t, owner.getUUID(), done, left -> MiningTool.choose(bot, ore, drops.ledger.reserved()).gaps(),
+        slot.pauseWithReason(t, owner.getUUID(), done, left -> MiningTool.choose(bot, pos, ore, drops.ledger.reserved()).gaps(),
                 () -> {
                     if (!remainingValid(target, done, limit))
                         return "the original ore changed or is protected." + progress(slot);

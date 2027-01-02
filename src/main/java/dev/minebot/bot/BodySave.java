@@ -21,6 +21,7 @@ import net.minecraft.core.UUIDUtil;
 import net.minecraft.nbt.ByteTag;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.IntArrayTag;
+import net.minecraft.nbt.IntTag;
 import net.minecraft.nbt.LongTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
@@ -283,7 +284,7 @@ final class BodySave {
                 || UUIDUtil.CODEC.parse(NbtOps.INSTANCE, id).result().filter(binding.body()::equals).isEmpty()
                 || tag.getIntOr("DataVersion", -1) != SharedConstants.getCurrentVersion().dataVersion().version()
                 || !tag.getStringOr("Dimension", "").matches("[a-z0-9_.-]+:[a-z0-9_./-]+")
-                || !(tag.get("playerGameType") instanceof net.minecraft.nbt.IntTag)
+                || !(tag.get("playerGameType") instanceof IntTag)
                 || !CompanionModes.playableId(tag.getIntOr("playerGameType", -1))
                 || position(tag).isEmpty() || tag.getList("Inventory").isEmpty()
                 || !(tag.getFloatOr("Health", 0) > 0) || tag.getIntOr("foodLevel", -1) < 0

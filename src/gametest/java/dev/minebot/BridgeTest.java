@@ -1,5 +1,7 @@
 package dev.minebot;
 
+import com.google.gson.JsonParser;
+import com.mojang.serialization.JsonOps;
 import dev.minebot.OverheadTest.Viewer;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
@@ -14,14 +16,17 @@ import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.gametest.framework.GameTestSequence;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.item.FallingBlockEntity;
+import net.minecraft.world.item.AdventureModePredicate;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LadderBlock;
 import net.minecraft.world.level.storage.LevelResource;
@@ -199,6 +204,7 @@ public final class BridgeTest {
         course.occupiedWhilePaused();
         course.pauseAndResume();
         course.loseLastStackAtEdge();
+        course.adventure();
         for (int length : new int[]{1, 2, 4, 5}) course.complete(length);
         sequence.thenExecute(() -> test.assertTrue(validRays[0], "Expected crouching survival use on a real side ray"))
                 .thenSucceed();
@@ -409,10 +415,45 @@ public final class BridgeTest {
                     });
         }
 
+        private void adventure() {
+            var slot = manager.task(ID).orElseThrow();
+            sequence.thenExecute(() -> {
+                bot.setGameMode(GameType.ADVENTURE);
+                test.assertValueEqual(bot.gameMode(), GameType.ADVENTURE, "Adventure body");
+                setup(1);
+                command(test, owner, "command confirm MB-Span", 1);
+            }).thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
+                    .thenExecute(() -> {
+                        check(0, 1);
+                        test.assertTrue(slot.outcome().state() == State.BLOCKED
+                                && slot.outcome().reason().contains("Adventure"), slot.status());
+                    }).thenExecuteAfter(2, () -> {
+                        test.assertValueEqual(bot.gameMode(), GameType.ADVENTURE, "Mode after refusal");
+                        setup(1);
+                        var permitted = new ItemStack(Items.COBBLESTONE);
+                        permitted.set(DataComponents.CAN_PLACE_ON, AdventureModePredicate.CODEC.parse(
+                                bot.registryAccess().createSerializationContext(JsonOps.INSTANCE),
+                                JsonParser.parseString("[{\"blocks\":\"minecraft:stone\"}]")).getOrThrow());
+                        bot.getInventory().setItem(8, permitted);
+                        command(test, owner, "command confirm MB-Span", 1);
+                    }).thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
+                    .thenExecuteAfter(4, () -> {
+                        test.assertValueEqual(bot.gameMode(), GameType.ADVENTURE, "Mode after placement");
+                        var outcome = slot.outcome();
+                        bot.setGameMode(GameType.SURVIVAL);
+                        test.assertValueEqual(outcome.state(), State.DONE, outcome.reason());
+                        check(1, 1);
+                        test.assertTrue(bot.getInventory().getItem(0).is(Items.COBBLESTONE)
+                                && bot.getInventory().getItem(8).isEmpty(), "Wrong adventure stack consumed");
+                    });
+        }
+
         private void complete(int length) {
             var slot = manager.task(ID).orElseThrow();
             sequence.thenExecute(() -> {
-                if (length == 4) bot.setGameMode(net.minecraft.world.level.GameType.CREATIVE);
+                if (length == 4) bot.setGameMode(GameType.CREATIVE);
+                test.assertValueEqual(bot.gameMode(), length == 4 ? GameType.CREATIVE : GameType.SURVIVAL,
+                        "Mode before bridge");
                 setup(length);
                 if (length == 5) {
                     var inv = bot.getInventory();
@@ -425,7 +466,10 @@ public final class BridgeTest {
                     .thenExecuteAfter(4, () -> {
                         test.assertValueEqual(slot.outcome().state(), State.DONE, slot.status());
                         check(length, 0);
-                        if (length == 4) bot.setGameMode(net.minecraft.world.level.GameType.SURVIVAL);
+                        if (length == 4) {
+                            test.assertValueEqual(bot.gameMode(), GameType.CREATIVE, "Mode after placement");
+                            bot.setGameMode(GameType.SURVIVAL);
+                        }
                     });
         }
     }

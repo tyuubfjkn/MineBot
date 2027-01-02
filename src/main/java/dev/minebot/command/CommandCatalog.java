@@ -42,7 +42,7 @@ record CommandCatalog(String syntax, String description) {
             form("config model limit <1..1000>", "仅单机原房主可设置本次世界会话的模型请求上限，保留已用量。"),
             form("config model off", "仅单机原房主可停用模型，取消 AI 任务并清除会话凭据。"),
             form("config work preview", "仅单机原房主可预览施工范围，不会开工。"),
-            form("config work confirm", "仅单机原房主可确认区域授权，有效 10 分钟。搭桥仍须单独确认。"),
+            form("config work confirm", "仅单机原房主可确认区域授权，有效 10 分钟。手动搭桥仍须单独确认。"),
             form("config work status", "查看本机施工区或多人服当前位置的施工权限。"),
             form("config work off", "仅单机原房主可撤销施工授权并中止相关工作。"),
             form("admin limit [player|UUID]", "仅名额管理员可查本人或指定玩家的登记上限。控制台须指定玩家。"),

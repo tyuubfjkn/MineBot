@@ -202,8 +202,87 @@ public final class FollowTest {
                 test.assertTrue(slot.active().isEmpty() && bot.position().distanceTo(before) < 0.01,
                         "Restoring survival restarted follow or teleported");
                 unboosted();
-                test.succeed();
+                fixedReturn("retreat", GameType.CREATIVE, () ->
+                        fixedReturn("return", GameType.SPECTATOR, () -> {
+                            owner.player.setGameMode(GameType.SURVIVAL);
+                            test.runAfterDelay(4, () -> obstacle(true));
+                        }));
             });
+        }
+
+        void fixedReturn(String verb, GameType mode, Runnable done) {
+            bot.snapTo(origin, -90, 0);
+            bot.setOnGround(true);
+            bot.setDeltaMovement(Vec3.ZERO);
+            moveOwner(7);
+            owner.player.setGameMode(mode);
+            command(test, verb);
+            moveOwner(24);
+            test.runAfterDelay(80, () -> {
+                var slot = manager.requireTask(PACE);
+                test.assertTrue(slot.active().isEmpty() && slot.outcome().state() == State.DONE,
+                        verb + " did not finish: " + slot.status());
+                test.assertTrue(bot.position().distanceTo(origin.add(7, 0, 0)) <= 4.5,
+                        verb + " followed the moving owner in " + mode + " at " + bot.position());
+                unboosted();
+                done.run();
+            });
+        }
+
+        void obstacle(boolean ice) {
+            // Both courses start with a sprint lane. Ice flanks the stone path before
+            // covering it entirely. The other course has two exposed right-angle turns.
+            for (int x = 8; x <= 25; x++) {
+                for (int z = -2; z <= 2; z++) {
+                    boolean path = x < 12 ? z == 0 : x == 12 ? z >= 0 : z == 2;
+                    var floor = ice
+                            ? (x <= 15 && (z != 0 || x >= 14) ? Blocks.PACKED_ICE : Blocks.STONE)
+                            : (path ? Blocks.STONE : Blocks.AIR);
+                    test.getLevel().setBlockAndUpdate(start.offset(x, -1, z), floor.defaultBlockState());
+                }
+            }
+            moveOwner(9);
+            reset();
+            // A zero vertical step after snapTo skips the floor collision on the first
+            // travel tick. Start with the downward velocity of a grounded player.
+            bot.setDeltaMovement(0, -0.0784, 0);
+            chaseObstacle(ice, 0, origin, false, false);
+        }
+
+        void chaseObstacle(boolean ice, int tick, Vec3 previous, boolean sprinted, boolean challenged) {
+            double travel = 9 + tick * 0.22;
+            double south = ice ? 0 : Math.clamp(travel - 12, 0, 2);
+            double east = Math.min(travel - south, ice ? 22 : 24);
+            owner.player.snapTo(origin.add(east, 0, south), south > 0 && south < 2 ? 0 : -90, 0);
+            owner.player.setOnGround(true);
+            var current = bot.position();
+            double gap = current.distanceTo(owner.player.position());
+            int x = bot.blockPosition().getX() - start.getX();
+            String detail = (ice ? "Ice" : "Bend") + " tick=" + tick + " at=" + current + " gap=" + gap;
+            test.assertTrue(tick < 160 && gap < 12 && current.distanceTo(previous) < 0.9,
+                    "Stalled, lost owner or teleported: " + detail);
+            test.assertTrue(current.y == origin.y && bot.onGround(), "Left ground: " + detail);
+            test.assertTrue(bot.getHealth() == 20, "Health " + bot.getHealth() + ": " + detail);
+            var floor = test.getLevel().getBlockState(bot.blockPosition().below());
+            test.assertTrue(floor.is(Blocks.STONE), "Unsafe floor " + floor + ": " + detail);
+            if (x >= 8) unboosted();
+            // Require a moving, distant owner in the danger zone, even if sprint was
+            // interrupted earlier. A stationary owner would suppress sprint by itself.
+            boolean moving = ice ? east < 22 : east < 24;
+            boolean exposed = ice ? x >= 9 && x <= 12 : x == 12 && current.z > origin.z + 0.5;
+            boolean tested = challenged || exposed && moving && gap >= 6;
+            var slot = manager.requireTask(PACE);
+            if (ice ? slot.outcome().state() == State.BLOCKED : !moving && gap <= 3 && bot.zza == 0) {
+                test.assertTrue(sprinted && tested && (ice ? x == 13 && bot.zza == 0 : x >= 21),
+                        "Missed sprint approach, moving hazard or safe finish: " + detail);
+                command(test, "stop");
+                unboosted();
+                if (ice) test.runAfterDelay(2, () -> obstacle(false));
+                else test.succeed();
+                return;
+            }
+            boolean accelerated = sprinted || x < 6 && bot.isSprinting();
+            test.runAfterDelay(1, () -> chaseObstacle(ice, tick + 1, current, accelerated, tested));
         }
 
         void recede() {

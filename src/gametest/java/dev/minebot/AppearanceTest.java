@@ -215,6 +215,10 @@ public final class AppearanceTest {
         execute(console, "creative " + BODY);
         test.assertTrue(owner.player.gameMode() == GameType.SURVIVAL && body.gameMode() == GameType.CREATIVE,
                 "UUID did not resolve name collision");
+        execute(console, "adventure " + owner.player.getUUID());
+        test.assertTrue(owner.player.gameMode() == GameType.ADVENTURE && body.gameMode() == GameType.CREATIVE,
+                "UUID choice for a human also changed the companion");
+        execute(console, "survival " + owner.player.getUUID());
     }
 
     private static void collectChoices(Component text, List<String> choices) {

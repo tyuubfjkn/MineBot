@@ -1,5 +1,7 @@
 package dev.minebot;
 
+import com.google.gson.JsonParser;
+import com.mojang.serialization.JsonOps;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.carpet.ActionDriver;
@@ -20,11 +22,13 @@ import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.gametest.framework.GameTestSequence;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.AdventureModePredicate;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.enchantment.Enchantments;
@@ -242,7 +246,66 @@ public final class MineIronTest {
         overflow(test, sequence, owner, bot, slot, root, 4, true, false);
         overflow(test, sequence, owner, bot, slot, root, 5, false, false);
         overflow(test, sequence, owner, bot, slot, root, 6, false, true);
+        miningModes(test, sequence, owner, bot, slot, root);
         sequence.thenSucceed();
+    }
+
+    private static void miningModes(GameTestHelper test, GameTestSequence sequence, OverheadTest.Viewer owner,
+                                    ServerPlayer bot, TaskSlot slot, BlockPos root) {
+        var level = bot.level();
+        var inventory = bot.getInventory();
+        var ordinary = new ItemStack(Items.STONE_PICKAXE);
+        var permitted = ordinary.copy();
+        permitted.set(DataComponents.CAN_BREAK, AdventureModePredicate.CODEC.parse(
+                bot.registryAccess().createSerializationContext(JsonOps.INSTANCE),
+                JsonParser.parseString("""
+                        [{"blocks":"minecraft:iron_ore"}]
+                        """)).getOrThrow());
+        var failures = new ArrayList<String>();
+        Runnable issue = () -> {
+            bot.snapTo(Vec3.atBottomCenterOf(root.north(3)), 0, 0);
+            bot.setOnGround(true);
+            owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(root));
+            owner.literals.clear();
+            test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command mine MB-Dig iron 1"), 1, owner.message);
+        };
+        sequence.thenExecute(() -> {
+            for (var item : level.getEntitiesOfClass(ItemEntity.class, new AABB(root).inflate(4))) item.discard();
+            level.setBlockAndUpdate(root, Blocks.IRON_ORE.defaultBlockState());
+            inventory.clearContent();
+            inventory.setSelectedSlot(0);
+            inventory.setSelectedItem(ordinary);
+            bot.setGameMode(GameType.ADVENTURE);
+        }).thenExecuteAfter(2, issue).thenExecuteAfter(4, () -> {
+            test.assertTrue(level.getBlockState(root).is(Blocks.IRON_ORE) && ordinary.getDamageValue() == 0
+                    && slot.active().isEmpty(), "Adventure mining bypassed CanBreak");
+            if (owner.literals.stream().noneMatch(s -> s.contains("Adventure") || s.contains("冒险")))
+                failures.add("No Adventure restriction feedback " + owner.literals);
+            inventory.setItem(1, permitted);
+            issue.run();
+        }).thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status())).thenExecute(() -> {
+            if (!level.getBlockState(root).isAir() || slot.outcome().state() != Outcome.State.DONE
+                    || permitted.getDamageValue() != 1 || ordinary.getDamageValue() != 0)
+                failures.add("Did not select permitted Adventure pick " + owner.literals);
+            bot.setGameMode(GameType.CREATIVE);
+            bot.snapTo(Vec3.atBottomCenterOf(root.north(3)), 0, 0);
+            for (var item : level.getEntitiesOfClass(ItemEntity.class, new AABB(root).inflate(4))) item.discard();
+            level.setBlockAndUpdate(root, Blocks.IRON_ORE.defaultBlockState());
+            for (int i = 0; i < inventory.getNonEquipmentItems().size(); i++)
+                inventory.setItem(i, new ItemStack(Items.DIRT, 64));
+            inventory.setSelectedSlot(0);
+            inventory.setSelectedItem(ordinary);
+        }).thenExecuteAfter(2, issue).thenWaitUntil(() ->
+                test.assertTrue(slot.active().isEmpty() || slot.pause().isPresent(), slot.status()))
+                .thenExecute(() -> {
+                    if (!level.getBlockState(root).isAir() || slot.outcome().state() != Outcome.State.DONE
+                            || ordinary.getDamageValue() != 0 || inventory.countItem(Items.RAW_IRON) != 0
+                            || !level.getEntitiesOfClass(ItemEntity.class, new AABB(root).inflate(4)).isEmpty()
+                            || owner.literals.stream().noneMatch(s -> s.contains("Mined 1 of 1. Collected 0 items.")))
+                        failures.add("Creative mining with full inventory " + owner.literals);
+                    bot.setGameMode(GameType.SURVIVAL);
+                    test.assertTrue(failures.isEmpty(), "Mining modes " + failures);
+                });
     }
 
     private static void hangingSpike(GameTestHelper test, GameTestSequence sequence, SessionManager manager,

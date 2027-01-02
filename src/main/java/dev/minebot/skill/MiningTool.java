@@ -1,8 +1,10 @@
 package dev.minebot.skill;
 
 import dev.minebot.survival.Needs;
+import dev.minebot.world.WorldWatch;
 import java.util.HashMap;
 import java.util.Map;
+import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.entity.player.Inventory;
@@ -10,12 +12,16 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.enchantment.Enchantments;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.pattern.BlockInWorld;
+import net.minecraft.world.phys.AABB;
 
 /** Vanilla iron ore loot bounds. Do not roll loot or consume the world's RNG for planning. */
-record MiningTool(int slot, Map<Needs.Kind, Integer> gaps) {
-    static MiningTool choose(ServerPlayer bot, BlockState ore, Map<Item, Integer> reserved) {
+record MiningTool(int slot, Map<Needs.Kind, Integer> gaps, boolean adventureDenied) {
+    static MiningTool choose(ServerPlayer bot, BlockPos pos, BlockState ore, Map<Item, Integer> reserved) {
         var inventory = bot.getInventory();
+        boolean denied = false;
         boolean pick = false;
         int selected = inventory.getSelectedSlot();
         var items = inventory.getNonEquipmentItems();
@@ -23,16 +29,26 @@ record MiningTool(int slot, Map<Needs.Kind, Integer> gaps) {
             int slot = (selected + i) % items.size();
             var stack = items.get(slot);
             if (!usable(stack, ore)) continue;
+            if (!permitted(bot, stack, pos)) {
+                denied = true;
+                continue;
+            }
             pick = true;
-            if (space(inventory, stack, ore, reserved)) return new MiningTool(slot, Map.of());
+            if (bot.isCreative() || space(inventory, stack, ore, reserved)) return new MiningTool(slot, Map.of(), false);
         }
-        return new MiningTool(-1, pick ? Map.of(Needs.Kind.SPACE, 1) : Map.of(Needs.Kind.PICKAXE, 1));
+        return new MiningTool(-1, pick ? Map.of(Needs.Kind.SPACE, 1) : Map.of(Needs.Kind.PICKAXE, 1), denied && !pick);
     }
 
-    static boolean equipped(ServerPlayer bot, BlockState ore, Map<Item, Integer> reserved) {
+    static boolean equipped(ServerPlayer bot, BlockPos pos, BlockState ore, Map<Item, Integer> reserved) {
         var hand = bot.getMainHandItem();
-        return usable(hand, ore) && bot.hasCorrectToolForDrops(ore)
-                && space(bot.getInventory(), hand, ore, reserved);
+        return usable(hand, ore) && permitted(bot, hand, pos) && bot.hasCorrectToolForDrops(ore)
+                && (bot.isCreative() || space(bot.getInventory(), hand, ore, reserved));
+    }
+
+    private static boolean permitted(ServerPlayer bot, ItemStack stack, BlockPos pos) {
+        return bot.gameMode() != GameType.ADVENTURE
+                || WorldWatch.loaded(bot.level(), new AABB(pos))
+                && stack.canBreakBlockInAdventureMode(new BlockInWorld(bot.level(), pos, false));
     }
 
     private static boolean usable(ItemStack stack, BlockState ore) {

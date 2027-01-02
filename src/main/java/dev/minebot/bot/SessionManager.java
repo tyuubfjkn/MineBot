@@ -45,6 +45,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.server.players.NameAndId;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.storage.LevelResource;
 import org.slf4j.LoggerFactory;
 
@@ -411,7 +412,7 @@ public final class SessionManager {
         requireThread();
         var player = server.getPlayerList().getPlayer(owner);
         return player != null && player.isAlive() && !player.isRemoved()
-                && player.gameMode() == net.minecraft.world.level.GameType.SURVIVAL;
+                && player.gameMode() == GameType.SURVIVAL;
     }
 
     public void disableModel(ServerPlayer owner) { localModel(owner).disable(); }

@@ -1,6 +1,7 @@
 package dev.minebot.release;
 
 import java.lang.classfile.Annotation;
+import java.lang.classfile.AnnotationElement;
 import java.lang.classfile.AnnotationValue;
 import java.lang.classfile.Attributes;
 import java.lang.classfile.ClassModel;
@@ -22,6 +23,9 @@ final class RemappedClasses {
     private static final Pattern INTERMEDIARY = Pattern.compile("(class_\\d+|server/MinecraftServer)(\\$(class_)?\\d+)*");
     private static final Pattern TARGET = Pattern.compile("^Lnet/minecraft/[^;]+;([\\w$]+)([:(])");
     private static final String COMMAND_GUARD = "dev/minebot/mixin/PlayerCommandGuard.class";
+    private static final String COMMAND_SPACING = "dev/minebot/mixin/CommandSpacing.class";
+    private static final ClassDesc MIXIN = ClassDesc.of("org.spongepowered.asm.mixin.Mixin");
+    private static final ClassDesc WRAP = ClassDesc.of("com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation");
     private static final ClassDesc AT = ClassDesc.of("org.spongepowered.asm.mixin.injection.At");
 
     static void check(String name, byte[] bytes, int javaVersion) {
@@ -76,7 +80,7 @@ final class RemappedClasses {
                             String selector = ((AnnotationValue.OfString) item).stringValue();
                             int start = selector.indexOf('(');
                             String methodName = start < 0 ? selector : selector.substring(0, start);
-                            require(name.equals(COMMAND_GUARD) || methodName.matches("method_\\d+"),
+                            require(name.equals(COMMAND_GUARD) || name.equals(COMMAND_SPACING) || methodName.matches("method_\\d+"),
                                     "Wrong method selector " + selector + " in " + name);
                             if (start >= 0) checkDescriptor(name, selector.substring(start), false);
                             selectors.add(selector);
@@ -100,6 +104,26 @@ final class RemappedClasses {
             String descriptor = "(Lcom/mojang/brigadier/context/CommandContext;)Z";
             require(selectors.equals(Set.of("cantSpawn" + descriptor, "cantManipulate" + descriptor)),
                     "Wrong Carpet command hooks " + selectors);
+        } else if (name.equals(COMMAND_SPACING)) {
+            // The dispatcher and both invocation sites belong to Brigadier, outside Minecraft mappings.
+            checkCommandHooks(model, Annotation.of(MIXIN,
+                    ofArray("value", AnnotationValue.ofClass(ClassDesc.of("com.mojang.brigadier.CommandDispatcher"))),
+                    ofBoolean("remap", false)), Set.of(
+                    Annotation.of(WRAP, ofArray("method", AnnotationValue.ofString("parseNodes")),
+                            invoke("Lcom/mojang/brigadier/StringReader;skip()V")),
+                    Annotation.of(WRAP, ofArray("method", AnnotationValue.ofString(
+                            "getCompletionSuggestions(Lcom/mojang/brigadier/ParseResults;I)Ljava/util/concurrent/CompletableFuture;")),
+                            invoke("Lcom/mojang/brigadier/tree/CommandNode;listSuggestions("
+                                    + "Lcom/mojang/brigadier/context/CommandContext;Lcom/mojang/brigadier/suggestion/SuggestionsBuilder;)"
+                                    + "Ljava/util/concurrent/CompletableFuture;"))));
+        } else if (name.equals("dev/minebot/mixin/HostPacketHook.class")) {
+            checkCommandHooks(model, Annotation.of(MIXIN,
+                    ofArray("value", AnnotationValue.ofClass(ClassDesc.of("net.minecraft.class_3244")))), Set.of(
+                    Annotation.of(WRAP, ofArray("method",
+                            AnnotationValue.ofString("method_58590(Ljava/lang/String;)V"),
+                            AnnotationValue.ofString("method_45010(Lnet/minecraft/class_9449;Lnet/minecraft/class_7635;)V")),
+                            ofInt("require", 2), invoke("Lnet/minecraft/class_2170;method_9249("
+                                    + "Lcom/mojang/brigadier/ParseResults;Ljava/lang/String;)V"))));
         } else if (name.equals("dev/minebot/mixin/IntegratedPermissionsHook.class")) {
             checkPermissionHook(model, "net.minecraft.server.MinecraftServer",
                     "(Lnet/minecraft/class_11560;Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfoReturnable;)V",
@@ -117,9 +141,23 @@ final class RemappedClasses {
         }
     }
 
+    private static AnnotationElement invoke(String target) {
+        return ofArray("at", AnnotationValue.ofAnnotation(Annotation.of(AT,
+                ofString("value", "INVOKE"), ofString("target", target))));
+    }
+
+    private static void checkCommandHooks(ClassModel model, Annotation mixin, Set<Annotation> expected) {
+        var injections = model.methods().stream()
+                .flatMap(m -> m.findAttribute(Attributes.runtimeVisibleAnnotations()).stream())
+                .flatMap(a -> a.annotations().stream()).toList();
+        require(model.findAttribute(Attributes.runtimeInvisibleAnnotations()).orElseThrow().annotations().equals(List.of(mixin))
+                && injections.size() == expected.size() && injections.containsAll(expected),
+                "Wrong command hooks for " + model.thisClass().asInternalName());
+    }
+
     // In 1.21.11 the permission lookup and the blanket LAN grant live in two different classes.
     private static void checkPermissionHook(ClassModel model, String owner, String handler, Annotation injection) {
-        var mixin = Annotation.of(ClassDesc.of("org.spongepowered.asm.mixin.Mixin"),
+        var mixin = Annotation.of(MIXIN,
                 ofArray("value", AnnotationValue.ofClass(ClassDesc.of(owner))));
         var handlers = model.methods().stream()
                 .filter(m -> m.findAttribute(Attributes.runtimeVisibleAnnotations()).isPresent()).toList();

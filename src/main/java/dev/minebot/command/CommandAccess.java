@@ -1,9 +1,8 @@
 package dev.minebot.command;
 
-import dev.minebot.bot.CompanionModes;
-
 import dev.minebot.MineBot;
 import dev.minebot.bot.BotRegistry;
+import dev.minebot.bot.CompanionModes;
 import dev.minebot.carpet.CarpetBody;
 import dev.minebot.mixin.ListenerConnection;
 import java.util.LinkedHashMap;

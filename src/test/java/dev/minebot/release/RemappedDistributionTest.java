@@ -17,6 +17,17 @@ class RemappedDistributionTest {
         if (target.remap() == null) return List.of();
         Path jar = target.remap().reference();
         return List.of(
+                edit(jar, "CommandSpacing", "CommandDispatcher;", "CommandDispatchex;"),
+                edit(jar, "CommandSpacing", "remap", "remax"),
+                edit(jar, "CommandSpacing", "parseNodes", "parseNodex"),
+                edit(jar, "CommandSpacing", "getCompletionSuggestions(", "getCompletionSuggestionx("),
+                edit(jar, "CommandSpacing", "StringReader;skip()V", "StringReader;step()V"),
+                edit(jar, "CommandSpacing", "CommandNode;listSuggestions(", "CommandNode;lostSuggestions("),
+                edit(jar, "HostPacketHook", "class_3244", "class_3245"),
+                edit(jar, "HostPacketHook", "method_58590", "method_58591"),
+                edit(jar, "HostPacketHook", "method_45010", "method_45011"),
+                edit(jar, "HostPacketHook", "method_9249", "method_9248"),
+                edit(jar, "HostPacketHook", "require", "requirx"),
                 edit(jar, "PlacementHook", "method_7708", "field_00001"),
                 edit(jar, "PlacementHook", "method_7708", "method_001("),
                 edit(jar, "PlacementHook", "method_7708", "method_1(I)"),

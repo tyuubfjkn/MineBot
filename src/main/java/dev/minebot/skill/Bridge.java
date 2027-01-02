@@ -117,6 +117,12 @@ public final class Bridge {
             return end(t, State.BLOCKED, "Bridge site changed or unsafe");
         if (pause(t, bot, false)) return slot.outcome();
         var floor = line.get(completed);
+        var cell = line.get(completed + 1);
+        // Avoid approaching a ledge with an unusable stack. Re-evaluate for every
+        // support block, then let the vanilla interaction check the live hand again.
+        int material = materialSlot(bot, cell);
+        if (material < 0)
+            return end(t, State.BLOCKED, "Adventure mode needs cobblestone allowed on this support block");
         if (!atEdge) {
             var result = movement.walkTo(t, sessions.requireOwner(t.bot()), floor.above());
             if (!slot.isCurrent(t)) return slot.outcome();
@@ -139,9 +145,9 @@ public final class Bridge {
         ActionDriver.backstep(bot, direction, false);
         slot.action(t);
         bot.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(floor).relative(direction, 0.5).add(0, 0.05, 0));
-        var cell = line.get(completed + 1);
         int before = stock(bot);
-        if (!equip(bot) || !ActionDriver.place(t, bot, cell, () -> slot.isCurrent(t)
+        equip(bot, material);
+        if (!ActionDriver.place(t, bot, cell, () -> slot.isCurrent(t)
                 && t.equals(confirmed) && sessions.reservations().owns(t, cell)
                 && stance(bot, floor) && bot.isCrouching() && stock(bot) == before
                 && sessions.guard().allowEffect(t, floor, cell, "place") && site(t, bot))) {
@@ -239,16 +245,22 @@ public final class Bridge {
         return count;
     }
 
-    private static boolean equip(ServerPlayer bot) {
+    private int materialSlot(ServerPlayer bot, BlockPos cell) {
         var inv = bot.getInventory();
-        if (bot.getMainHandItem().is(Items.COBBLESTONE)) return true;
+        if (bot.getMainHandItem().is(Items.COBBLESTONE)
+                && bot.mayUseItemAt(cell, direction, bot.getMainHandItem())) return inv.getSelectedSlot();
         for (int i = 0; i < inv.getNonEquipmentItems().size(); i++) {
-            if (!inv.getItem(i).is(Items.COBBLESTONE)) continue;
-            if (Inventory.isHotbarSlot(i)) inv.setSelectedSlot(i);
-            else inv.pickSlot(i);
-            return true;
+            var stack = inv.getItem(i);
+            if (stack.is(Items.COBBLESTONE) && bot.mayUseItemAt(cell, direction, stack)) return i;
         }
-        return false;
+        return -1;
+    }
+
+    private static void equip(ServerPlayer bot, int slot) {
+        var inv = bot.getInventory();
+        if (slot == inv.getSelectedSlot()) return;
+        if (Inventory.isHotbarSlot(slot)) inv.setSelectedSlot(slot);
+        else inv.pickSlot(slot);
     }
 
     private Outcome end(Ticket t, State state, String reason) {

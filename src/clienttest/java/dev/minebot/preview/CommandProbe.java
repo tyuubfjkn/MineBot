@@ -14,6 +14,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -21,6 +22,7 @@ import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.ChatScreen;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.AbstractClientPlayer;
@@ -56,6 +58,7 @@ public final class CommandProbe implements ClientModInitializer {
     private boolean sent, ended;
     private InputProbe chat;
     private int tabTicks;
+    private boolean setup;
 
     private static final class InputProbe extends ChatScreen {
         InputProbe() { super("", false); }
@@ -79,7 +82,8 @@ public final class CommandProbe implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
-        if (!"tab".equals(System.getProperty("minebot.probe"))) return;
+        setup = "setup".equals(System.getProperty("minebot.probe"));
+        if (!setup && !"tab".equals(System.getProperty("minebot.probe"))) return;
         root = FabricLoader.getInstance().getGameDir().toAbsolutePath().normalize();
         if (!marked()) return;
         started = System.nanoTime();
@@ -104,7 +108,7 @@ public final class CommandProbe implements ClientModInitializer {
         ProbeFailure(String reason) { super(reason); }
     }
 
-    private static void check(boolean ok, String reason) {
+    static void check(boolean ok, String reason) {
         if (!ok) throw new ProbeFailure(reason);
     }
 
@@ -118,7 +122,7 @@ public final class CommandProbe implements ClientModInitializer {
         }
         world = saves.resolve(NAME);
         check(Files.notExists(world, LinkOption.NOFOLLOW_LINKS), "new world required");
-        mc.options.pauseOnLostFocus = false;
+        if (!setup) mc.options.pauseOnLostFocus = false;
         mc.createWorldOpenFlows().createFreshLevel(NAME, ProbeApi.settings(NAME, false),
                 new WorldOptions(2604001L, false, false), registries -> registries.lookupOrThrow(Registries.WORLD_PRESET)
                         .getOrThrow(WorldPresets.FLAT).value().createWorldDimensions(), new TitleScreen());
@@ -126,7 +130,7 @@ public final class CommandProbe implements ClientModInitializer {
 
     private void tick(Minecraft mc) {
         if (ended) return;
-        String result = "TAB_PROBE_PASS tab";
+        String result = setup ? "SETUP_PROBE_PASS setup" : "TAB_PROBE_PASS tab";
         try {
             check(!echoedCanary, "setup input echoed in game feedback");
             check(!rawName, "internal account in game feedback");
@@ -136,7 +140,9 @@ public final class CommandProbe implements ClientModInitializer {
                     create(mc);
                 return;
             }
-            if (mc.player == null || mc.player.tickCount < 15 || ProbeApi.screen(mc) != chat) return;
+            var screen = ProbeApi.screen(mc);
+            if (mc.player == null || mc.player.tickCount < 15
+                    || screen != chat && !(setup && SetupProbe.isForm(screen))) return;
             var server = mc.getSingleplayerServer();
             check(marked() && server != null && !server.isPublished() && mc.getConnection() != null
                     && mc.getConnection().getConnection().isMemoryConnection()
@@ -145,7 +151,8 @@ public final class CommandProbe implements ClientModInitializer {
                 check(world.toRealPath().equals(root.toRealPath().resolve("saves").resolve(NAME)), "unexpected path");
                 target = server;
                 owner = mc.player.getUUID();
-                suite(mc, mc.player.getGameProfile().name());
+                if (setup) setupSuite(mc);
+                else suite(mc, mc.player.getGameProfile().name());
                 started = System.nanoTime();
             }
             if (!steps.getFirst().done.getAsBoolean()) return;
@@ -156,7 +163,8 @@ public final class CommandProbe implements ClientModInitializer {
             if (!steps.isEmpty()) return;
         } catch (Exception failure) {
             var cause = failure.getCause() == null ? failure : failure.getCause();
-            result = "TAB_PROBE_FAIL tab " + (steps.isEmpty() ? "startup" : steps.getFirst().label)
+            result = (setup ? "SETUP_PROBE_FAIL setup " : "TAB_PROBE_FAIL tab ")
+                    + (steps.isEmpty() ? "startup" : steps.getFirst().label)
                     + " " + (cause instanceof ProbeFailure ? cause.getMessage() : cause.getClass().getSimpleName());
         }
         ended = true;
@@ -164,6 +172,40 @@ public final class CommandProbe implements ClientModInitializer {
             mc.disconnectFromWorld(ClientLevel.DEFAULT_QUIT_MESSAGE);
         System.out.println(result);
         mc.stop();
+    }
+
+    private void setupSuite(Minecraft mc) {
+        server("host", () -> check(host().nameAndId().name().equals("ProbeHost"), "isolated host required"));
+        form(mc, "first setup", screen -> SetupProbe.first(screen, CANARY), true);
+        send(mc, "config model interval 17", "Interval 17s");
+        form(mc, "change address and cancel", screen -> SetupProbe.cancel(screen, CANARY), false);
+        form(mc, "change only model", SetupProbe::change, true);
+        send(mc, "config model status", "Enabled", "Used 0 / 5", "Interval 17s");
+        server("reject invalid replacement", () -> SetupProbe.reject(host()));
+        receipt("Previous model still enabled.");
+        send(mc, "config model status", "Enabled", "Used 0 / 5", "Interval 17s");
+        form(mc, "restore previous model", SetupProbe::restore, true);
+        form(mc, "verify restored model", SetupProbe::verifyRestored, false);
+        send(mc, "config model off", "Model off.");
+        form(mc, "verify cleared secrets", SetupProbe::verifyOff, false);
+        server("no requests", this::inspect);
+    }
+
+    private void form(Minecraft mc, String label, Consumer<Screen> action, boolean enables) {
+        send(mc, "config model setup");
+        steps.add(new Step(label, () -> {
+            var screen = ProbeApi.screen(mc);
+            if (!SetupProbe.isForm(screen)) return false;
+            system.clear();
+            action.accept(screen);
+            check(ProbeApi.screen(mc) == null, "setup did not close");
+            return true;
+        }));
+        if (enables) receipt("Model enabled for this session. 5 requests left.");
+    }
+
+    private void receipt(String text) {
+        steps.add(new Step(text, () -> system.stream().anyMatch(line -> line.contains(text))));
     }
 
     private void suite(Minecraft mc, String host) {

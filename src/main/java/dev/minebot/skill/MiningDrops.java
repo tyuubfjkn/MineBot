@@ -39,6 +39,8 @@ public final class MiningDrops {
     private static final ScopedValue<ItemStack> LOOT = ScopedValue.newInstance();
 
     boolean dig(ActionDriver driver, ServerPlayer bot, BlockPos pos, ItemStack tool, BlockState ore) {
+        // Creative has no vanilla harvest. Keep the same guarded break without a loot scope or reservation.
+        if (bot.isCreative()) return driver.breakOre(bot, pos);
         if (!ScopedValue.where(ORDER, this).call(() -> driver.breakOre(bot, pos))) return false;
         var maximum = new HashMap<Item, Integer>();
         MiningTool.reserve(maximum, tool, ore);

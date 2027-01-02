@@ -1,5 +1,6 @@
 package dev.minebot;
 
+import dev.minebot.bot.CompanionModes;
 import dev.minebot.bot.LocalRegistration;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.carpet.CarpetBody;
@@ -9,20 +10,19 @@ import dev.minebot.compat.WorldApi;
 import dev.minebot.mixin.ListenerConnection;
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.file.Path;
-import java.util.HashSet;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
-import java.util.function.Consumer;
+import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.players.NameAndId;
-import dev.minebot.bot.CompanionModes;
 import net.minecraft.world.level.storage.LevelResource;
 import org.slf4j.LoggerFactory;
 

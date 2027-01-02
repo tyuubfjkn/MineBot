@@ -1,6 +1,7 @@
 package dev.minebot.world;
 
 import dev.minebot.bot.BotId;
+import dev.minebot.bot.CompanionModes;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.carpet.ActionDriver;
 import dev.minebot.display.StatusText;
@@ -263,7 +264,7 @@ public final class ActionGuard {
         var slot = sessions.task(id).orElse(null);
         if (owner == null || slot == null) return false;
         if (bot.distanceToSqr(owner) > 3.5 * 3.5 || !bot.onGround() || owner.isSpectator()
-                || !dev.minebot.bot.CompanionModes.playable(bot.gameMode()) || bot.isPassenger() || bot.isSleeping()) return false;
+                || !CompanionModes.playable(bot.gameMode()) || bot.isPassenger() || bot.isSleeping()) return false;
         var corridor = bot.getBoundingBox().minmax(owner.getBoundingBox());
         var level = bot.level();
         if (!WorldWatch.loaded(level, corridor.inflate(2)) || !bot.hasLineOfSight(owner)

@@ -54,9 +54,9 @@ public final class Runner {
             mining = null;
             bridge = null;
             delivery = null;
+            rally = null;
             if (slot.active().isEmpty()) {
                 phase = Phase.IDLE;
-                rally = null;
                 target = null;
                 automatic = null;
             }
