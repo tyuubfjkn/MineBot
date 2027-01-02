@@ -38,7 +38,8 @@ public final class ContextStore implements AutoCloseable {
                 | name|uuid|xuid|uid|id|ign|qq|gamertag|account|e-?mail|phone|address|call\\s+me
                 | secret|access[\\s_-]*key|passcode|passwd
               )(?![a-z0-9])
-            | \\b(?:player|user|owner)(?:\\s*[:=]|\\s+[a-z0-9_])
+            | ^\\s*(?:player|user|owner)\\s+[a-z]
+            | \\b(?:player|user|owner)(?:\\s*[:=]|\\s+(?:is\\b|(?-i:[A-Z])|[a-z]*[0-9_]))
             """);
     private static final Pattern LOCATION_OR_COMMAND = Pattern.compile("""
             (?iux)
