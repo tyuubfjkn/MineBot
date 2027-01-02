@@ -41,8 +41,11 @@ enum TalkIntent {
     static TalkIntent classify(String text) {
         String body = normalize(text);
         if (STOP_ONLY.matcher(body).matches()) return STOP;
+        // A confirmation question such as 不挖了？ must not withdraw an existing task.
+        String question = body.endsWith("?") ? body.replaceFirst("\\?+$", "").stripTrailing() : body;
         if (KEEP_GOING.matcher(body).matches() || INFORMATION.matcher(body).find()
-                || WORK_QUESTION.matcher(body).matches() || body.endsWith("吗") || body.endsWith("么")) return QUESTION;
+                || WORK_QUESTION.matcher(body).matches() || question.endsWith("吗") || question.endsWith("么")
+                || body.endsWith("?") && STOP_ONLY.matcher(question).matches()) return QUESTION;
         if (WorkLimits.negated(text)) return WITHDRAW;
         if (MOTION.matcher(body).find() || WorkLimits.mentionsWork(body)) {
             if (body.endsWith("?") && !body.matches("(?:(?:can|could|would) you |请|麻烦|帮我).*")

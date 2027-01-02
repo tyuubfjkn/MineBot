@@ -28,6 +28,11 @@ class TalkIntentLanguageTest {
         assertTrue(TalkIntent.keepsGoing("不用停"));
     }
 
+    @Test void confirmingWhetherWorkHasStoppedDoesNotWithdrawTheOrder() {
+        for (String text : new String[]{"不挖了？", "不用跟了吗？", "你不挖矿了么?", "不搭桥了??", "不用跟了？"})
+            assertEquals(TalkIntent.QUESTION, TalkIntent.classify(text), text);
+    }
+
     @Test void replacementAndPoliteRequestsKeepTheirExistingMeaning() {
         assertEquals(TalkIntent.UNCLEAR, TalkIntent.classify("换一个"));
         assertEquals(TalkIntent.ORDER, TalkIntent.classify("帮我挖三块铁？"));

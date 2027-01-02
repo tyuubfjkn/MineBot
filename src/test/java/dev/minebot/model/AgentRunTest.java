@@ -325,7 +325,7 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
             assertNull(fixed, phrase);
         }
         exhausted = false;
-        for (var phrase : List.of("你挖了多少铁", "铁矿在哪")) {
+        for (var phrase : List.of("你挖了多少铁", "铁矿在哪", "不挖了？", "不用跟了吗？")) {
             fixedOrder("follow");
             talk(phrase);
             reply(REPLY);
