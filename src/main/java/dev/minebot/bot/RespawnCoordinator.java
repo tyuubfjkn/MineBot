@@ -186,6 +186,17 @@ public final class RespawnCoordinator {
         return true;
     }
 
+    /** Stop retracts a queued manual summon. After admission only leave can dismiss it. */
+    void cancelRequest(BotId id) {
+        var entry = entries.get(id);
+        if (entry != null && entry.mode == Mode.MANUAL && !entry.joining) entry.requested = false;
+    }
+
+    void cancelRequests(UUID owner) {
+        for (var entry : entries.values())
+            if (entry.binding.owner().equals(owner)) cancelRequest(entry.binding.id());
+    }
+
     public void tick() {
         if (closed || entries.isEmpty()) return;
         clock++;

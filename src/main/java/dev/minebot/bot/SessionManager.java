@@ -261,6 +261,7 @@ public final class SessionManager {
     public void cancelAdmissions(UUID owner) {
         requireThread();
         admissions.cancel(owner);
+        respawns.cancelRequests(owner);
         cancelRegistration(owner);
     }
 
@@ -502,6 +503,7 @@ public final class SessionManager {
         registry().binding(owner, id);
         var session = sessions.get(id);
         admissions.remove(id);
+        respawns.cancelRequest(id);
         agents.cancel(id);
         // Queued summons are cancelled. A body already logging in must arrive with no inputs.
         // Leave is the distinct operation that cancels a live login or automatic respawn.

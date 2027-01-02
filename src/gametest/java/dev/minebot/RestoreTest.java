@@ -555,6 +555,19 @@ public final class RestoreTest {
                     var nether = server.getLevel(Level.NETHER);
                     nether.setBlockAndUpdate(point, Blocks.RESPAWN_ANCHOR.defaultBlockState()
                             .setValue(RespawnAnchorBlock.CHARGE, 1));
+                    var ownerId = owner.getUUID();
+                    next.queueJoin(ownerId, RIVAL);
+                    next.queueJoin(ownerId, ID);
+                    next.stop(ownerId, ID);
+                    test.assertValueEqual(next.inactiveReason(ownerId, ID).orElse(""), "offline after death",
+                            "Stop retained the queued manual recovery");
+                    test.assertTrue(next.inactiveReason(ownerId, RIVAL).orElse("").contains("respawning"),
+                            "Stopping one queued summon affected a different companion");
+                    next.join(ownerId, ID);
+                    next.cancelAdmissions(ownerId);
+                    for (var id : List.of(ID, RIVAL))
+                        test.assertValueEqual(next.inactiveReason(ownerId, id).orElse(""), "offline after death",
+                                "Stop all retained a queued manual recovery");
                     // RIVAL died first. Request both manual recoveries in the opposite order.
                     next.queueJoin(owner.getUUID(), ID);
                     next.queueJoin(owner.getUUID(), RIVAL);
@@ -574,8 +587,20 @@ public final class RestoreTest {
                                     .isPresent() && body.level() == level, "Manual joins bypassed death order");
                             next.leave(owner.getUUID(), RIVAL);
                             restart(test, owner, next, fixture, false);
+                        } else {
+                            test.assertTrue(body.hurtServer(level, level.damageSources().genericKill(), Float.MAX_VALUE),
+                                    "Death before disconnect");
+                            next.leave(owner.getUUID(), ID);
+                            test.startSequence().thenWaitUntil(() -> test.assertValueEqual(next.state(ID),
+                                            SessionManager.State.OFFLINE, "Waiting for manual recovery"))
+                                    .thenExecute(() -> {
+                                        next.queueJoin(owner.getUUID(), ID);
+                                        owner.connection.onDisconnect(new net.minecraft.network.DisconnectionDetails(
+                                                net.minecraft.network.chat.Component.literal("Test disconnect")));
+                                        test.assertValueEqual(next.inactiveReason(owner.getUUID(), ID).orElse(""),
+                                                "offline after death", "Disconnect retained a queued manual recovery");
+                                    }).thenSucceed();
                         }
-                        else test.succeed();
                     });
         });
     }

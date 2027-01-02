@@ -239,6 +239,49 @@ class RespawnCoordinatorTest {
         assertFalse(leave.isCompletedExceptionally());
     }
 
+    @Test void stoppingQueuedManualRejoinsKeepsTheAutomaticHeadAndAlreadyAdmittedBodies() {
+        var second = new Binding(new BotId(UUID.randomUUID()), binding.owner(), UUID.randomUUID(), "MB-Other",
+                binding.camp());
+        var entries = new java.util.LinkedHashMap<Binding, Death>();
+        entries.put(binding, death);
+        entries.put(second, new Death(UUID.randomUUID(), Mode.MANUAL));
+        var attempts = new ArrayList<BotId>();
+        var access = new RespawnCoordinator.Access(b -> available, b -> true, (owner, bot) -> attempts.add(bot),
+                bot -> true, (b, text) -> notices.add(text), () -> false);
+        var coordinator = new RespawnCoordinator(world, new RespawnCoordinator.Snapshot(entries),
+                Runnable::run, pending, access);
+        var verification = new CompletableFuture<Void>();
+        pending.put(id, verification);
+        coordinator.request(second);
+        coordinator.tick();
+        assertTrue(attempts.isEmpty());
+        coordinator.cancelRequest(second.id());
+        assertFalse(coordinator.waiting(second.id()));
+        coordinator.request(second);
+        coordinator.tick();
+        available = false;
+        coordinator.cancelRequests(UUID.randomUUID());
+        assertTrue(coordinator.waiting(second.id()), "Another owner cancelled the manual summon");
+        coordinator.cancelRequests(binding.owner());
+        verification.complete(null);
+        coordinator.tick();
+        available = true;
+        coordinator.tick();
+        assertEquals(List.of(id), attempts, "Owner return should revive only the automatic head");
+        coordinator.placed(id, "at your respawn anchor");
+        coordinator.tick();
+        assertEquals(List.of(id), attempts, "Cancelled manual admission replayed after the first charge");
+        coordinator.request(second);
+        coordinator.tick();
+        var nonce = coordinator.starting(second);
+        coordinator.cancelRequest(second.id());
+        coordinator.cancelRequests(binding.owner());
+        assertTrue(coordinator.current(second, nonce), "Stop revoked a body already logging in");
+        coordinator.placed(second.id(), "at world spawn");
+        coordinator.tick();
+        assertEquals(List.of(id, second.id()), attempts);
+    }
+
     @Test void explicitLeaveBeforeRemovalCancelsEvenWithADuplicateDeath() {
         var coordinator = empty();
         coordinator.onDeath(binding, death);
