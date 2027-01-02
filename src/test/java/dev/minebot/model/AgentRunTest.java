@@ -989,6 +989,184 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
             assertEquals(List.of(new Step("mine_iron", "pointed", 1)), installs.getLast().get(id));
     }
 
+    @Test void threeBlockTeamReductionSplitsTheRemainingWorkWithoutMovingEitherTarget() {
+        agent.talk(OWNER, BOTH, "mine eight iron blocks");
+        reply(plan(mine(8)));
+        agent.talk(OWNER, List.of(B, A), "3 blocks total");
+        var actors = sent.getLast().actors();
+        assertEquals(2, actors.get("b1").remaining());
+        assertEquals(1, actors.get("b2").remaining());
+        reply(plan(mine(8)));
+        assertEquals(2, installs.size());
+        assertEquals(2, installs.getLast().get(A).getFirst().count());
+        assertEquals(1, installs.getLast().get(B).getFirst().count());
+        assertEquals(2, captures);
+        progress.put(A, new Progress(3, Phase.DONE, "", 2, 0, 2, 0));
+        progress.put(B, new Progress(3, Phase.DONE, "", 1, 0, 1, 0));
+        agent.tick();
+        reply(FINISH);
+        assertEquals("Task complete.", messages.getLast());
+    }
+
+    @Test void oneBlockTeamReductionLocallyReleasesTheOtherTicketAndKeepsTeamHistory() {
+        agent.talk(OWNER, BOTH, "记住蓝色队旗");
+        reply(REPLY);
+        agent.talk(OWNER, BOTH, "mine eight iron blocks");
+        reply(plan(mine(8)));
+        agent.talk(OWNER, BOTH, "1 block total");
+        assertFalse(jobs.containsKey(B));
+        assertTrue(sent.getLast().json().contains("蓝色队旗"));
+        reply(plan(mine(8)));
+        assertEquals(Map.of(A, List.of(new Step("mine_iron", "pointed", 1))), installs.getLast());
+        progress.put(A, new Progress(3, Phase.DONE, "", 1, 0, 1, 0));
+        agent.tick();
+        reply(FINISH);
+        assertEquals("Task complete.", messages.getLast());
+        assertFalse(agent.assigned(A));
+        assertFalse(agent.assigned(B));
+        agent.talk(OWNER, List.of(B, A), "队旗是什么颜色？刚才挖了几块？");
+        var followup = sent.getLast();
+        assertTrue(followup.json().contains("蓝色队旗"));
+        assertTrue(followup.notes().stream().anyMatch(n -> n.contains("broken=1")));
+        assertTrue(followup.history().stream().anyMatch(h -> h.player().equals("1 block total")));
+        reply(REPLY);
+        for (var id : BOTH) {
+            agent.talk(OWNER, List.of(id), "有什么进度？");
+            assertTrue(sent.getLast().history().isEmpty());
+            assertTrue(sent.getLast().notes().isEmpty());
+            reply(REPLY);
+        }
+    }
+
+    @Test void lastBlockAfterProgressKeepsBothReceiptsAndOnlyUsesTheUnspentShare() {
+        agent.talk(OWNER, BOTH, "mine eight iron blocks");
+        reply(plan(mine(8)));
+        progress.put(A, new Progress(1, Phase.RUNNING, "mine_iron", 4, 0, 3, 0));
+        progress.put(B, new Progress(1, Phase.RUNNING, "mine_iron", 2, 0, 1, 0));
+        agent.talk(OWNER, BOTH, "总共7块就够了");
+        assertFalse(jobs.containsKey(A));
+        assertEquals(1, sent.getLast().actors().get("b2").remaining());
+        reply(plan(mine(8)));
+        assertEquals(Map.of(B, List.of(new Step("mine_iron", "pointed", 1))), installs.getLast());
+        progress.put(B, new Progress(3, Phase.DONE, "", 3, 0, 2, 0));
+        agent.tick();
+        reply(FINISH);
+        assertEquals("Task complete.", messages.getLast());
+        var notes = agent.context(OWNER, BOTH, "show", "").toString();
+        assertTrue(notes.contains("broken=7") && notes.contains("collected=5"), notes);
+    }
+
+    @Test void changingTheReleasedRoleVoidsTheTeamReplanAndClearCannotStopItsNewJob() {
+        agent.talk(OWNER, BOTH, "mine eight iron blocks");
+        reply(plan(mine(8)));
+        agent.talk(OWNER, BOTH, "1 block total");
+        var oldTurn = pending.getLast();
+        agent.talk(OWNER, List.of(B), "follow me");
+        assertTrue(oldTurn.isCancelled());
+        assertTrue(sent.getLast().history().isEmpty());
+        assertTrue(sent.getLast().notes().isEmpty());
+        reply(plan(FOLLOW));
+        var privateJob = jobs.get(B);
+        assertNotNull(privateJob);
+        agent.context(OWNER, List.of(B, A), "clear", "");
+        ticks(20);
+        assertEquals(Map.of(B, privateJob), jobs);
+        assertEquals(2, installs.size());
+    }
+
+    @Test void clearingTheOriginalRosterCancelsAOneBlockTeamReplan() {
+        agent.talk(OWNER, BOTH, "mine eight iron blocks");
+        reply(plan(mine(8)));
+        agent.talk(OWNER, BOTH, "1 block total");
+        assertFalse(jobs.containsKey(B));
+        var oldTurn = pending.getLast();
+        agent.context(OWNER, List.of(B, A), "clear", "");
+        assertTrue(oldTurn.isCancelled());
+        assertTrue(jobs.isEmpty());
+        ticks(210);
+        assertEquals(2, sent.size());
+        assertEquals(1, installs.size());
+    }
+
+    @Test void aTeamWithNoOriginalShareLeftEndsInsteadOfWaitingForAPlan() {
+        agent.talk(OWNER, BOTH, "mine eight iron blocks");
+        reply(plan(mine(1)));
+        for (var id : BOTH)
+            progress.put(id, new Progress(1, Phase.RUNNING, "mine_iron", 1, 0, 1, 0));
+        agent.talk(OWNER, BOTH, "3 blocks total");
+        assertTrue(jobs.isEmpty());
+        assertEquals(1, sent.size());
+        assertTrue(agent.context(OWNER, BOTH, "show", "").toString().contains("target=3 stopped"));
+    }
+
+    @Test void originalRosterCanAskProgressWithTheReleasedCompanionListedFirst() {
+        agent.talk(OWNER, BOTH, "mine eight iron blocks");
+        reply(plan(mine(8)));
+        agent.talk(OWNER, BOTH, "1 block total");
+        reply(plan(mine(8)));
+        var original = jobs.get(A);
+        assertNotNull(original);
+        agent.talk(OWNER, List.of(B, A), "How is it going?");
+        var question = sent.getLast();
+        assertTrue(question.history().stream().anyMatch(h -> h.player().equals("1 block total")));
+        assertEquals("mine_iron", question.actors().get("b2").action());
+        reply(REPLY);
+        assertEquals(Map.of(A, original), jobs);
+        assertFalse(agent.suspended(A));
+        assertFalse(agent.assigned(B));
+        assertEquals(2, installs.size());
+    }
+
+    @Test void newPrivateOrderForAReleasedRoleCannotReviveHiddenTeamWork() {
+        agent.talk(OWNER, BOTH, "mine eight iron blocks");
+        reply(plan(mine(8)));
+        agent.talk(OWNER, BOTH, "1 block total");
+        reply(plan(mine(8)));
+        talk("How is it going?");
+        var question = pending.getLast();
+        agent.talk(OWNER, List.of(B), "follow me");
+        question.complete(new PlanCodec().decision(REPLY, Set.of("b1")));
+        reply(plan(FOLLOW));
+        assertEquals(Set.of(B), jobs.keySet());
+        assertEquals("follow", progress.get(B).action());
+        assertFalse(agent.assigned(A));
+    }
+
+    @Test void oneBlockClarificationAlsoReleasesTheOtherOriginalActor() {
+        agent.talk(OWNER, BOTH, "mine eight iron blocks");
+        reply(plan(mine(8)));
+        ticks(199);
+        reply(ASK);
+        agent.talk(OWNER, BOTH, "only one");
+        assertFalse(jobs.containsKey(B));
+        reply(plan(mine(8)));
+        assertEquals(Map.of(A, List.of(new Step("mine_iron", "pointed", 1))), installs.getLast());
+    }
+
+    @Test void lateTeamReductionCannotInstallAfterOneOfTwoWorkingRolesLeaves() {
+        agent.talk(OWNER, BOTH, "mine eight iron blocks");
+        reply(plan(mine(8)));
+        agent.talk(OWNER, BOTH, "3 blocks total");
+        assertTrue(pending.getLast().complete(new PlanCodec().decision(plan(mine(8)), Set.of("b1", "b2"))));
+        agent.depart(B);
+        agent.tick();
+        assertEquals(1, installs.size());
+        assertTrue(jobs.isEmpty());
+        assertEquals(0, stats.snapshot().requests().pending());
+    }
+
+    @Test void lostAccessToAReleasedCompanionPreventsRestoringAHiddenTeamOrder() {
+        agent.talk(OWNER, BOTH, "mine eight iron blocks");
+        reply(plan(mine(8)));
+        agent.talk(OWNER, BOTH, "1 block total");
+        reply(plan(mine(8)));
+        talk("How is it going?");
+        denied.add(B);
+        reply(REPLY);
+        assertTrue(jobs.isEmpty());
+        assertFalse(agent.assigned(A));
+    }
+
     @Test void correctionCannotSwitchAnActiveMinerToAnotherSkill() {
         talk("mine eight iron blocks");
         reply(plan(mine(8)));

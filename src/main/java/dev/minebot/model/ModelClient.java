@@ -73,8 +73,8 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
     private static final int MIN_WINDOW = 1024;
     private static final String TOKEN_COUNT = "[1-9]\\d{0,8}(?:,\\d{3}){0,2}";
     private static final Pattern REPORTED_WINDOW = Pattern.compile(
-            "\\bmaximum context (?:length|window) is (?<limit>" + TOKEN_COUNT + ")"
-            + "(?: tokens?\\b|[.!;](?=\\s|$)|$|, but you requested (?<requested>" + TOKEN_COUNT + ") tokens?\\b)");
+            "\\bmaximum context (?:length|window) is (?<limit>" + TOKEN_COUNT + ")(?: tokens?)?"
+            + "(?:[.!;](?=\\s|$)|$|, but you requested (?<requested>" + TOKEN_COUNT + ") tokens?\\b)");
     private final ProviderConfig.Policy policy;
     private final ProviderPair provider;
     private final String contextKey;

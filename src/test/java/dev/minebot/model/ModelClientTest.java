@@ -409,7 +409,28 @@ class ModelClientTest {
 
     @ParameterizedTest
     @ValueSource(strings = {
+            "Maximum context length is 8192 tokens, but you requested 8000 tokens.",
+            "Maximum context length is 8192 tokens, but you requested 8192 tokens.",
+            "Maximum context length is 8192 tokens, but the model is unavailable."
+    })
+    void tokenUnitBeforeCommaDoesNotProveOverflow(String message) throws Exception {
+        try (var server = new FakeEndpoint(tls); var client = local(server, 3, () -> 0)) {
+            var shot = conversation();
+            for (int status : List.of(400, 422)) {
+                server.reply(status, """
+                        {"error":{"message":"%s"}}""".formatted(message), null);
+                fails(client.decide(PLAYER, UUID.randomUUID(), shot), Kind.RESPONSE, false);
+                assertEquals(65536, client.contextCapacity());
+            }
+            assertEquals(2, client.used());
+            assertEquals(2, server.requests.size());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
             "{\"error\":{\"message\":\"This model's maximum context length is 8192 tokens.\"}}",
+            "{\"error\":{\"message\":\"Maximum context length is 8192 tokens, but you requested 9000 tokens.\"}}",
             "{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"Maximum context window is 8,192 tokens.\"}}"
     })
     void reportedWindowBoundsTheNextExplicitRequestInOneStep(String rejection) throws Exception {

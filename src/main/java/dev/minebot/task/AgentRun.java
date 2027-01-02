@@ -100,6 +100,8 @@ public final class AgentRun {
             return Math.max(0, limit - progress.work());
         }
 
+        boolean released() { return run.released.get(id) == this; }
+
         /** A quantity change can retain an approved suffix such as return + deliver, never add one. */
         boolean keepsWork(List<Step> proposed) {
             if (!proposed.getFirst().action().equals(run.activity)) return false;
@@ -153,6 +155,8 @@ public final class AgentRun {
         String utterance;
         final AgentTransport transport;
         final Map<BotId, Member> members = new LinkedHashMap<>();
+        // Keep the exact audience until this run ends, without offering spent roles another ticket.
+        final Map<BotId, Member> released = new LinkedHashMap<>();
         final FeedbackScheduler clock = new FeedbackScheduler();
         final List<String> recent = new ArrayList<>(), updates = new ArrayList<>();
         final String goal, backgroundGoal;
@@ -194,10 +198,15 @@ public final class AgentRun {
                 var reduced = new LinkedHashMap<String, Integer>();
                 for (var m : members.values()) {
                     m.needsPlan = true;
-                    if (shares.isEmpty()) continue;
-                    int count = Math.min(left, m.remaining());
-                    reduced.put(m.role, m.progress.work() + count);
-                    left -= count;
+                    if (!shares.isEmpty()) reduced.put(m.role, m.progress.work());
+                }
+                // Match the original stable round robin, never borrowing another actor's unused share.
+                for (int round = 0; !reduced.isEmpty() && left > 0 && round < next.iron() + next.bridge(); round++) {
+                    for (var m : members.values()) {
+                        if (m.remaining() <= round) continue;
+                        reduced.merge(m.role, 1, Integer::sum);
+                        if (--left == 0) break;
+                    }
                 }
                 shares = Map.copyOf(reduced);
             }
@@ -238,7 +247,10 @@ public final class AgentRun {
         for (var run : runs) run.clock.interval(seconds);
     }
 
-    public boolean assigned(BotId id) { return current.containsKey(id); }
+    public boolean assigned(BotId id) {
+        var m = current.get(id);
+        return m != null && !m.released();
+    }
 
     public boolean unresolvedHold(BotId id) {
         var member = current.get(id);
@@ -247,7 +259,7 @@ public final class AgentRun {
 
     public String status(BotId id) {
         var m = current.get(id);
-        if (m == null) return "";
+        if (m == null || m.released()) return "";
         if (m.run.awaiting) return " · AI awaiting clarification";
         if (m.stalled) return " · AI paused, no progress";
         if (m.progress.phase() == Phase.SUPPLIES) return " · AI awaiting supplies";
@@ -257,7 +269,8 @@ public final class AgentRun {
 
     public boolean suspended(BotId id) {
         var member = current.get(id);
-        return member != null && (!member.installed || member.run.awaiting || member.stalled || member.rechecking);
+        return member != null && !member.released()
+                && (!member.installed || member.run.awaiting || member.stalled || member.rechecking);
     }
 
     /** The original receipts and site survive a stall. Never restart input before a fresh decision. */
@@ -316,6 +329,11 @@ public final class AgentRun {
         }
     }
 
+    private boolean sameAudience(Run run) {
+        return !run.detached && run.scope.targets().stream()
+                .allMatch(id -> current.get(id) != null && current.get(id).run == run);
+    }
+
     public String talk(UUID owner, List<BotId> targets, String text) {
         IntentInput.talk(text);
         var scope = scope(owner, targets);
@@ -327,8 +345,7 @@ public final class AgentRun {
 
         var first = current.get(targets.getFirst());
         var prior = first == null ? null : first.run;
-        boolean same = prior != null && !prior.detached && prior.scope.equals(scope) && prior.members.keySet().equals(scope.targets())
-                && targets.stream().allMatch(id -> current.get(id) == prior.members.get(id));
+        boolean same = prior != null && prior.scope.equals(scope) && sameAudience(prior);
         if (same && prior.intent == TalkIntent.ORDER && !prior.negated
                 && !prior.shares.isEmpty() && prior.limits.lowersTotal(text))
             return lowerTotal(prior, text);
@@ -352,6 +369,8 @@ public final class AgentRun {
             // Answering a question cannot silently move the original site, even before the first plan.
             prior.clarify(text);
             if (prior.negated) List.copyOf(prior.members.values()).forEach(this::discardPrevious);
+            else if (!prior.shares.isEmpty() && prior.members.values().stream().anyMatch(m -> m.remaining() > 0))
+                releaseSpent(prior);
             send(prior);
             return "Received.";
         }
@@ -380,7 +399,7 @@ public final class AgentRun {
             m.unresolvedHold = intent == TalkIntent.UNCLEAR || old != null && old.unresolvedHold;
             if (old != null) {
                 old.revision++;
-                if (!old.installed) {
+                if (!old.installed && !(same && intent == TalkIntent.QUESTION && old.released())) {
                     m.previous = old.previous;
                     old.previous = null;
                     m.fixed = old.fixed;
@@ -409,7 +428,7 @@ public final class AgentRun {
             run.awaiting = false;
             // Chat can arrive between a world effect and the next regular progress sample.
             refresh(run);
-            if (!run.members.keySet().equals(run.scope.targets()) || run.members.values().stream().anyMatch(m ->
+            if (!sameAudience(run) || run.members.values().stream().anyMatch(m ->
                     !m.installed || m.stalled || m.progress.phase() != Phase.RUNNING
                             || !m.progress.action().equals(run.activity))) {
                 stop(run, "");
@@ -426,12 +445,27 @@ public final class AgentRun {
                 stop(run, "");
                 return "已达到新上限，任务已停止。实际完成 " + done + " 块。";
             }
+            if (run.members.values().stream().noneMatch(m -> m.remaining() > 0)) {
+                stop(run, "");
+                return "原计划额度已用完，任务已停止。实际完成 " + done + " 块。";
+            }
+            releaseSpent(run);
             recordWork(run, "paused");
             send(run);
             return "Received.";
         } catch (RuntimeException invalid) {
             stop(run, "");
             throw new IllegalArgumentException("原任务已停止。请重新确认任务和目标。");
+        }
+    }
+
+    private void releaseSpent(Run run) {
+        for (var member : List.copyOf(run.members.values())) {
+            if (!member.needsPlan || member.remaining() > 0 || !member.progress.action().equals(run.activity)) continue;
+            run.members.remove(member.id);
+            run.released.put(member.id, member);
+            member.installed = false;
+            access.release(run.id, member.id);
         }
     }
 
@@ -510,11 +544,28 @@ public final class AgentRun {
         conversations.providerChanged(before == null ? "" : before.contextKey(), after.contextKey());
     }
 
+    /** The original audience changed. A private question may be holding another old ticket. */
+    private void invalidateTeam(Run run) {
+        run.detached = true;
+        for (var other : List.copyOf(run.members.values())) {
+            var latest = current.get(other.id);
+            if (latest != null && latest.previous == other) latest.previous = null;
+            retire(other);
+        }
+    }
+
     private void retire(Member member) {
         var run = member.run;
+        if (run.released.remove(member.id, member)) {
+            current.remove(member.id, member);
+            invalidateTeam(run);
+            return;
+        }
         if (!run.members.remove(member.id, member)) return;
         current.remove(member.id, member);
         if (run.members.isEmpty()) {
+            run.released.forEach(current::remove);
+            run.released.clear();
             runs.remove(run);
             recordWork(run, "stopped");
         }
@@ -575,6 +626,10 @@ public final class AgentRun {
     }
 
     private void refresh(Run run) {
+        if (run.released.keySet().stream().anyMatch(id -> !access.valid(run.owner, id) || access.hasOrder(id))) {
+            invalidateTeam(run);
+            return;
+        }
         if (client.get() != run.transport || !run.transport.allowed(run.owner)) {
             stop(run, "");
             return;
@@ -608,6 +663,10 @@ public final class AgentRun {
                 run.remember("step_complete");
             }
         }
+        if (run.members.values().stream().anyMatch(m -> m.needsPlan) && !sameAudience(run)) {
+            invalidateTeam(run);
+            return;
+        }
         if (run.deferredQuestion && run.members.values().stream().allMatch(this::active)) {
             run.deferredQuestion = false;
             run.clock.nextSegment();
@@ -619,7 +678,7 @@ public final class AgentRun {
         String activeGoal = "";
         if (member.previous != null) {
             var old = member.previous.run;
-            p = access.progress(old.id, member.id);
+            p = member.previous.released() ? Progress.idle() : access.progress(old.id, member.id);
             // Never transfer a private goal into a team conversation, or vice versa.
             activeGoal = old.scope.equals(member.run.scope) ? old.backgroundGoal : p.action();
         } else if (member.fixed != null) {
@@ -864,8 +923,9 @@ public final class AgentRun {
             retire(member);
             return;
         }
-        if (!access.valid(member.run.owner, member.id) || old != null && old.needsPlan
-                || !(old == null ? fixed.safeToResume() : access.resume(old.run.id, member.id))) {
+        boolean safe = access.valid(member.run.owner, member.id) && (old == null ? fixed.safeToResume()
+                : old.released() || !old.needsPlan && access.resume(old.run.id, member.id));
+        if (!safe) {
             retire(member);
             access.tell(member.run.owner, "The previous task is no longer safe to resume.");
             return;
