@@ -412,6 +412,7 @@ public final class BridgeTest {
         private void complete(int length) {
             var slot = manager.task(ID).orElseThrow();
             sequence.thenExecute(() -> {
+                if (length == 4) bot.setGameMode(net.minecraft.world.level.GameType.CREATIVE);
                 setup(length);
                 if (length == 5) {
                     var inv = bot.getInventory();
@@ -424,6 +425,7 @@ public final class BridgeTest {
                     .thenExecuteAfter(4, () -> {
                         test.assertValueEqual(slot.outcome().state(), State.DONE, slot.status());
                         check(length, 0);
+                        if (length == 4) bot.setGameMode(net.minecraft.world.level.GameType.SURVIVAL);
                     });
         }
     }

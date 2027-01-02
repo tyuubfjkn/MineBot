@@ -34,6 +34,8 @@ public final class FollowTask {
     private ServerLevel routeLevel;
     private LocalPath.Search search;
     private BlockPos destination;
+    private Vec3 lastOwner;
+    private boolean chasing;
     private int lastProgress;
     private int waits;
     private long lastMillis;
@@ -65,6 +67,8 @@ public final class FollowTask {
         obstacles.clear();
         search = null;
         destination = null;
+        lastOwner = null;
+        chasing = false;
         waiting = null;
         checked = null;
     }
@@ -162,7 +166,9 @@ public final class FollowTask {
         // Only an existing walk can have an exit. Idle, stopped and waiting actors stay put.
         boolean blockingExit = t.equals(ticket) && exit != null
                 && new AABB(exit).deflate(0.2, 0, 0.2).intersects(bot.getBoundingBox());
-        if (bot.onGround() && (following ? !blockingExit && bot.distanceToSqr(owner) <= 12.25
+        boolean follow = following && slot.plan().getFirst().action().equals("follow");
+        double gap = bot.distanceToSqr(owner);
+        if (bot.onGround() && (following ? !blockingExit && gap <= (follow ? 2.8 * 2.8 : 12.25)
                 && WorldWatch.loaded(bot.level(), new AABB(bot.getEyePosition(), owner.getEyePosition()))
                 && bot.hasLineOfSight(owner) : bot.position().distanceToSqr(Vec3.atBottomCenterOf(goal)) <= 0.025)) {
             if (t.equals(ticket)) guard.release(t);
@@ -177,6 +183,10 @@ public final class FollowTask {
             progress(bot);
         } else countInterval(now - lastMillis);
         lastMillis = now;
+        // A stationary owner is already reached at wolf pace. Sprint only to close a moving gap.
+        chasing = follow && (gap >= 36 || chasing && gap > 16) && lastOwner != null
+                && gap > bot.position().distanceToSqr(lastOwner) + 0.01;
+        lastOwner = follow ? owner.position() : null;
         // A moving owner can legitimately lead us back over the route we just traversed.
         if (!goal.equals(destination)) recent.clear();
         if (!route.isEmpty() && bot.onGround() && reached(bot)) {
@@ -198,8 +208,10 @@ public final class FollowTask {
             clear();
             return BLOCKED;
         }
+        // Refresh before braking for the owner's old position at the end of a clear straight.
+        boolean extend = chasing && route.size() == 2 && straight(bot);
         if (bot.onGround() && destination != null && !destination.equals(goal)
-                && (!following || destination.distSqr(goal) >= 4 && routeHeadsAway(bot, goal))) {
+                && (!following || destination.distSqr(goal) >= 4 && (extend || routeHeadsAway(bot, goal)))) {
             route.clear();
             search = null;
         }
@@ -258,11 +270,24 @@ public final class FollowTask {
             return slot.outcome();
         }
         boolean jump = bot.onGround() && delta.y > 0.6;
-        float forward = !align && straight(bot) ? 1 : (float) Math.clamp((distance - 1.7 * coast / distance) * 3, 0, 1);
+        boolean straight = !align && straight(bot);
+        float forward = straight ? 1 : (float) Math.clamp((distance - 1.7 * coast / distance) * 3, 0, 1);
         if (jump) forward = 0.65F;
-        ActionDriver.walk(bot, delta, forward, jump);
+        if (follow && gap < 16) forward *= (float) Math.clamp((Math.sqrt(gap) - 2) / 2, 0.45, 1);
+        boolean sprint = chasing && straight && runway(t, bot);
+        ActionDriver.walk(bot, delta, forward, jump, sprint);
         if (forward > 0 || jump) slot.action(t);
         return slot.outcome();
+    }
+
+    private boolean runway(Ticket ticket, ServerPlayer bot) {
+        // Keep two straight waypoints in reserve to brake ahead of bends and steps.
+        if (route.size() < 3) return false;
+        var nodes = route.iterator();
+        var next = nodes.next();
+        var after = nodes.next();
+        var along = Direction.getNearest(after.subtract(next), null);
+        return nodes.next().equals(after.relative(along)) && sessions.guard().canSprint(ticket, bot, along);
     }
 
     // A 0.6-wide player centred beside a 3/16 door leaf has just 0.0125 blocks to spare.

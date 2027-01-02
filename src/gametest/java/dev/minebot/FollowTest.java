@@ -11,6 +11,7 @@ import dev.minebot.task.Ticket;
 import dev.minebot.world.WorldWatch;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -27,7 +28,10 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ServerboundClientCommandPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.item.FallingBlockEntity;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
@@ -47,6 +51,169 @@ public final class FollowTest {
     private OverheadTest.Viewer owner;
     private SessionManager manager;
     private String name;
+
+    private static final BotId PACE = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000091"));
+    private static final BlockPos RUNWAY = new BlockPos(1, 89, 2);
+
+    @GameTest(environment = "minebot-gametest:wolf_pace", maxTicks = 2000)
+    public void keepPaceWithTamedWolf(GameTestHelper test) throws ReflectiveOperationException {
+        name = "MB-Pace";
+        start = test.absolutePos(RUNWAY);
+        for (var p : BlockPos.betweenClosed(start.offset(-1, -1, -2), start.offset(76, -1, 2)))
+            test.getLevel().setBlockAndUpdate(p, Blocks.STONE.defaultBlockState());
+        join(test, PACE, "00000000-0000-8000-8000-000000000091", start.east(11),
+                () -> new Trials(test).begin());
+    }
+
+    private final class Trials {
+        final GameTestHelper test;
+        final ServerPlayer bot = manager.requireBody(PACE);
+        final Vec3 origin = Vec3.atBottomCenterOf(start);
+        final double normal = bot.getAttributeValue(Attributes.MOVEMENT_SPEED);
+        final List<Integer> wolves = new ArrayList<>();
+        final List<Integer> bots = new ArrayList<>();
+
+        Trials(GameTestHelper test) { this.test = test; }
+
+        void begin() {
+            if (wolves.size() < 10) {
+                bot.snapTo(origin.add(20, 0, 0), 0, 0);
+                var wolf = test.spawn(WorldTestTypes.wolf(), RUNWAY);
+                wolf.tame(owner.player);
+                wolf.setOrderedToSit(false);
+                wolf.snapTo(origin, -90, 0);
+                wolf.setOnGround(true);
+                sample(wolf, origin, 0, -1);
+            } else if (bots.size() < 10) {
+                reset();
+                sample(bot, origin, 0, -1);
+            } else {
+                double ratio = median(bots) / median(wolves);
+                System.out.println("MineBot pace 10->4 ticks wolves=" + wolves + " bots=" + bots
+                        + " median ratio=" + ratio + " teleports=0");
+                test.assertTrue(ratio >= 0.90 && ratio <= 1.10, "Outside wolf pace window: " + ratio);
+                moveOwner(7);
+                reset();
+                sprint(0, origin, 7);
+            }
+        }
+
+        void reset() {
+            bot.snapTo(origin, -90, 0);
+            bot.setDeltaMovement(Vec3.ZERO);
+            bot.setOnGround(true);
+            command(test, "follow");
+        }
+
+        double median(List<Integer> times) {
+            var sorted = times.stream().sorted().toList();
+            return (sorted.get(4) + sorted.get(5)) / 2.0;
+        }
+
+        void sample(Entity runner, Vec3 previous, int tick, int entered) {
+            double gap = runner.position().distanceTo(owner.player.position());
+            test.assertTrue(tick < 90 && runner.isAlive() && runner.position().distanceTo(previous) < 0.9,
+                    "Stalled or teleported " + runner + " gap=" + gap + " tick=" + tick);
+            if (tick == 0) test.assertTrue(Math.abs(gap - 11) < 0.001, "Bad starting gap " + gap);
+            int crossing = entered < 0 && gap <= 10 ? tick : entered;
+            if (gap <= 4) {
+                test.assertTrue(crossing >= 0 && tick > crossing, "Skipped 10->4 interval");
+                if (runner == bot) {
+                    bots.add(tick - crossing);
+                    command(test, "stop");
+                    unboosted();
+                } else {
+                    wolves.add(tick - crossing);
+                    runner.discard();
+                }
+                test.runAfterDelay(1, this::begin);
+                return;
+            }
+            var current = runner.position();
+            test.runAfterDelay(1, () -> sample(runner, current, tick + 1, crossing));
+        }
+
+        void unboosted() {
+            test.assertTrue(!bot.isSprinting() && bot.getAttributeValue(Attributes.MOVEMENT_SPEED) == normal,
+                    "Follow speed leaked");
+        }
+
+        void sprint(int tick, Vec3 previous, double worst) {
+            // Script only the owner at vanilla sprint pace. The companion uses real Carpet input.
+            owner.player.snapTo(origin.add(7 + Math.min(64, tick * 0.2806), 0, 0), -90, 0);
+            owner.player.setOnGround(true);
+            var current = bot.position();
+            double gap = current.distanceTo(owner.player.position());
+            double peak = Math.max(worst, gap);
+            test.assertTrue(current.distanceTo(previous) < 0.9 && gap < 12 && current.y == origin.y,
+                    "Lost sprinting owner or teleported at tick " + tick + ", gap " + gap);
+            if (tick < 265) {
+                test.runAfterDelay(1, () -> sprint(tick + 1, current, peak));
+                return;
+            }
+            System.out.println("MineBot 64-block sprint max gap=" + peak + " settled=" + gap + " teleports=0");
+            test.assertTrue(gap >= 2 && gap <= 3 && bot.zza == 0, "Did not settle beside owner");
+            unboosted();
+            command(test, "stop");
+            moveOwner(11);
+            bot.snapTo(origin, -90, 0);
+            bot.setDeltaMovement(Vec3.ZERO);
+            bot.setOnGround(true);
+            test.runAfterDelay(3, this::checkInputs);
+        }
+
+        void checkInputs() {
+            var slot = manager.requireTask(PACE);
+            var ticket = slot.begin(UUID.randomUUID());
+            test.assertTrue(slot.accept(ticket, List.of(new Step("follow", "owner", 0))), "AI follow rejected");
+            var movement = new FollowTask(manager);
+            movement.tick(ticket, owner.player, false);
+            moveOwner(12);
+            movement.tick(ticket, owner.player, false);
+            test.assertTrue(bot.isSprinting(), "AI follow did not sprint");
+            command(test, "return");
+            unboosted();
+            manager.runner().tick(PACE);
+            unboosted();
+            recede();
+            test.assertTrue(bot.isSprinting(), "Direct follow did not sprint");
+            // Remove one shoulder between arming and consuming input. The centre is still walkable.
+            test.getLevel().setBlockAndUpdate(start.east().north().below(), Blocks.AIR.defaultBlockState());
+            manager.guard().beforeInput(PACE, bot);
+            unboosted();
+            command(test, "stop");
+            recede();
+            unboosted();
+            command(test, "stop");
+            test.getLevel().setBlockAndUpdate(start.east().north().below(), Blocks.STONE.defaultBlockState());
+            recede();
+            test.assertTrue(bot.isSprinting(), "Follow stayed slow after road repair");
+            command(test, "stop");
+            unboosted();
+            recede();
+            test.assertTrue(bot.isSprinting(), "Expected sprint before owner changed mode");
+            owner.player.setGameMode(GameType.CREATIVE);
+            unboosted();
+            test.assertTrue(slot.active().isEmpty() && bot.zza == 0, "Mode change left a live follow");
+            owner.player.setGameMode(GameType.SURVIVAL);
+            moveOwner(13);
+            var before = bot.position();
+            test.runAfterDelay(4, () -> {
+                test.assertTrue(slot.active().isEmpty() && bot.position().distanceTo(before) < 0.01,
+                        "Restoring survival restarted follow or teleported");
+                unboosted();
+                test.succeed();
+            });
+        }
+
+        void recede() {
+            moveOwner(10);
+            command(test, "follow");
+            manager.runner().tick(PACE);
+            moveOwner(11);
+            manager.runner().tick(PACE);
+        }
+    }
 
     @GameTest(environment = "minebot-gametest:companion_follow", maxTicks = 500)
     public void catchUpOnFootAndAfterRespawn(GameTestHelper test) throws ReflectiveOperationException {
@@ -243,7 +410,7 @@ public final class FollowTest {
         join(test, ID, "00000000-0000-8000-8000-000000000088", start.east(24), () -> lateWall(test));
     }
 
-    @GameTest(environment = "minebot-gametest:footing", maxTicks = 350)
+    @GameTest(environment = "minebot-gametest:footing", maxTicks = 500)
     public void centerBeforeNarrowIceBend(GameTestHelper test) throws ReflectiveOperationException {
         var id = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000089"));
         name = "MB-Bend";
@@ -283,7 +450,7 @@ public final class FollowTest {
 
     private void checkIce(GameTestHelper test, BotId id, int age) {
         var bot = manager.body(id).orElseThrow();
-        test.assertTrue(bot.blockPosition().equals(start) && bot.onGround() && bot.getHealth() == 20,
+        test.assertTrue(bot.blockPosition().equals(start) && bot.onGround() && bot.getHealth() == 20 && !bot.isSprinting(),
                 "Entered the narrow icy bend");
         if (age < 60) {
             test.runAfterDelay(1, () -> checkIce(test, id, age + 1));
@@ -291,6 +458,8 @@ public final class FollowTest {
         }
         var slot = manager.task(id).orElseThrow();
         test.assertValueEqual(slot.outcome().state(), State.BLOCKED, "Did not report blocked path");
+        System.out.println("MineBot ice blocked gap=" + bot.position().distanceTo(owner.player.position())
+                + " teleports=0");
         var view = manager.watch().capture(owner.player, id);
         test.assertTrue(view.terrain().get(start.east().below()).hazard(), "Ice missing from snapshot");
         startSlowDeadEnd(test, id, 200);
@@ -327,7 +496,28 @@ public final class FollowTest {
             test.assertTrue(slot.active().isEmpty() && bot.zza == 0, "Restarted when the floor changed");
             command(test, "return");
         }).thenWaitUntil(() -> test.assertValueEqual(slot.outcome().state(), State.DONE,
-                "Failed to traverse the same bend on stone")).thenSucceed();
+                "Failed to traverse the same bend on stone")).thenExecute(() -> {
+            bot.snapTo(Vec3.atBottomCenterOf(start), -90, 0);
+            bot.setDeltaMovement(Vec3.ZERO);
+            bot.setOnGround(true);
+            command(test, "follow");
+            followBend(test, bot, bot.position(), 0, 0);
+        });
+    }
+
+    private void followBend(GameTestHelper test, ServerPlayer bot, Vec3 previous, double peak, int tick) {
+        var current = bot.position();
+        double gap = current.distanceTo(owner.player.position());
+        double worst = Math.max(peak, gap);
+        test.assertTrue(tick < 130 && current.y == start.getY() && current.distanceTo(previous) < 0.9
+                && !bot.isSprinting(), "Sprinted, fell, teleported or stalled on the narrow bend");
+        if (gap <= 3 && bot.zza == 0) {
+            System.out.println("MineBot narrow bend max gap=" + worst + " settled=" + gap + " teleports=0");
+            command(test, "stop");
+            test.succeed();
+            return;
+        }
+        test.runAfterDelay(1, () -> followBend(test, bot, current, worst, tick + 1));
     }
 
     private void join(GameTestHelper test, BotId id, String body, BlockPos destination, Runnable ready)
@@ -354,7 +544,9 @@ public final class FollowTest {
         });
         owner.fixture.whenActive(test, loaded, sessions -> {
             manager = sessions;
-            var setup = id.equals(PET)
+            var setup = id.equals(PACE)
+                    ? owner.fixture.loadCourse(test, start.offset(-1, 0, -2), start.offset(76, 0, 2))
+                    : id.equals(PET)
                     ? owner.fixture.loadCourse(test, start.offset(-1, 0, -1), start.offset(29, 0, 1))
                     : test.startSequence();
             setup.thenExecute(() -> owner.fixture.joinActive(id))

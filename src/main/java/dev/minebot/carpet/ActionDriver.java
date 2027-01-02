@@ -103,8 +103,13 @@ public final class ActionDriver {
     }
 
     public static void walk(ServerPlayer bot, Vec3 delta, float forward, boolean jump) {
+        walk(bot, delta, forward, jump, false);
+    }
+
+    public static void walk(ServerPlayer bot, Vec3 delta, float forward, boolean jump, boolean sprint) {
         if (!bot.level().getServer().isSameThread()) throw new IllegalStateException("Server thread required");
         if (!SurvivalRestore.managed(bot)) return;
+        bot.setSprinting(sprint && forward > 0 && !jump && bot.onGround());
         var yaw = (float) Math.toDegrees(Math.atan2(-delta.x, delta.z));
         var pack = ((ServerPlayerInterface) bot).getActionPack();
         pack.look(yaw, 0).setForward(forward);
@@ -156,8 +161,14 @@ public final class ActionDriver {
                 || !hit.getBlockPos().relative(hit.getDirection()).equals(cell)) return false;
         var permit = new Placement(bot, hit, cell, check);
         if (!permit.valid()) return false;
+        boolean creative = bot.isCreative();
         var result = ScopedValue.where(PLACE, permit).call(() -> bot.gameMode.useItemOn(
                 bot, bot.level(), permit.hand, InteractionHand.MAIN_HAND, hit));
+        // Vanilla restores creative stack size after use. Charge only the verified placement,
+        // never an attempted interaction, a changed stack, or a placement already charged by a mod.
+        if (creative && permit.used && result.consumesAction() && permit.hand == bot.getMainHandItem()
+                && permit.hand.is(Items.COBBLESTONE) && permit.hand.getCount() == permit.count
+                && bot.level().getBlockState(cell).is(Blocks.COBBLESTONE)) permit.hand.shrink(1);
         return permit.used && result.consumesAction() && permit.hand.getCount() == permit.count - 1;
     }
 
@@ -193,6 +204,7 @@ public final class ActionDriver {
         if (!bot.level().getServer().isSameThread()) throw new IllegalStateException("Server thread required");
         if (!SurvivalRestore.managed(bot)) return;
         // Carpet's USE stop calls releaseUsingItem, which can fire a charged bow.
+        if (bot.isSprinting()) bot.setSprinting(false);
         if (bot.isUsingItem()) bot.stopUsingItem();
         ((ServerPlayerInterface) bot).getActionPack().stopAll();
         bot.zza = 0;

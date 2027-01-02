@@ -462,8 +462,33 @@ public final class ActionGuard {
         }
         if (!intent.action().equals("move")) return;
         if (intent.edge() != null) checkBackstep(id, intent, bot);
-        else if (allow(intent.ticket(), intent.pos(), intent.action())) held.put(id, intent);
+        else if (allow(intent.ticket(), intent.pos(), intent.action())) {
+            held.put(id, intent);
+            if (bot.isSprinting() && !canSprint(intent.ticket(), bot, bot.getDirection())) bot.setSprinting(false);
+        }
         else discardInput(id, intent, bot);
+    }
+
+    /** Additional clearance for a single guarded forward input. Recheck after late world edits. */
+    public boolean canSprint(Ticket ticket, ServerPlayer bot, Direction along) {
+        var slot = sessions.task(ticket.bot()).orElse(null);
+        var owner = sessions.owner(ticket.bot()).orElse(null);
+        if (slot == null || !slot.isCurrent(ticket) || !slot.plan().getFirst().action().equals("follow")
+                || owner == null || !sessions.canFollow(owner.getUUID()) || owner.level() != bot.level()
+                || bot.distanceToSqr(owner) <= 16 || !bot.onGround() || bot.isPassenger() || bot.isSwimming()
+                || bot.getAbilities().flying || bot.isUsingItem() || bot.isShiftKeyDown()) return false;
+        var level = bot.level();
+        for (int i = 0; i <= 2; i++) {
+            var feet = bot.blockPosition().relative(along, i);
+            if (!WorldWatch.landing(bot, feet) || !level.isEmptyBlock(feet) || !level.isEmptyBlock(feet.above()))
+                return false;
+            for (int side = -1; side <= 1; side += 2) {
+                var shoulder = feet.relative(along.getClockWise(), side);
+                if (!support(bot, shoulder) || !level.isEmptyBlock(shoulder) || !level.isEmptyBlock(shoulder.above()))
+                    return false;
+            }
+        }
+        return true;
     }
 
     private void checkBackstep(BotId id, Intent intent, ServerPlayer bot) {

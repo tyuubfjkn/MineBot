@@ -184,7 +184,7 @@ public final class Bridge {
         var delta = bot.position().subtract(Vec3.atCenterOf(floor));
         double forward = delta.dot(direction.getUnitVec3());
         return bot.onGround() && !bot.isSprinting() && !bot.isUsingItem() && !bot.isPassenger() && !bot.isSleeping()
-                && !bot.getAbilities().flying && !bot.getAbilities().instabuild && bot.getSpeed() <= 0.11
+                && !bot.getAbilities().flying && bot.getSpeed() <= 0.11
                 && bot.getAttributeValue(Attributes.SNEAKING_SPEED) <= 0.31
                 && Math.abs(delta.y - 0.5) < 1e-5 && forward >= -0.5 && forward < 0.70
                 && Math.abs(delta.dot(direction.getClockWise().getUnitVec3())) < 0.22
