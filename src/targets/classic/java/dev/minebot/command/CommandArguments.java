@@ -8,6 +8,11 @@ import com.mojang.brigadier.arguments.StringArgumentType;
 final class CommandArguments {
     private CommandArguments() {}
 
+    static SuggestionProvider<CommandSourceStack> gameModeTargets() {
+        return (ctx, builder) -> GameModeTargets.suggest(ctx.getSource().getServer(),
+                ctx.getSource().getOnlinePlayerNames(), builder);
+    }
+
     static SuggestionProvider<CommandSourceStack> suggestions() {
         return (context, builder) -> MineBotCommand.suggest(context.getSource(), builder);
     }

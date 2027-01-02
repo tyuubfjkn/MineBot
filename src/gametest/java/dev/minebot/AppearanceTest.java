@@ -17,6 +17,7 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -25,14 +26,19 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.IntStream;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.CommandSource;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.network.chat.ClickEvent;
+import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket.Entry;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.player.PlayerModelPart;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.storage.LevelResource;
 
@@ -135,8 +141,98 @@ public final class AppearanceTest {
             test.assertValueEqual(additions(owner).size(), 3, "Reset admission");
             test.assertTrue(additions(owner).getLast().profile().properties().isEmpty(), "Stale skin after reset");
             checkInventory(test, manager.body(ID).orElseThrow(), bag);
+            gameModes(test, manager, owner);
             test.succeed();
         });
+    }
+
+    private static void gameModes(GameTestHelper test, SessionManager manager, Viewer owner) {
+        var output = new StringBuilder();
+        var choices = new ArrayList<String>();
+        var console = test.getLevel().getServer().createCommandSourceStack().withPosition(owner.player.position())
+                .withSource(new CommandSource() {
+                    public boolean acceptsSuccess() { return true; }
+                    public boolean acceptsFailure() { return true; }
+                    public boolean shouldInformAdmins() { return false; }
+                    public void sendSystemMessage(Component text) {
+                        output.append(text.getString());
+                        collectChoices(text, choices);
+                    }
+                });
+        var body = manager.body(ID).orElseThrow();
+        rename(test, manager, owner, "ModeFox");
+        owner.fixture.awaitProfiles();
+        for (var mode : List.of("creative", "adventure", "survival")) {
+            execute(owner.player.createCommandSourceStack(), mode + " ModeFox");
+            test.assertValueEqual(body.gameMode(), GameType.SURVIVAL, "Unauthorized " + mode);
+        }
+        execute(console, "creative ModeFox");
+        test.assertValueEqual(body.gameMode(), GameType.CREATIVE, "Display alias " + output);
+        execute(console, "adventure @a[name=ModeFox]");
+        test.assertValueEqual(body.gameMode(), GameType.CREATIVE, "Selector rewritten as alias");
+        execute(console, "adventure @e");
+        test.assertValueEqual(body.gameMode(), GameType.CREATIVE, "Non-player selector accepted");
+        execute(console, "adventure \"ModeFox\" KeeperFox");
+        test.assertValueEqual(body.gameMode(), GameType.CREATIVE, "Extra argument accepted");
+        execute(owner.player.createCommandSourceStack(), "survival " + BODY);
+        test.assertValueEqual(body.gameMode(), GameType.CREATIVE, "Unauthorized UUID mutation");
+        execute(console, "spectator ModeFox");
+        test.assertValueEqual(body.gameMode(), GameType.CREATIVE, "Spectator from creative");
+        execute(console, "adventure " + BODY);
+        test.assertValueEqual(body.gameMode(), GameType.ADVENTURE, "UUID");
+        execute(console, "spectator " + BODY);
+        test.assertValueEqual(body.gameMode(), GameType.ADVENTURE, "Spectator from adventure");
+        execute(console, "survival MB-Fox");
+        test.assertValueEqual(body.gameMode(), GameType.SURVIVAL, "Profile name");
+        execute(console, "creative KeeperFox ");
+        execute(console, "creative \"ModeFox\" ");
+        test.assertValueEqual(body.gameMode(), owner.player.gameMode(), "Trailing space changed parser semantics");
+        execute(console, "survival KeeperFox");
+        execute(console, "creative \"ModeFox\"");
+        test.assertValueEqual(body.gameMode(), GameType.CREATIVE, "Quoted alias " + output);
+        execute(console, "survival ModeFox");
+        output.setLength(0);
+        execute(console, "spectator ModeFox");
+        test.assertTrue(!body.isSpectator() && output.toString().contains("伙伴不能进入旁观模式"), "Rejection " + output);
+        output.setLength(0);
+        execute(console, "spectator @a[distance=..5]");
+        test.assertTrue(owner.player.isSpectator() && !body.isSpectator() && output.toString().contains("跳过 1"),
+                "Mixed selector " + output);
+        execute(console, "survival KeeperFox");
+        test.assertValueEqual(owner.player.gameMode(), GameType.SURVIVAL, "Player name");
+        rename(test, manager, owner, "KeeperFox");
+        owner.fixture.awaitProfiles();
+        var suggestions = GameTestCommands.suggestions(owner.player, "gamemode creative Keeper").getList();
+        test.assertTrue(suggestions.stream().anyMatch(s -> s.getText().equals(BODY.toString())
+                && s.getTooltip() != null && s.getTooltip().getString().contains("KeeperFox")),
+                "Missing named, unambiguous Tab choice");
+        output.setLength(0);
+        execute(console, "creative KeeperFox");
+        test.assertTrue(owner.player.gameMode() == GameType.SURVIVAL && body.gameMode() == GameType.SURVIVAL
+                && output.toString().contains("重名"), "Ambiguous name " + output);
+        test.assertTrue(choices.contains("/gamemode creative " + BODY)
+                && choices.contains("/gamemode creative " + owner.player.getUUID()), "Missing UUID choices " + choices);
+        execute(console, "creative " + BODY);
+        test.assertTrue(owner.player.gameMode() == GameType.SURVIVAL && body.gameMode() == GameType.CREATIVE,
+                "UUID did not resolve name collision");
+    }
+
+    private static void collectChoices(Component text, List<String> choices) {
+        if (text.getStyle().getClickEvent() instanceof ClickEvent.SuggestCommand event)
+            choices.add(event.command());
+        text.getSiblings().forEach(child -> collectChoices(child, choices));
+    }
+
+    private static void rename(GameTestHelper test, SessionManager manager, Viewer owner, String alias) {
+        try {
+            manager.registry().save(owner.player.getUUID(), ID, alias, null);
+        } catch (IllegalArgumentException error) {
+            test.fail("Fixture alias " + alias + " " + error.getMessage());
+        }
+    }
+
+    private static void execute(CommandSourceStack source, String args) {
+        source.getServer().getCommands().performPrefixedCommand(source, "gamemode " + args);
     }
 
     private static void online(GameTestHelper test, SessionManager manager) {

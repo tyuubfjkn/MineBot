@@ -10,6 +10,11 @@ import net.minecraft.commands.arguments.StringArgument;
 final class CommandArguments {
     private CommandArguments() {}
 
+    static SuggestionProvider<CommandSourceStack> gameModeTargets() {
+        return SuggestionProviders.serverOnly((server, ctx, builder) ->
+                GameModeTargets.suggest(server, ctx.getSource().onlinePlayerNames(), builder));
+    }
+
     static SuggestionProvider<CommandSourceStack> suggestions() {
         return SuggestionProviders.serverOnly((server, ctx, builder) ->
                 ctx.getSource() instanceof net.minecraft.commands.ServerPlayerSuggestionContext source
