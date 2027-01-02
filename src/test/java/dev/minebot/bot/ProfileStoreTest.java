@@ -153,6 +153,10 @@ class ProfileStoreTest {
             store.beginTick();
             assertThrows(IllegalArgumentException.class, () -> registry.resolve(owner, "all"));
             assertThrows(IllegalArgumentException.class, () -> registry.binding(owner, id));
+            assertThrows(IllegalArgumentException.class, () -> registry.displayName(owner, id));
+            assertEquals("Atlas", registry.bodyName(original));
+            var replacement = new BotRegistry.Binding(id, owner, UUID.randomUUID(), original.name(), original.camp());
+            assertThrows(IllegalArgumentException.class, () -> registry.bodyName(replacement));
         } finally {
             if (store.writeFailed()) assertThrows(CompletionException.class, store::close);
             else store.close();

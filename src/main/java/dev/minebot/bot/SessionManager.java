@@ -718,7 +718,7 @@ public final class SessionManager {
         BooleanSupplier current = () -> session.state == State.JOINING && !session.restore.died()
                 && authorized(session) && respawns.current(binding, nonce);
         session.attempt = new CarpetBody(server, binding, session.restore, current,
-                () -> registry().displayName(binding.owner(), id));
+                () -> registry().bodyName(binding));
         session.attempt.spawn(id, skins).whenCompleteAsync((body, error) -> {
             if (sessions.get(id) != session) return;
             if (error == null && current.getAsBoolean() && session.attempt.owns(body) && body.isAlive()) {

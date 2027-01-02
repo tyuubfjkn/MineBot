@@ -34,7 +34,7 @@ public final class CompanionName {
                 var name = read.get();
                 if (!current.getString().equals(name)) current = Component.literal(name);
             } catch (IllegalArgumentException retired) {
-                // Permission or storage failures retire the body under its last verified name.
+                // A revoked binding must not resolve a different body's name.
             }
         }
         return current;
@@ -44,6 +44,8 @@ public final class CompanionName {
         read = null;
         nativeTag.clear();
     }
+
+    public void realTeamAssigned() { nativeTag.clear(); }
 
     public static void tracking(ServerPlayer body, ServerPlayer viewer, boolean start) {
         var name = ((Holder) body).minebot$name();

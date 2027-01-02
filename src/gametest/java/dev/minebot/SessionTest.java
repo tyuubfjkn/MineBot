@@ -232,9 +232,9 @@ public final class SessionTest {
             for (int z = 1; z <= 3; z++) test.setBlock(x, 0, z, Blocks.STONE);
         var a = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000018"));
         var b = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000019"));
-        var failureOwner = UUID.fromString("00000000-0000-4000-8000-000000000003");
-        var owner = connect(server, failureOwner, "FailureOwner", camp.west());
-        var fixture = new SessionFixture(test, owner);
+        var observer = new OverheadTest.Viewer(test, camp.west(), "FailureOwner");
+        var failureOwner = observer.player.getUUID();
+        var fixture = observer.fixture;
         var world = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
         var loaded = CompletableFuture.supplyAsync(() -> {
             try {
@@ -266,7 +266,12 @@ public final class SessionTest {
                         var other = second.active().orElseThrow();
                         test.assertTrue(manager.guard().allow(ticket, camp.south(), "move"), "Safe input refused");
                         ActionDriver.walk(alpha, new Vec3(0, 0, 1), 0.4f, false);
-                        var done = fixture.failProfileWrite(test, () -> manager.registry().rename(failureOwner, a, "Alpha"));
+                        manager.updateDisplays();
+                        test.assertValueEqual(alpha.getDisplayName().getString(), "MB-Alpha", "Initial name");
+                        // Commit one edit, fail the next, then retire before another display poll.
+                        manager.registry().rename(failureOwner, a, "SavedAlpha");
+                        fixture.awaitProfiles();
+                        var done = fixture.failProfileWrite(test, () -> manager.registry().rename(failureOwner, a, "LostAlpha"));
                         test.startSequence().thenWaitUntil(() -> test.assertTrue(done.isDone(), "Profile writer"))
                                 .thenExecute(() -> {
                                     test.assertFalse(done.isCompletedExceptionally(), "Write fixture error");
@@ -276,10 +281,14 @@ public final class SessionTest {
                                     manager.guard().tick(a);
                                     manager.guard().beforeInput(a, alpha);
                                     manager.onDamage(beta);
-                                    manager.updateDisplays();
                                     manager.tick();
                                     manager.endTick();
                                     denied(test, () -> manager.registry().resolve(failureOwner, "all"));
+                                    var left = Component.translatable("multiplayer.player.left",
+                                            Component.literal("SavedAlpha")).getString();
+                                    test.assertTrue(observer.chat.contains(left), "Wrong departure name " + observer.chat);
+                                    test.assertValueEqual(alpha.getDisplayName().getString(), "SavedAlpha", "Retired name");
+                                    denied(test, () -> manager.registry().resolve(failureOwner, "SavedAlpha"));
                                     test.assertTrue(!first.isCurrent(ticket) && !second.isCurrent(other) && alpha.zza == 0
                                             && beta.zza == 0 && manager.reservations().size() == 0, "Stale work survived failure");
                                     test.assertTrue(manager.state(a) == SessionManager.State.OFFLINE

@@ -233,6 +233,14 @@ public final class ProfileStore implements AutoCloseable {
         return queued.getOrDefault(id, get(id));
     }
 
+    /** A write can commit just before a later failure, without a display tick in between. */
+    synchronized String retiringName(Binding binding) {
+        if (!writeFailed() || quarantined.contains(binding.id()))
+            throw new IllegalArgumentException("Companion profile unavailable");
+        var alias = current.getOrDefault(binding.id(), DEFAULT).alias();
+        return alias == null ? binding.defaultName() : alias;
+    }
+
     /** Queue an already authorized appearance change. Command paths must authorize through BotRegistry. */
     public synchronized void save(BotId id, String alias, String skin) {
         saveAsync(id, alias, skin);

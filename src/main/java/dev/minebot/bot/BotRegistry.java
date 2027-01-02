@@ -318,6 +318,13 @@ public final class BotRegistry {
         return name;
     }
 
+    /** Only an admitted body's exact binding may retain a display name after routing shuts down. */
+    synchronized String bodyName(Binding binding) {
+        if (bindings.get(binding.id()) != binding) throw unavailable();
+        if (profiles.writeFailed()) return profiles.retiringName(binding);
+        return displayName(binding.owner(), binding.id());
+    }
+
     public static boolean local(Binding binding) {
         return LocalRegistration.CAMP.equals(binding.camp());
     }

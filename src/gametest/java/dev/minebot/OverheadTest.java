@@ -35,6 +35,7 @@ import net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerInfoUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
+import net.minecraft.network.protocol.game.ClientboundSetPlayerTeamPacket;
 import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
 import net.minecraft.server.level.ChunkTrackingView;
@@ -58,6 +59,8 @@ public final class OverheadTest {
         final SessionFixture fixture;
         final Set<Integer> labels = new HashSet<>();
         final List<String> literals = new ArrayList<>();
+        final List<String> chat = new ArrayList<>();
+        int masks;
         final List<ClientboundPlayerInfoUpdatePacket.Entry> additions = new ArrayList<>();
         final Map<UUID, String> tab = new HashMap<>();
         String text = "", message = "";
@@ -92,6 +95,9 @@ public final class OverheadTest {
                         var value = entry.displayName();
                         tab.put(entry.profileId(), value == null ? null : value.getString());
                     }
+            } else if (packet instanceof ClientboundSetPlayerTeamPacket team && team.getPlayers().contains("MB-Guide")
+                    && team.getParameters().isPresent()) {
+                masks++;
             } else if (packet instanceof ClientboundAddEntityPacket add
                     && "minecraft:text_display".equals(BuiltInRegistries.ENTITY_TYPE.getKey(add.getType()).toString())) {
                 labels.add(add.getId());
@@ -110,6 +116,7 @@ public final class OverheadTest {
             } else if (packet instanceof ClientboundSystemChatPacket chat) {
                 messages++;
                 message = chat.content().getString();
+                this.chat.add(message);
                 if (chat.content().getContents() instanceof PlainTextContents) literals.add(message);
             }
         }
@@ -271,6 +278,18 @@ public final class OverheadTest {
         try {
             board.addPlayerToTeam(owner.player.getScoreboardName(), allies);
             board.addPlayerToTeam(visitor.player.getScoreboardName(), others);
+            int ownerMasks = owner.masks;
+            int visitorMasks = visitor.masks;
+            // Both score updates arrive between two display ticks. Each client loses its temporary membership.
+            board.addPlayerToTeam(account, allies);
+            board.removePlayerFromTeam(account, allies);
+            manager.updateDisplays();
+            manager.updateDisplays();
+            int expected = WorldTestTypes.NATIVE_NAME_DISTANCE ? 0 : 1;
+            test.assertValueEqual(owner.masks, ownerMasks + expected, "Same-tick team change lost owner mask");
+            test.assertValueEqual(visitor.masks, visitorMasks + expected, "Same-tick team change lost guest mask");
+            test.assertTrue(bot.getTeam() == null && owner.player.getTeam() == allies && visitor.player.getTeam() == others,
+                    "Changed real memberships on quick removal");
             board.addPlayerToTeam(account, allies);
             allies.setAllowFriendlyFire(false);
             allies.setCollisionRule(Team.CollisionRule.NEVER);

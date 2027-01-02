@@ -1,7 +1,7 @@
 {
   "required": true,
   "package": "dev.minebot.mixin",
-  "mixins": ["CachedProfiles", "CachedIdentity", "ListenerConnection", "PlayerCommandGuard", "PlayerSaveHook", "PlayerRemovalHook", "RespawnDisconnectHook", "WorldSpawnHook", "DigCancellationHook", "HarvestHook", "LootHook", "PickupHook", "MovementHook", "EquipmentBlockHook", "DisplaySettings", "DisplayText", "DisplayNameHook", "TabNameHook", "BlockWriteHook", "BlockUseHook", "PlacementHook"],
+  "mixins": ["CachedProfiles", "CachedIdentity", "ListenerConnection", "PlayerCommandGuard", "PlayerSaveHook", "PlayerRemovalHook", "RespawnDisconnectHook", "WorldSpawnHook", "DigCancellationHook", "HarvestHook", "LootHook", "PickupHook", "MovementHook", "EquipmentBlockHook", "DisplaySettings", "DisplayText", "DisplayNameHook", "TabNameHook", "BlockWriteHook", "BlockUseHook", "PlacementHook", "TeamAssignmentHook"],
   "client": ["HostPacketHook", "IntegratedServerHook", "IntegratedPermissionsHook", "LanCommandGrantHook"],
   "injectors": { "defaultRequire": 1 }
 }

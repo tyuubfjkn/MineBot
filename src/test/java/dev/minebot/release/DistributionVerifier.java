@@ -101,6 +101,7 @@ final class DistributionVerifier {
                 }
                 """).getAsJsonObject();
         if (target.hasGlobalLanGrant()) {
+            expected.getAsJsonArray("mixins").add("TeamAssignmentHook");
             expected.getAsJsonArray("client").add("IntegratedPermissionsHook");
             expected.getAsJsonArray("client").add("LanCommandGrantHook");
         }
