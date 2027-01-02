@@ -80,7 +80,12 @@ public final class SessionManager {
                 Path skins = local ? data : config.resolveSibling("skins.json");
                 catalog = skins == null ? SkinCatalog.empty() : SkinCatalog.load(skins);
                 model = local ? ModelClient.disabled() : ModelClient.open(config.resolveSibling("policy.json"), data);
-                contexts = ContextStore.open(world, local);
+                try {
+                    contexts = ContextStore.open(world, local);
+                } catch (RuntimeException ex) {
+                    model.close();
+                    throw ex;
+                }
             } catch (IOException | RuntimeException ex) {
                 profiles.close();
                 throw ex;

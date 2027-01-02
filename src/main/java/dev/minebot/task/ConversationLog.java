@@ -188,6 +188,7 @@ final class ConversationLog {
     }
 
     void reset(BotId id) {
+        if (transfer != null && (id == null || transfer.target().targets().contains(id))) transfer = null;
         store.reset(id);
         removeWindows(k -> id == null || k.targets().contains(id));
     }

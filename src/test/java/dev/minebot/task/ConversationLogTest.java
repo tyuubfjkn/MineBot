@@ -4,10 +4,14 @@ import dev.minebot.bot.BotId;
 import dev.minebot.bot.ContextStore;
 import dev.minebot.bot.ContextStore.Key;
 import dev.minebot.model.WorldSummary.Exchange;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ConversationLogTest {
@@ -16,6 +20,56 @@ class ConversationLogTest {
     private final Key key = new Key("c".repeat(64), owner, Set.of(id));
     private final ContextStore store = ContextStore.memory();
     private final ConversationLog log = new ConversationLog(store);
+
+    @Test void transferCannotCrossOwnerWorldOrSession(@TempDir Path world) throws IOException {
+        var target = new Key("d".repeat(64), owner, Set.of(id));
+        var visitor = new Key(target.endpoint(), UUID.randomUUID(), Set.of(id));
+        try (var saved = ContextStore.open(world, true)) {
+            var first = new ConversationLog(saved);
+            first.limit(key, 24576);
+            first.add(key, new Exchange("记住我喜欢石砖", "好"), 65536);
+            first.add(key, new Exchange("我的背包里有什么", "铁锭"), 65536);
+            first.providerChanged(key.endpoint(), target.endpoint());
+            first.requestTransfer(target);
+            assertThrows(IllegalArgumentException.class, () -> first.confirmTransfer(visitor));
+            assertTrue(first.view(visitor, 65536).notes().isEmpty());
+            assertEquals(65536, first.view(visitor, 65536).limit());
+            assertThrows(IllegalArgumentException.class, () -> first.requestTransfer(visitor));
+            first.requestTransfer(target);
+            first.endSession();
+            assertThrows(IllegalArgumentException.class, () -> first.confirmTransfer(target));
+            assertTrue(first.view(key, 65536).history().isEmpty());
+        }
+        try (var reopened = ContextStore.open(world, true);
+             var other = ContextStore.open(Files.createDirectory(world.resolve("other")), true)) {
+            var same = new ConversationLog(reopened);
+            var unrelated = new ConversationLog(other);
+            assertTrue(same.view(key, 65536).history().isEmpty());
+            assertEquals(List.of("preference: 我喜欢石砖"), same.view(key, 65536).notes());
+            assertEquals(24576, same.view(key, 65536).limit());
+            assertEquals(65536, unrelated.view(key, 65536).limit());
+            assertTrue(unrelated.view(key, 65536).notes().isEmpty());
+            assertTrue(same.view(target, 65536).notes().isEmpty());
+            same.providerChanged(key.endpoint(), target.endpoint());
+            unrelated.providerChanged(key.endpoint(), target.endpoint());
+            assertThrows(IllegalArgumentException.class, () -> same.confirmTransfer(target));
+            assertThrows(IllegalArgumentException.class, () -> unrelated.requestTransfer(target));
+        }
+    }
+
+    @Test void hardResetInvalidatesConsentEvenIfTheSameNotesAreRecreated() {
+        var next = new Key("d".repeat(64), owner, Set.of(id));
+        var exchange = new Exchange("记住我喜欢石砖", "好的");
+        for (var reset : new BotId[] {id, null}) {
+            log.add(key, exchange, 65536);
+            log.providerChanged(key.endpoint(), next.endpoint());
+            log.requestTransfer(next);
+            log.reset(reset);
+            log.add(key, exchange, 65536);
+            assertThrows(IllegalArgumentException.class, () -> log.confirmTransfer(next));
+            assertTrue(log.view(next, 65536).notes().isEmpty());
+        }
+    }
 
     @Test void offlineLimitsApplyAfterReconnectEvenWithExistingPreferences() {
         var offline = new Key("f".repeat(64), owner, Set.of(id));
