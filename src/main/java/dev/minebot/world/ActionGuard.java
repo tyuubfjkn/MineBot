@@ -100,6 +100,12 @@ public final class ActionGuard {
         return warnings.observe(player, reason, tick);
     }
 
+    /** Sample health each tick and tell Needs whether this low-health episode was already announced. */
+    public boolean observeHealth(BotId id, Vitals vitals) {
+        var window = injuries.get(id);
+        return window != null && window.observeHealth(vitals.lowHealth());
+    }
+
     private String injury(BotId id, ServerPlayer bot) {
         var values = Vitals.read(bot);
         var source = bot.getLastDamageSource();
@@ -486,14 +492,15 @@ public final class ActionGuard {
                             + " · " + reason));
             }
         });
-        boolean blocking = false;
+        String blockingDanger = null;
         for (var player : LocalSafety.nearby(bot)) {
             var danger = LocalSafety.danger(player);
             if (danger == null) continue;
             warn(id, player, danger, false);
             var motion = LocalSafety.motion(player);
-            if (motion.horizontalDistanceSqr() > 0.0004
-                    && player.getBoundingBox().expandTowards(motion).intersects(bot.getBoundingBox())) blocking = true;
+            if (blockingDanger == null && motion.horizontalDistanceSqr() > 0.0004
+                    && player.getBoundingBox().expandTowards(motion).intersects(bot.getBoundingBox()))
+                blockingDanger = danger;
         }
         String danger = LocalSafety.danger(bot);
         if (danger != null) warn(id, bot, danger, false);
@@ -501,12 +508,24 @@ public final class ActionGuard {
         var previous = escapes.remove(id);
         var escape = previous == null ? null : previous.step();
         if (previous != null) ActionDriver.release(bot);
-        if (blocking && !slot.plan().isEmpty()) {
+        if (blockingDanger != null && slot.active().isPresent()) {
+            // Releasing the active step also discards its live progress. Leave any separate request intact.
+            var step = slot.plan().getFirst();
+            int done = slot.outcome().completed();
+            String progress = switch (step.action()) {
+                case "bridge" -> " Placed " + done + " of " + step.count() + ".";
+                case "deliver" -> " Tossed " + done + " of " + step.count() + ".";
+                default -> sessions.runner().miningProgress(id);
+            };
             clear(id);
             slot.yieldToPlayer();
+            if (sessions.owner(id).orElse(null) != owner || sessions.task(id).orElse(null) != slot) return;
+            var name = sessions.registry().displayName(owner.getUUID(), id);
+            owner.sendSystemMessage(Component.literal(name + " stopped to give way to a player facing "
+                    + blockingDanger + "." + progress));
         }
         if (!WorldWatch.together(bot, owner) || slot.held() || !slot.plan().isEmpty()) return;
-        if (escape == null && (blocking || LocalSafety.hot(bot, bot.getBoundingBox()))) {
+        if (escape == null && (blockingDanger != null || LocalSafety.hot(bot, bot.getBoundingBox()))) {
             for (var direction : Direction.Plane.HORIZONTAL) {
                 var from = bot.blockPosition();
                 var candidate = new Sidestep(from, from.relative(direction), bot.tickCount);

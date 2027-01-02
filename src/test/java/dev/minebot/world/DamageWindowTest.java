@@ -21,4 +21,12 @@ class DamageWindowTest {
         assertFalse(window.report("arrow", 160, true));
         assertTrue(window.report("arrow", 173, true));
     }
+
+    @Test void recoveryRearmsLowHealthWithoutResettingOrdinaryHits() {
+        var window = new DamageWindow();
+        assertTrue(window.report("arrow", 1, true));
+        assertFalse(window.report("arrow", 10, false));
+        assertTrue(window.report("arrow", 15, true));
+        assertFalse(window.report("arrow", 16, true));
+    }
 }

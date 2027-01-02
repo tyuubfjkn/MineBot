@@ -127,7 +127,6 @@ public final class SessionManager {
         OwnerState ownerState = OwnerState.ACTIVE;
         boolean reportedSeparation;
         boolean reportedDeath;
-        boolean reportedLowHealth;
         final Needs needs = new Needs(() -> System.nanoTime() / 1_000_000);
         Needs.Notice notice = Needs.Notice.NONE;
         State state = State.JOINING;
@@ -511,7 +510,6 @@ public final class SessionManager {
             if (session.player != player && session.owner != player) continue;
             var id = session.binding.id();
             if (sessions.get(id) != session || body(id).isEmpty()) continue;
-            if (session.player == player) session.reportedLowHealth = Vitals.read(player).lowHealth();
             agents.event(id, Event.DAMAGED);
             guard.damage(id, player);
         }
@@ -588,13 +586,11 @@ public final class SessionManager {
         before.filter(p -> p.cancellation() != null)
                 .flatMap(p -> pauseReceipt(p.ticket(), origin, session.owner, p.cancellation()))
                 .ifPresent(message -> session.owner.sendSystemMessage(Component.literal(message)));
-        var all = Needs.observe(session.player, Vitals.read(session.player), gaps);
+        var vitals = Vitals.read(session.player);
+        var all = Needs.observe(session.player, vitals, gaps);
         var requests = session.needs.requests(all);
         // Needs must still observe the rising edge, including simultaneous supply shortages.
-        if (session.reportedLowHealth) {
-            requests.remove(Needs.Kind.HEALTH);
-            session.reportedLowHealth = false;
-        }
+        if (guard.observeHealth(id, vitals)) requests.remove(Needs.Kind.HEALTH);
         boolean ready = pause.isPresent() && gaps.isEmpty();
         session.notice = Needs.notice(all, pause.isPresent(), ready);
         boolean notify = pause.isPresent() && pause.get().notifyReady(gaps, requests);

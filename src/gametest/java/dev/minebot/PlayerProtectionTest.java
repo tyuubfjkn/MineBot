@@ -304,11 +304,21 @@ public final class PlayerProtectionTest {
             var slot = manager.task(ID).orElseThrow();
             var bridge = start(test, slot, new Step("bridge", "pointed", 1));
             test.assertTrue(slot.awaitConfirmation(bridge), "Bridge preview fixture failed");
+            test.assertTrue(owner.inbox.isEmpty(), "Idle owner received unrelated warning " + owner.inbox);
+            visitor.inbox.clear();
             test.setBlock(3, 0, 3, Blocks.MAGMA_BLOCK);
             visitor.setDeltaMovement(-0.48, 0, 0);
             manager.tick();
         }).thenExecuteAfter(2, () -> {
             if (bot.zza <= 0 || !manager.task(ID).orElseThrow().plan().isEmpty()) failures.add("preview blocked yield");
+            if (owner.inbox.size() != 1 || !owner.inbox.getFirst().contains("MB-Guard")
+                    || !owner.inbox.getFirst().contains("stopped to give way")
+                    || !owner.inbox.getFirst().contains("hot footing")
+                    || !owner.inbox.getFirst().contains("Placed 0 of 1"))
+                failures.add("missing or repeated private yield receipt " + owner.inbox);
+            if (visitor.inbox.size() != 1 || !visitor.inbox.getFirst().contains("hot footing")
+                    || visitor.inbox.getFirst().contains("stopped") || visitor.inbox.getFirst().contains("Placed"))
+                failures.add("unexpected public yield details " + visitor.inbox);
             manager.stop(owner.getUUID(), ID);
             test.assertTrue(failures.isEmpty(), "Protection regressions " + failures);
         }).thenSucceed();
@@ -362,6 +372,16 @@ public final class PlayerProtectionTest {
             for (int i = 1; i < 5; i++) sequence.thenExecuteAfter(90, () -> hit(test, owner));
             sequence.thenExecuteAfter(1, () -> teamWarnings(test, manager, team, owner, visitor))
                     .thenExecuteAfter(4, () -> injuries(test, manager, team, owner))
+                    .thenExecuteAfter(5, () -> {
+                        test.assertTrue(owner.inbox.size() == 4 && visitor.inbox.isEmpty(),
+                                "Repeated low health or leaked notice " + owner.inbox + visitor.inbox);
+                        manager.body(team.getFirst()).orElseThrow().setHealth(7);
+                    })
+                    .thenExecuteAfter(2, () -> {
+                        hit(test, manager.body(team.getFirst()).orElseThrow());
+                        test.assertTrue(owner.inbox.size() == 5 && owner.inbox.getLast().contains("Nova")
+                                && owner.inbox.getLast().contains("HP 6/20"), "Missed second low after healing " + owner.inbox);
+                    })
                     .thenExecuteAfter(5, () -> escalation(test, manager, team, owner, visitor))
                     .thenSucceed();
         });
@@ -436,12 +456,12 @@ public final class PlayerProtectionTest {
 
     private static void escalation(GameTestHelper test, SessionManager manager, List<BotId> team,
                                    Human owner, Human visitor) {
-        test.assertTrue(owner.inbox.size() == 4 && visitor.inbox.isEmpty(),
+        test.assertTrue(owner.inbox.size() == 5 && visitor.inbox.isEmpty(),
                 "Repeated low health or leaked notice " + owner.inbox + visitor.inbox);
         var orion = manager.body(team.get(1)).orElseThrow();
         GameTestApi.resetDamageTimers(orion);
         test.assertTrue(orion.hurtServer(orion.level(), orion.damageSources().fall(), 1)
-                && owner.inbox.size() == 5 && owner.inbox.getLast().contains("Orion")
+                && owner.inbox.size() == 6 && owner.inbox.getLast().contains("Orion")
                 && owner.inbox.getLast().contains("HP 17/20"), "Distinct cause suppressed " + owner.inbox);
         var nova = manager.body(team.get(0)).orElseThrow();
         test.assertTrue(nova.hurtServer(nova.level(), nova.damageSources().genericKill(), Float.MAX_VALUE),
