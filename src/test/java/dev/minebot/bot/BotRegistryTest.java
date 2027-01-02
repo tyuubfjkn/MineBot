@@ -375,6 +375,7 @@ class BotRegistryTest {
         try (var recovered = ProfileStore.open(root)) {
             assertEquals("Recovered", recovered.get(scout).alias());
         }
+        assertEquals("{", Files.readString(tmp), "recovery must leave an unrelated stale temp untouched");
     }
 
     @Test void writeFailurePreservesUncheckedIOExceptionForGetJoinAndClose() throws Exception {

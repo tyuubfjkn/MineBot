@@ -2,6 +2,7 @@ package dev.minebot.bot;
 
 import dev.minebot.compat.WorldApi;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -117,6 +118,67 @@ class LocalRegistrationTest {
             }
         }
         assertEquals(file, open("Nova"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {".dat", ".dat_old"})
+    void liveLimitScanRechecksKnownPlayerFilesRotatedAfterEnumeration(String suffix) throws IOException {
+        Path file = open("MineBot");
+        try (var profiles = ProfileStore.open(world)) {
+            var registry = twoSlots(file, profiles);
+            var nova = registry.create(owner, "Nova").toCompletableFuture().join();
+            var binding = registry.binding(owner, nova);
+            String folder = WorldApi.directory(LevelResource.PLAYER_DATA_DIR);
+            var dir = Files.createDirectories(world.resolve(folder));
+            Path data = Files.writeString(dir.resolve(binding.body() + ".dat"), "current");
+            Path backup = Files.writeString(dir.resolve(binding.body() + ".dat_old"), "old");
+            List<Path> entries;
+            try (var paths = Files.list(dir)) {
+                entries = paths.sorted().toList();
+            }
+            Files.delete(backup);
+            if (suffix.equals(".dat")) Files.move(data, backup);
+            // The directory cursor still holds both names. Finish vanilla's rotation after the first stat.
+            Iterable<Path> rotating = () -> entries.stream().map(path -> {
+                if (path.equals(backup) && suffix.equals(".dat")) {
+                    try {
+                        Files.writeString(data, "fresh", java.nio.file.StandardOpenOption.CREATE_NEW);
+                    } catch (IOException ex) {
+                        throw new UncheckedIOException(ex);
+                    }
+                }
+                return path;
+            }).iterator();
+            LocalRegistration.checkPlayerEntries(rotating, folder, List.of(binding), true);
+            assertEquals(suffix.equals(".dat") ? "fresh" : "current", Files.readString(data));
+            registry.resetLimit(owner).toCompletableFuture().join();
+            assertEquals(1, registry.limit(owner));
+            assertTrue(registry.frozen(owner, nova));
+        }
+    }
+
+    @Test void rotationDoesNotPermitForeignMissingOrRedirectedEntries() throws IOException {
+        var binding = LocalRegistration.create(owner, "Nova");
+        String folder = WorldApi.directory(LevelResource.PLAYER_DATA_DIR);
+        var dir = Files.createDirectories(world.resolve(folder));
+        Path data = dir.resolve(binding.body() + ".dat");
+        Path backup = Files.writeString(dir.resolve(binding.body() + ".dat_old"), "previous");
+        var known = List.of(binding);
+        assertThrows(IOException.class, () -> LocalRegistration.checkPlayerEntries(List.of(data), folder, known, true));
+        Files.move(backup, data);
+        assertThrows(IOException.class, () -> LocalRegistration.checkPlayerEntries(List.of(backup), folder, known, false));
+        assertThrows(IOException.class, () -> LocalRegistration.checkPlayerEntries(List.of(backup), folder, List.of(), true));
+        assertThrows(IOException.class, () -> LocalRegistration.checkPlayerEntries(List.of(backup),
+                WorldApi.directory(LevelResource.PLAYER_STATS_DIR), known, true));
+        var other = dir.resolve(binding.body() + ".other");
+        assertThrows(IOException.class, () -> LocalRegistration.checkPlayerEntries(List.of(other), folder, known, true));
+        try {
+            Files.createSymbolicLink(backup, data);
+        } catch (UnsupportedOperationException | FileSystemException noLinkPrivilege) {
+            Files.createDirectory(backup);
+        }
+        assertThrows(IOException.class, () -> LocalRegistration.checkPlayerEntries(List.of(backup), folder, known, true));
+        assertEquals("previous", Files.readString(data));
     }
 
     @Test void emptyHostCanDisableFirstJoinAndLaterChooseANonDefaultName() throws IOException {

@@ -1,11 +1,14 @@
 package dev.minebot.bot;
 
 import java.io.IOException;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.UUID;
 import java.util.ArrayList;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import net.minecraft.SharedConstants;
 import org.junit.jupiter.api.BeforeAll;
@@ -118,6 +121,68 @@ class OwnerLimitsTest {
             registry.create(owner, "Allowed").toCompletableFuture().join();
         }
         assertEquals(file, LocalRegistration.open(world, owner, "Allowed"));
+    }
+
+    @Test void failedReplacementKeepsTheOriginalAndCanBeRetried() throws Exception {
+        Path file = LocalRegistration.open(world, owner, "MineBot");
+        Path temp = file.resolveSibling("local.json.tmp");
+        try (var store = ProfileStore.open(world)) {
+            var registry = load(file, store);
+            registry.setLimit(owner, 2).toCompletableFuture().join();
+            var nova = registry.create(owner, "Nova").toCompletableFuture().join();
+            byte[] original = Files.readAllBytes(file);
+            if (java.io.File.separatorChar == '\\') {
+                // A reader on Windows can block replacement even though all prior validation succeeded.
+                var noDelete = (java.nio.file.OpenOption) Class.forName("com.sun.nio.file.ExtendedOpenOption")
+                        .getField("NOSHARE_DELETE").get(null);
+                try (var lock = FileChannel.open(file, StandardOpenOption.READ, noDelete)) {
+                    assertThrows(CompletionException.class, () -> registry.resetLimit(owner).toCompletableFuture().join());
+                }
+            } else {
+                // POSIX permits replacing open files. A directory at the destination also fails at move.
+                Path held = Files.move(file, world.resolve("original"));
+                Files.createDirectory(file);
+                assertThrows(IOException.class, () -> ProfileStore.replace(file, ProfileStore.readObject(held)));
+                Files.delete(file);
+                Files.move(held, file);
+            }
+            assertFalse(Files.exists(temp), "failed replacement leaked an orphan temp");
+            assertEquals(2, registry.limit(owner));
+            assertFalse(registry.frozen(owner, nova));
+            assertArrayEquals(original, Files.readAllBytes(file));
+            assertEquals(file, LocalRegistration.prepare(world, owner));
+            registry.resetLimit(owner).toCompletableFuture().join();
+            assertEquals(1, registry.limit(owner));
+            assertTrue(registry.frozen(owner, nova));
+        }
+    }
+
+    @Test void replacementNeverTruncatesOrCleansUpSomeoneElsesTemp() throws IOException {
+        Path file = LocalRegistration.prepare(world, owner);
+        Path temp = Files.writeString(file.resolveSibling("local.json.tmp"), "preserve");
+        byte[] original = Files.readAllBytes(file);
+        assertThrows(IOException.class, () -> ProfileStore.replace(file, new com.google.gson.JsonObject()));
+        assertEquals("preserve", Files.readString(temp));
+        assertArrayEquals(original, Files.readAllBytes(file));
+        assertThrows(IOException.class, () -> LocalRegistration.prepare(world, owner));
+    }
+
+    @Test void freezeReceiptsWaitForPersistenceAndExplainManualRejoinOnFailure() {
+        for (boolean saved : List.of(false, true)) {
+            var write = new CompletableFuture<Void>();
+            var messages = new ArrayList<String>();
+            SessionManager.reportFreeze(write, Runnable::run, 1, messages::add);
+            assertTrue(messages.isEmpty(), "reported a freeze before the write completed");
+            if (saved) write.complete(null);
+            else write.completeExceptionally(new IOException("storage busy"));
+            assertEquals(1, messages.size());
+            String text = messages.getFirst();
+            assertEquals(saved, text.contains("frozen"));
+            if (!saved) {
+                assertTrue(text.contains("limit") && text.contains("unchanged"), text);
+                assertTrue(text.contains("/minebot bot join <name>"), text);
+            }
+        }
     }
 
     @Test void firstMigrationLocksRegistrationOrderAcrossOperatorReordering() throws IOException {

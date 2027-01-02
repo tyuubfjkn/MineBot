@@ -37,6 +37,7 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
@@ -330,12 +331,16 @@ public final class SessionManager {
             agents.cancel(id);
             leave(id);
         }
-        if (allowed < roster.size()) {
-            var player = server.getPlayerList().getPlayer(owner);
-            if (player != null && CommandAccess.eligible(player)) player.sendSystemMessage(Component.literal(
-                    (roster.size() - allowed) + " companions frozen. Registrations and inventories are retained."));
-        }
+        if (allowed < roster.size()) reportFreeze(saved, server, roster.size() - allowed, text -> tell(owner, text));
         return saved;
+    }
+
+    static void reportFreeze(CompletionStage<Void> saved, Executor server, int count, Consumer<String> notify) {
+        saved.whenCompleteAsync((ignored, failure) -> notify.accept(failure == null
+                ? count + (count == 1 ? " companion frozen." : " companions frozen.")
+                        + " Registrations and inventories are retained."
+                : "Registration limit unchanged. Stopped companions stay offline. Use /minebot bot join <name> to bring them back."),
+                server);
     }
 
     private void announceFrozen(ServerPlayer player) {

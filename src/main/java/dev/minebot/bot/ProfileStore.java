@@ -11,6 +11,7 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.BooleanSupplier;
@@ -334,7 +335,7 @@ public final class ProfileStore implements AutoCloseable {
         Integer position = positions.putIfAbsent(id, rows.size());
         if (position == null) rows.add(row);
         else rows.set(position, row);
-        replace(file, document(rows));
+        replace(file, document(rows), local == null);
     }
 
     static JsonObject document(JsonArray rows) {
@@ -344,13 +345,34 @@ public final class ProfileStore implements AutoCloseable {
     }
 
     static void replace(Path file, JsonObject document) throws IOException {
+        replace(file, document, false);
+    }
+
+    private static void replace(Path file, JsonObject document, boolean standaloneProfile) throws IOException {
         Path temp = file.resolveSibling(file.getFileName() + ".tmp");
-        try (var channel = FileChannel.open(temp, CREATE, WRITE, TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS)) {
-            var data = ByteBuffer.wrap(document.toString().getBytes(StandardCharsets.UTF_8));
-            while (data.hasRemaining()) channel.write(data);
-            channel.force(true);
+        // Standalone profile recovery has always ignored stale regular files. Never reuse one.
+        if (standaloneProfile && Files.isRegularFile(temp, LinkOption.NOFOLLOW_LINKS))
+            temp = file.resolveSibling(file.getFileName() + "." + UUID.randomUUID() + ".tmp");
+        BasicFileAttributes owned = null;
+        try {
+            try (var channel = FileChannel.open(temp, CREATE_NEW, WRITE, LinkOption.NOFOLLOW_LINKS)) {
+                owned = Files.readAttributes(temp, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                var data = ByteBuffer.wrap(document.toString().getBytes(StandardCharsets.UTF_8));
+                while (data.hasRemaining()) channel.write(data);
+                channel.force(true);
+            }
+            Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException | RuntimeException failure) {
+            // A locked destination may reject the move. Leave foreign or redirected paths untouched.
+            if (owned != null) try {
+                var now = Files.readAttributes(temp, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (now.isRegularFile() && Objects.equals(owned.fileKey(), now.fileKey())
+                        && owned.creationTime().equals(now.creationTime())) Files.delete(temp);
+            } catch (IOException cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+            throw failure;
         }
-        Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
     }
 
     /** Completes after the last save queued so far. Do not wait on the game thread. */

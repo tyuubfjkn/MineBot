@@ -9,7 +9,9 @@ import dev.minebot.skin.SkinCatalog;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
 import java.util.function.BooleanSupplier;
 import net.minecraft.SharedConstants;
@@ -47,7 +49,7 @@ public final class LocalRegistration {
         Path profiles = dir.resolve("profiles.json");
         if (Files.notExists(dir, NOFOLLOW_LINKS)) {
             if (!prepare && !DEFAULT_NAME.toLowerCase(Locale.ROOT).equals(selector.toLowerCase(Locale.ROOT))) throw invalid();
-            checkPlayerDirectories(world, List.of());
+            checkPlayerDirectories(world, List.of(), false);
             var initial = new ArrayList<Binding>();
             var rows = new JsonArray();
             if (!prepare) {
@@ -131,7 +133,7 @@ public final class LocalRegistration {
                 }
             }
         }
-        checkPlayerDirectories(world, bindings);
+        checkPlayerDirectories(world, bindings, live);
         return new Snapshot(registration, readProfiles(read(dir.resolve("profiles.json")), bindings));
     }
 
@@ -331,7 +333,7 @@ public final class LocalRegistration {
     }
 
     // Losing the whole minebot directory must not allow a second body beside an orphaned v8 save.
-    private static void checkPlayerDirectories(Path world, List<Binding> known) throws IOException {
+    private static void checkPlayerDirectories(Path world, List<Binding> known, boolean live) throws IOException {
         String stats = WorldApi.directory(LevelResource.PLAYER_STATS_DIR);
         for (String directory : new LinkedHashSet<>(List.of(WorldApi.directory(LevelResource.PLAYER_OLD_DATA_DIR),
                 WorldApi.directory(LevelResource.PLAYER_DATA_DIR), stats,
@@ -340,21 +342,61 @@ public final class LocalRegistration {
             if (Files.notExists(dir, NOFOLLOW_LINKS)) continue;
             if (!directory(dir)) throw invalid();
             try (var contents = Files.newDirectoryStream(dir)) {
-                for (Path path : contents) {
-                    String name = path.getFileName().toString();
-                    int dot = name.indexOf('.');
-                    if (dot < 0) continue;
-                    UUID id = BotRegistry.parseUuid(name.substring(0, dot));
-                    // A logout receipt covers the current .dat only. Vanilla may also open the
-                    // backup, stats (including legacy name-based stats) and advancements.
-                    if (id != null && id.version() == 8) {
-                        if (known.stream().noneMatch(b -> id.equals(b.body())) || !Files.isRegularFile(path, NOFOLLOW_LINKS))
-                            throw invalid();
-                    } else if (directory.equals(stats)
-                            && known.stream().anyMatch(b -> name.equalsIgnoreCase(b.name() + ".json"))
-                            && !Files.isRegularFile(path, NOFOLLOW_LINKS)) throw invalid();
-                }
+                checkPlayerEntries(contents, directory, known, live);
             }
+        }
+    }
+
+    static void checkPlayerEntries(Iterable<Path> contents, String directory, List<Binding> known,
+                                   boolean live) throws IOException {
+        String stats = WorldApi.directory(LevelResource.PLAYER_STATS_DIR);
+        boolean saving = live && directory.equals(WorldApi.directory(LevelResource.PLAYER_DATA_DIR));
+        var rotated = new HashSet<Path>();
+        for (Path path : contents) {
+            String name = path.getFileName().toString();
+            int dot = name.indexOf('.');
+            if (dot < 0) continue;
+            UUID id = BotRegistry.parseUuid(name.substring(0, dot));
+            // A logout receipt covers the current .dat only. Vanilla may also open the
+            // backup, stats (including legacy name-based stats) and advancements.
+            if (id != null && id.version() == 8) {
+                if (known.stream().noneMatch(b -> id.equals(b.body()))) throw invalid();
+                try {
+                    requireRegular(path);
+                } catch (NoSuchFileException vanished) {
+                    // A live vanilla save unlinks the backup, then rotates the current file into it.
+                    if (!saving || !(name.equals(id + ".dat") || name.equals(id + ".dat_old"))) throw vanished;
+                    rotated.add(path.resolveSibling(id + ".dat"));
+                }
+            } else if (directory.equals(stats)
+                    && known.stream().anyMatch(b -> name.equalsIgnoreCase(b.name() + ".json"))
+                    && !Files.isRegularFile(path, NOFOLLOW_LINKS)) throw invalid();
+        }
+        for (Path data : rotated) checkRotation(data);
+    }
+
+    private static void requireRegular(Path path) throws IOException {
+        if (!Files.readAttributes(path, BasicFileAttributes.class, NOFOLLOW_LINKS).isRegularFile()) throw invalid();
+    }
+
+    private static void checkRotation(Path data) throws IOException {
+        Path backup = data.resolveSibling(data.getFileName() + "_old");
+        if (!directory(data.getParent())) throw invalid();
+        // Worker only. Never accept a backup in place of the required current save.
+        for (int attempt = 0; ; attempt++) {
+            try {
+                requireRegular(data);
+                break;
+            } catch (NoSuchFileException missing) {
+                if (attempt == 3 || Thread.currentThread().isInterrupted()) throw missing;
+                requireRegular(backup);
+                java.util.concurrent.locks.LockSupport.parkNanos(1_000_000);
+            }
+        }
+        try {
+            requireRegular(backup);
+        } catch (NoSuchFileException absent) {
+            // The backup is optional while the current file is present.
         }
     }
 

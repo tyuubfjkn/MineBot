@@ -301,7 +301,8 @@ public final class MineBotCommand {
         Integer value = order.value().equals("reset") ? null : Integer.valueOf(order.value());
         manager.changeLimit(owner, value).whenCompleteAsync((ignored, failure) -> {
             if (MineBot.sessions(server).orElse(null) == manager)
-                feedback.accept(failure == null ? name + quota(registry, owner) : "Limit not saved. Check world storage.");
+                feedback.accept(failure == null ? name + quota(registry, owner)
+                        : "Limit not saved. Previous limit still applies. Check world storage.");
         }, server);
         return "Saving registration limit for " + order.selector() + "…";
     }
