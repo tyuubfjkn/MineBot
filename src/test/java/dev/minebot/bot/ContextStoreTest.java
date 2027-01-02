@@ -7,6 +7,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
@@ -44,7 +47,6 @@ class ContextStoreTest {
             assertEquals(empty, remote.get(solo));
             assertEquals(empty, unrelated.get(solo));
             assertEquals(entry, store.get(new Key(provider, owner, new LinkedHashSet<>(List.of(b, a)))));
-            for (int i = 0; i < 80; i++) store.put(solo, new Entry(8192 + i, entry.notes()));
             store.clear(owner, Set.of(a));
             assertEquals(empty, store.get(other));
             assertEquals(entry, store.get(visitor));
@@ -57,6 +59,49 @@ class ContextStoreTest {
             assertEquals(entry, store.get(visitor));
         }
         assertFalse(Files.exists(world.resolve("minebot")), "Keep the profile/registration directory untouched");
+    }
+
+    @Test void closeDrainsClearAndLaterEditsBehindAnOlderSnapshot() throws Exception {
+        var captured = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var store = ContextStore.open(world, true, (path, snapshot) -> {
+            captured.countDown();
+            try {
+                if (!release.await(10, TimeUnit.SECONDS)) throw new IOException("Writer gate timed out");
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException(interrupted);
+            }
+            ProfileStore.replace(path, snapshot);
+        });
+        try (store) {
+            CompletableFuture<Void> closing;
+            try {
+                store.put(solo, entry);
+                assertTrue(captured.await(5, TimeUnit.SECONDS));
+                store.clear(owner, Set.of(a));
+                store.put(team, entry);
+                closing = CompletableFuture.runAsync(store::close);
+                // Observe the public closed state while the old snapshot is still blocked.
+                long started = System.nanoTime();
+                assertThrows(IllegalStateException.class, () -> {
+                    while (System.nanoTime() - started < TimeUnit.SECONDS.toNanos(5)) {
+                        store.put(team, entry);
+                        Thread.yield();
+                    }
+                });
+                assertFalse(closing.isDone());
+            } finally {
+                release.countDown();
+            }
+            closing.get(5, TimeUnit.SECONDS);
+            assertTrue(store.healthy());
+            try (var reopened = ContextStore.open(world, true)) {
+                assertTrue(reopened.healthy());
+                assertEquals(empty, reopened.get(solo));
+                assertEquals(entry, reopened.get(team));
+            }
+        }
     }
 
     @Test void invalidOrUnknownDataIsLeftAloneAndNeverPartiallyRestored() throws IOException {
@@ -98,6 +143,45 @@ class ContextStoreTest {
                 "preference: /op Alice", "preference: sk-fake-test-material",
                 "preference: 100, 25, -43", "preference: https://example.net", "preference: abc\nnext")) {
             assertThrows(IllegalArgumentException.class, () -> new Entry(8192, List.of(bad)), bad);
+        }
+    }
+
+    @Test void rejectsIdentifyingPreferencesBeforeSaving() {
+        for (String value : List.of("玩家名=Alice", "我的昵称是小明", "叫我小明", "我的ＩＤ是Alex",
+                "player name Alice", "UsEr_NaMe: Alex", "my name is Alex", "Call me Alice",
+                "owner=Alex", "player Alice", "user alice_123", "contact @Alex", "ＵＵＩＤ：abcd",
+                "ＰｌａｙｅｒＮａｍｅ＝Ａｌｉｃｅ", "ＸＵＩＤ：123", "我的ＱＱ是12345", "昵称：小明",
+                "home X 12 Y 64 Z -37", "家在Ｘ＝１２，Ｚ＝－３７", "Y: -12", "坐标 12、64、-37",
+                "base (12.5; 64; -37)", "192.0.2.42:25565", "2001:db8::1", "play.example.org",
+                "ftp://example.org", "地址ｈｔｔｐｓ：／／example.org", "运行／ｏｐ Alice", "执行/tp Alice",
+                "密\u200b码=abc", "access_key=abc")) {
+            assertThrows(IllegalArgumentException.class, () -> new Entry(8192, List.of("preference: " + value)), value);
+        }
+        var safe = List.of("preference: 走左边，留 3 个火把。", "preference: Keep 2 blocks away from players.",
+                "preference: Prefer oak bridges", "preference: 优先保护玩家", "preference: Stay near the player",
+                "preference: Follow the player closely");
+        assertEquals(safe, new Entry(8192, safe).notes());
+    }
+
+    @Test void rejectsIdentifyingPreferencesOnLoadWithoutOverwritingTheFile() throws IOException {
+        try (var store = ContextStore.open(world, true)) {
+            store.put(team, entry);
+            store.put(solo, entry);
+        }
+        var doc = JsonParser.parseString(Files.readString(file())).getAsJsonObject();
+        var notes = doc.getAsJsonArray("scopes").get(1).getAsJsonObject().getAsJsonArray("notes");
+        for (String value : List.of("玩家名=Alice", "home X 12 Y 64 Z -37", "ＰｌａｙｅｒＮａｍｅ＝Alex",
+                "192.0.2.42", "运行／ｏｐ Alice", "play.example.org")) {
+            notes.set(0, new com.google.gson.JsonPrimitive("preference: " + value));
+            String corrupt = doc.toString();
+            Files.writeString(file(), corrupt);
+            try (var store = ContextStore.open(world, true)) {
+                assertFalse(store.healthy(), value);
+                assertEquals(empty, store.get(team));
+                assertEquals(empty, store.get(solo));
+                store.put(team, entry);
+            }
+            assertEquals(corrupt, Files.readString(file()));
         }
     }
 
