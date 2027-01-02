@@ -44,15 +44,8 @@ public final class OverheadStatus {
         if (!enabled) return;
         var task = slot.outcome();
         if (task.state() != Outcome.State.RUNNING && slot.pending().isPresent()) task = THINKING;
-        update(id, name, Vitals.read(bot), task, sessions.guard().alert(id).name());
-    }
-
-    private void update(BotId id, String name, Vitals vitals, Outcome task, String alert) {
-        var bot = sessions.body(id).orElse(null);
-        if (bot == null || !bot.isAlive()) {
-            remove(id);
-            return;
-        }
+        var vitals = Vitals.read(bot);
+        var alert = sessions.guard().alert(id).name();
         var label = labels.get(id);
         if (label == null || label.bot != bot || label.entity.level() != bot.level()) {
             remove(id);
@@ -60,7 +53,6 @@ public final class OverheadStatus {
             labels.put(id, label);
         }
         if (label.due(name, vitals, task, alert)) {
-            var slot = sessions.task(id).orElseThrow();
             var text = StatusText.render(vitals, task, StatusText.total(slot), alert).supplies(sessions.notice(id));
             int missing = slot.pause().map(p -> p.gaps().getOrDefault(Needs.Kind.COBBLESTONE, 0)).orElse(0);
             if (!text.urgent() && missing > 0)

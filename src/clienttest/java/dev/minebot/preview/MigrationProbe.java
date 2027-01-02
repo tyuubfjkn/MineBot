@@ -1,10 +1,13 @@
 package dev.minebot.preview;
 
+import com.google.gson.JsonParser;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
@@ -56,7 +59,7 @@ public final class MigrationProbe implements ClientModInitializer {
     private volatile boolean ended;
     private Path root, world, marker;
     private UUID first, second;
-    private SavedBinding originalFirst, originalSecond;
+    private List<SavedBinding> original;
     private BlockPos point;
     private boolean verified;
     private long started;
@@ -96,7 +99,7 @@ public final class MigrationProbe implements ClientModInitializer {
         world = saves.resolve(NAME);
         marker = world.resolve(".minebot-migration");
         try (var entries = Files.list(saves)) {
-            check(entries.toList().equals(seed ? List.of() : List.of(world)), "isolated saves required");
+            check(entries.limit(2).toList().equals(seed ? List.of() : List.of(world)), "isolated saves required");
         }
         mc.options.pauseOnLostFocus = false;
         advance(Step.LOAD);
@@ -111,14 +114,16 @@ public final class MigrationProbe implements ClientModInitializer {
                 check(paths.allMatch(p -> Files.isRegularFile(p, NOFOLLOW_LINKS) || Files.isDirectory(p, NOFOLLOW_LINKS)),
                         "unexpected link in snapshot");
             }
-            check(world.toRealPath().equals(saves.toRealPath().resolve(NAME)) && Files.isRegularFile(marker, NOFOLLOW_LINKS)
-                    && Files.size(marker) < 256, "unmarked snapshot");
-            var lines = Files.readAllLines(marker);
+            check(world.toRealPath().equals(saves.toRealPath().resolve(NAME)), "unexpected snapshot path");
+            var lines = text(marker, 255).lines().toList();
             check(lines.size() == 4 && lines.getFirst().equals(NAME), "wrong snapshot");
             first = UUID.fromString(lines.get(1));
             second = UUID.fromString(lines.get(2));
             check(first.version() == 8 && second.version() == 8 && !first.equals(second), "invalid seed identities");
             point = BlockPos.of(Long.parseLong(lines.get(3)));
+            // Capture the copied registration and both logout receipts before any world startup hook can run.
+            original = savedBindings();
+            check(!original.isEmpty(), "incomplete copied logout");
             flow.openWorld(NAME, () -> fault = "open cancelled");
         }
     }
@@ -174,11 +179,9 @@ public final class MigrationProbe implements ClientModInitializer {
             int age = f.tick - since;
             switch (step) {
                 case LOAD -> {
-                    if (!seed) {
-                        originalFirst = savedBinding(f.server, first);
-                        originalSecond = savedBinding(f.server, second);
-                        check(originalFirst != null && originalSecond != null, "incomplete copied logout");
-                    }
+                    check(f.server.getWorldPath(LevelResource.PLAYER_DATA_DIR).toAbsolutePath().normalize()
+                            .equals(world.resolve(ProbeWorld.playerDataDirectory())), "unexpected player save path");
+                    if (!seed) check(original.equals(savedBindings()), "startup changed companion binding");
                     send(mc, Step.FIRST, bot("join", seed ? "MineBot" : restart ? "Orion" : "Atlas"));
                 }
                 case FIRST -> {
@@ -246,15 +249,13 @@ public final class MigrationProbe implements ClientModInitializer {
                 }
                 case LEAVE -> {
                     if (f.online != 0 || age < 10) return;
-                    var savedFirst = savedBinding(f.server, first);
-                    var savedSecond = savedBinding(f.server, second);
-                    if (savedFirst == null || savedSecond == null) return;
-                    check(!savedFirst.registration().equals(savedSecond.registration()), "duplicate registration");
-                    check(seed || savedFirst.equals(originalFirst) && savedSecond.equals(originalSecond),
-                            "saved companion binding changed");
+                    var saved = savedBindings();
+                    if (saved.isEmpty()) return;
+                    check(seed || original.equals(saved), "saved companion binding changed");
                     ended = true;
                     mc.disconnectFromWorld(ClientLevel.DEFAULT_QUIT_MESSAGE);
                     check(Files.isRegularFile(world.resolve("level.dat"), NOFOLLOW_LINKS), "world not saved");
+                    check(saved.equals(savedBindings()), "shutdown changed companion binding");
                     if (seed) Files.write(marker, List.of(NAME, first.toString(), second.toString(),
                             Long.toString(point.asLong())), StandardOpenOption.CREATE_NEW);
                     System.out.println("MIGRATION_PROBE_PASS migrate " + phase + " first=" + first + " second=" + second);
@@ -271,20 +272,57 @@ public final class MigrationProbe implements ClientModInitializer {
         }
     }
 
-    private SavedBinding savedBinding(MinecraftServer server, UUID id) throws Exception {
+    private static byte[] read(Path file, int limit) throws IOException {
+        var parent = file.getParent();
+        check(Files.isDirectory(parent, NOFOLLOW_LINKS) && parent.toRealPath().equals(parent.toRealPath(NOFOLLOW_LINKS))
+                && Files.isRegularFile(file, NOFOLLOW_LINKS), "unexpected snapshot file");
+        try (var input = Files.newInputStream(file, NOFOLLOW_LINKS)) {
+            var bytes = input.readNBytes(limit + 1);
+            check(bytes.length <= limit, "oversized snapshot file");
+            return bytes;
+        }
+    }
+
+    private static String text(Path file, int limit) throws IOException {
+        return new String(read(file, limit), StandardCharsets.UTF_8);
+    }
+
+    /** Both registration schemas store the same four identity fields. Ignore mutable nicknames and limits. */
+    private List<SavedBinding> savedBindings() throws IOException {
+        var a = savedBinding(first);
+        var b = savedBinding(second);
+        if (a == null || b == null) return List.of();
+        check(!a.registration().equals(b.registration()) && !a.account().equals(b.account()), "duplicate registration");
+        var rows = JsonParser.parseString(text(world.resolve("minebot/local.json"), 65536))
+                .getAsJsonObject().getAsJsonArray("bots");
+        check(rows.size() == 2, "unexpected registration count");
+        for (int i = 0; i < rows.size(); i++) {
+            var row = rows.get(i).getAsJsonObject();
+            var binding = new SavedBinding(UUID.fromString(row.get("id").getAsString()),
+                    UUID.fromString(row.get("body").getAsString()), UUID.fromString(row.get("owner").getAsString()),
+                    row.get("name").getAsString());
+            check(NAME.equals(row.get("world").getAsString()) && binding.equals(i == 0 ? a : b),
+                    "registration and logout disagree");
+        }
+        return List.of(a, b);
+    }
+
+    private SavedBinding savedBinding(UUID id) throws IOException {
         Path state = world.resolve("minebot").resolve(id + ".state");
         if (!Files.isRegularFile(state, NOFOLLOW_LINKS)) return null;
-        check(Files.size(state) <= 4096, "oversized logout receipt");
-        String[] fields = Files.readString(state).split(" ", -1);
+        String[] fields = text(state, 4096).split(" ", -1);
         if (fields.length < 7 || !fields[6].equals("LEFT")) return null;
         check(fields.length == 8 && fields[0].equals("v1") && fields[1].equals(NAME), "invalid logout receipt");
         var binding = new SavedBinding(UUID.fromString(fields[2]), UUID.fromString(fields[3]),
                 UUID.fromString(fields[4]), fields[5]);
         check(binding.body().equals(id) && binding.owner().equals(HOST), "wrong saved companion binding");
-        Path file = server.getWorldPath(LevelResource.PLAYER_DATA_DIR).resolve(id + ".dat");
-        check(Files.isRegularFile(file, NOFOLLOW_LINKS) && Files.size(file) <= 16L << 20, "missing player save");
-        var digest = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file));
-        check(fields[7].equals(HexFormat.of().formatHex(digest)), "mismatched logout");
+        Path file = world.resolve(ProbeWorld.playerDataDirectory()).resolve(id + ".dat");
+        try {
+            var digest = MessageDigest.getInstance("SHA-256").digest(read(file, 16 << 20));
+            check(fields[7].equals(HexFormat.of().formatHex(digest)), "mismatched logout");
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new AssertionError(impossible);
+        }
         return binding;
     }
 

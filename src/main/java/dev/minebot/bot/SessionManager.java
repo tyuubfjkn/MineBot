@@ -811,9 +811,16 @@ public final class SessionManager {
 
     public void updateDisplays() {
         requireThread();
-        for (Session session : sessions.values())
-            if (session.state == State.ONLINE && !session.restore.died() && session.attempt.owns(session.player))
-                overhead.tick(session.binding.id(), session.player, session.task);
+        for (Session session : sessions.values()) {
+            var id = session.binding.id();
+            // A dead owner's verified connection can retain a visible body, never command authority.
+            boolean retained = session.ownerState == OwnerState.DEAD && session.owner.isDeadOrDying()
+                    && connected(session) && isUsable(session.binding);
+            if (session.state == State.ONLINE && !session.restore.died() && session.attempt.owns(session.player)
+                    && session.player.isAlive() && (retained || authorized(session)))
+                overhead.tick(id, session.player, session.task);
+            else overhead.remove(id);
+        }
     }
 
     public void endTick() {

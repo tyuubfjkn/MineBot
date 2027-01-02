@@ -9,6 +9,7 @@ import dev.minebot.task.TaskSlot;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
@@ -172,7 +173,7 @@ public final class DeliveryTest {
         tight(test, seq, owner, bot, slot, root);
         partial(test, seq, owner, bot, slot, root);
         mixed(test, seq, owner, bot, slot, root);
-        transition(test, seq, manager, owner, bot, slot, root);
+        transition(test, seq, manager, owner, other, bot, slot, root);
         seq.thenSucceed();
     }
 
@@ -346,7 +347,8 @@ public final class DeliveryTest {
     }
 
     private static void transition(GameTestHelper test, GameTestSequence seq, SessionManager manager,
-                                   OverheadTest.Viewer owner, ServerPlayer bot, TaskSlot slot, BlockPos root) {
+                                   OverheadTest.Viewer owner, OverheadTest.Viewer visitor,
+                                   ServerPlayer bot, TaskSlot slot, BlockPos root) {
         seq.thenExecute(() -> {
             prepare(owner, bot, root);
             bot.getInventory().setSelectedItem(new ItemStack(Items.IRON_PICKAXE));
@@ -360,12 +362,36 @@ public final class DeliveryTest {
                         if (player != owner.player && player.level().getServer().getPlayerList().getPlayer(player.getUUID()) == player)
                             player.connection.onDisconnect(new DisconnectionDetails(Component.literal("Test logout")));
                     });
+                    test.assertValueEqual(visitor.labels.size(), 1, "Missing visitor label before death");
+                    visitor.watched = visitor.labels.iterator().next();
                     die(test, owner.player);
                     test.assertFalse(CommandAccess.eligible(owner.player), "Dead owner retained command access");
                     test.assertTrue(manager.task(ID).isEmpty() && slot.active().isEmpty(), "Delivery still executable");
                 }).thenExecuteAfter(25, () -> {
                     test.assertValueEqual(bot.getInventory().countItem(Items.RAW_IRON), 1, "Toss after owner transition");
                     test.assertTrue(manager.isOnlineBody(bot), "Lost companion on death screen");
+                    test.assertTrue(manager.body(ID).isEmpty() && manager.task(ID).isEmpty()
+                            && manager.owner(ID).isEmpty(), "Death screen allowed control");
+                    test.assertTrue(owner.labels.isEmpty(), "Dead owner still received a label");
+                    test.assertValueEqual(visitor.labels, Set.of(visitor.watched),
+                            "Lost visitor label during owner death");
+                    test.assertTrue(visitor.text.startsWith("MB-Give\nHP ") && visitor.text.endsWith("\nStopped"),
+                            "Stale visitor label during owner death: " + visitor.text);
+                    bot.setInvisible(true);
+                    manager.updateDisplays();
+                    test.assertTrue(visitor.labels.isEmpty(), "Invisible companion exposed during owner death");
+                    bot.setInvisible(false);
+                    manager.updateDisplays();
+                    test.assertValueEqual(visitor.labels, Set.of(visitor.watched), "Visitor label after reveal");
+                    var whitelist = test.getLevel().getServer().getPlayerList().getWhiteList();
+                    var account = owner.player.nameAndId();
+                    try {
+                        whitelist.remove(account);
+                        manager.updateDisplays();
+                        test.assertTrue(visitor.labels.isEmpty(), "Retained label after owner access revoked");
+                    } finally {
+                        whitelist.add(new net.minecraft.server.players.UserWhiteListEntry(account));
+                    }
                     respawn(test, owner.player);
                 }).thenExecuteAfter(3, () -> {
                     var current = owner.player.connection.player;

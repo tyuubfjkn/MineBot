@@ -6,9 +6,12 @@ import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.LevelSettings;
 import net.minecraft.world.level.WorldDataConfiguration;
 import net.minecraft.world.level.gamerules.GameRules;
+import net.minecraft.world.level.storage.LevelResource;
 
 final class ProbeWorld {
     private ProbeWorld() {}
+
+    static String playerDataDirectory() { return LevelResource.PLAYER_DATA_DIR.id(); }
 
     static LevelSettings settings(String name, boolean cheats) {
         return settings(name, cheats, false);
