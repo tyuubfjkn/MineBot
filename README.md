@@ -2,32 +2,38 @@
 
 MineBot 是 Minecraft Java 版的 **Fabric 生存伙伴模组**。伙伴会饿、会受伤，用自己的工具和背包采铁、交货、搭短桥。世界端负责执行动作，想用自然语言下达任务时再接入模型。
 
-**此页介绍 MainBranch 的 [0.3.0](CHANGELOG.md)。** [公开下载页](https://github.com/tyuubfjkn/MineBot/releases)上的每个版本有自己的说明。使用 [0.2.0](https://github.com/tyuubfjkn/MineBot/tree/7300066607c481b51e01978145ed1d5703f5135a) 时请看对应说明，旧包没有本页的新版指令。升级前先退出游戏，备份整个世界、配置和原版模组。
+**[MineBot 0.4.0](https://github.com/tyuubfjkn/MineBot/releases/tag/v0.4.0-rc.1) 是预发布版，标签为 `v0.4.0-rc.1`。** 稳定版仍是 [0.2.0](https://github.com/tyuubfjkn/MineBot/releases/tag/v0.2.0)。本页指令适用于 0.4.0。从 0.3.0 升级前先退出游戏，备份同一时点的完整世界、配置和原模组。[更新记录](CHANGELOG.md) · [回退方法](docs/ops/rollback.md)
 
 目标游戏版本包括 **26.4、26.4.1、26.3、26.2、26.1.2 和 1.21.11**。每版单独构建，同版单人、局域网房主和独立服共用一份 JAR。按[兼容表](docs/testing/fabric-versions.md)选匹配的 Fabric Loader、Fabric API 和 Carpet。单机无需另开服务器或安装服主管理工具。
+
+预发布附件为 **6 个 Fabric JAR 和一份 `SHA256SUMS.txt`**。只选与游戏完整版本匹配的一个，例如 26.4 用 `minebot-0.4.0+mc26.4-fabric.jar`。按[核验步骤](docs/testing/fabric-versions.md#我该选哪个包)检查[文件摘要](docs/testing/survival-0.4.md#040-发行包校验值)，再把旧版移出所选实例的 `mods`。26.4 和 26.4.1 不能混用。
 
 ## 单人快速上手
 
 按[安装与试玩指南](docs/testing/singleplayer.md#安装与撤回)装好模组。先开一个新的生存世界，关闭作弊也可以。找一块安全的平地，按 `T` 逐条输入，等伙伴出现后再叫它跟随。
 
 ```text
-/minebot join MineBot
-/minebot follow MineBot
-/minebot status MineBot
-/minebot stop MineBot
+/minebot bot join MineBot
+/minebot command follow MineBot
+/minebot bot status MineBot
+/minebot command stop MineBot
 ```
 
-- **指令先写操作，再写对象。** 按 Tab 补全，用 `/minebot help` 查看入口。紧急时用 **`/minebot stop all`** 叫停自己的全部伙伴。
-- **已有伙伴**先用 `/minebot status` 看名单，再按当前名字 `join`。用 `/minebot rename MineBot Atlas` 改名后就用 Atlas 下令。伙伴离线时保留名字、背包和登记顺序。
-- **想用两位伙伴**，单机原房主用 `/minebot limit Alex 2`，把 Alex 换成自己的游戏名。等名额保存后用 `/minebot create Nova` 登记并排队上线。以后用 `/minebot join Nova` 叫回。每位玩家默认可登记 1 位，含离线成员。管理员可设置 0–255。调低时最早登记的优先，超额者停工冻结。调高后手动重新上线，旧任务不会自动重启。
+- **先选分组，再写操作和对象。** 按 Tab 看当前可用选项，`/minebot help command` 查固定动作。急停请用 **`/minebot stop all`** 或在 Esc → MineBot 里点「全部急停」。
+- **已有伙伴**先用 `/minebot bot status` 看名单，再按当前名字 `join`。已登记却没出现时，先看[失败原因](docs/testing/singleplayer.md#遇到问题)，无需再创建。用 `/minebot bot rename MineBot Atlas` 改名后就用 Atlas 下令。伙伴离线时保留名字、背包和登记顺序。
+- **想用两位伙伴**，单机原房主用 `/minebot admin limit Alex 2`，把 Alex 换成自己的游戏名。等名额保存后用 `/minebot bot create Nova` 登记并排队上线。以后用 `/minebot bot join Nova` 叫回。每位玩家默认可登记 1 位，含离线成员。管理员可设置 0–255。调低时最早登记的优先，超额者停工冻结。调高后手动重新上线，旧任务不会自动重启。
 
 ## 生存与分工
 
-头顶显示简短状态。缺食物、缺工具或背包满时，伙伴会私聊主人。普通死亡后，它会结束旧任务，按主人的有效出生点申请复活。床或下界重生锚有效时优先使用，锚会消耗一次充能。区块未加载或落脚点不安全时会等待。极限模式死亡不可复活。[查看状态、补给与安全规则](docs/survival-status.md)
+**你重生后不用重新召唤。** 死亡画面里活着的伙伴仍会受伤。同一连接重生且权限有效时，它保留身体、背包和生命。原本按固定指令跟随的伙伴近处走路，同维度相距至少 12 格才尝试安全传送。待命和急停保持，施工、交货和旧模型回复作废。
 
-- **固定指令**无需密钥。输入 `/minebot follow Atlas,Nova` 让两人跟随。单机施工先用 `/minebot work preview` 核对区域，再用 `/minebot work confirm` 授权 10 分钟。给伙伴合适的镐，对准可见矿脉，用 `/minebot mine Atlas,Nova iron 3`，两人合计最多挖三块。手动搭桥另需确认预览。
-- **AI 对话与任务**共用 `/minebot talk Atlas 把挖到的铁带给我` 这个入口。用 `/minebot model setup` 打开本机遮罩输入框，[按接入指南配置](docs/api-key.md)。请勿把密钥写进聊天或指令。模型可能把提问理解成任务，单纯查状态请用 `status`。
-- **模型调用可能计费**。共同任务共享决策。执行中默认每 10 秒发一次摘要，重要变化和任务续段可能提前触发。闲置时没有定时请求。世界端持续检查危险、权限和材料，危险时立即停手。AI 搭桥在已授权区域内通过现场检查后可以直接开工。
+**伙伴自己死亡**后，普通生存会在核验存档后自动复活并待命。有效床或下界重生锚优先，成功用锚只扣一格。双方都死亡时先等主人。落点暂时受阻就等待，极限死亡无法复活。[查看受伤提醒、补给与复活规则](docs/survival-status.md)
+
+头顶通常以保存的名字开头，随后显示生命、饥饿和动作。真人普通受击不会群发提醒。26.1.2 与 1.21.11 中，伙伴加入真实计分板队伍时保留队伍规则，可能看到原版内部名，详见[显示限制](docs/appearance.md#改名和恢复名字)。
+
+- **固定指令**无需密钥。输入 `/minebot command follow Atlas,Nova` 让两人跟随。单机施工先用 `/minebot config work preview` 核对区域，再用 `/minebot config work confirm` 授权 10 分钟。给伙伴合适的镐，对准可见矿脉，用 `/minebot command mine Atlas,Nova iron 3`，两人合计最多挖三块。手动搭桥另需确认预览。
+- **AI 对话与任务**共用 `/minebot talk Atlas 把挖到的铁带给我` 这个入口。用 `/minebot config model setup` 打开本机遮罩输入框，[按接入指南配置](docs/api-key.md)。请勿把密钥写进聊天或指令。模型可能把提问理解成任务，单纯查状态请用 `status`。
+- **模型调用可能计费**。连接测试、恢复 AI 任务也可能收费。共同任务共享决策。执行中默认每 10 秒发一次摘要，重要变化和任务续段可能提前触发。闲置时没有定时请求。世界端持续检查危险、权限和材料，危险时立即停手。AI 搭桥在已授权区域内通过现场检查后可以直接开工。
 
 ## 联机时谁能指挥
 
@@ -37,7 +43,7 @@ MineBot 是 Minecraft Java 版的 **Fabric 生存伙伴模组**。伙伴会饿�
 | 装有 MineBot 的独立服 | 按[独立服安装说明](docs/ops/install.md)绑定主人或授予创建权。名额、伙伴指挥、施工和模型权限分别检查。服务器允许时可用原版客户端下令 |
 | 未装 MineBot 的服务器 | 仅客户端装模组时可以照常游玩，无法创建或操作世界中的伙伴 |
 
-更多例子见[指令速查](docs/commands.md)。本轮的升级、复活、授权、模型和规模测试见 [A0–A6 验收记录](docs/testing/agent-0.3.md)。
+[指令速查](docs/commands.md)列有分组示例和旧写法兼容范围。本轮测试条件、复活用时和待验项见 [0.4.0 生存验收](docs/testing/survival-0.4.md)。
 
 ## 26.4 独立服历史验收记录
 
@@ -68,12 +74,12 @@ MineBot 是 Minecraft Java 版的 **Fabric 生存伙伴模组**。伙伴会饿�
 
 | 想了解什么 | 从这里开始 |
 | --- | --- |
-| 自己玩单人生存 | [指令与回退](docs/testing/singleplayer.md) · [26.4 验收记录](docs/testing/client-26.4.md) · [各版成品与限制](docs/testing/fabric-versions.md) |
+| 自己玩单人生存 | [指令与回退](docs/testing/singleplayer.md) · [生存验收](docs/testing/survival-0.4.md) · [各版成品与限制](docs/testing/fabric-versions.md) |
 | 准备测试服或撤回安装 | [安装步骤](docs/ops/install.md) · [依赖和校验值](THIRD_PARTY_NOTICES.md) · [停用和回退](docs/ops/rollback.md) |
 | 第一次带伙伴下矿 | [入门讲解](docs/MineBot-入门讲解.md) · [英文指令](docs/commands.md) |
 | 伙伴何时停手、提醒或求助 | [生存状态和三大定律](docs/survival-status.md) |
 | 名字、外观和模型接入 | [外观](docs/appearance.md) · [API Key](docs/api-key.md) |
-| 开发与验证 | [0.3.0 技术设计](docs/superpowers/specs/2026-12-28-minebot-agent-design.md) · [A0–A6 开发计划](docs/superpowers/plans/2026-12-28-minebot-a0-a6.md) · [多版本设计方案](docs/superpowers/specs/2026-12-27-fabric-client-multiversion-design.md) · [分阶段计划](docs/superpowers/plans/2026-12-25-minebot.md) · [开源项目调研](docs/2026-12-25-minebot-github-research.md) |
+| 开发与验证 | [0.4.0 生存设计](docs/superpowers/specs/2027-01-01-minebot-survival-design.md) · [实施计划](docs/superpowers/plans/2027-01-01-minebot-survival.md) · [0.3.0 技术设计](docs/superpowers/specs/2026-12-28-minebot-agent-design.md) · [A0–A6 开发计划](docs/superpowers/plans/2026-12-28-minebot-a0-a6.md) · [多版本设计方案](docs/superpowers/specs/2026-12-27-fabric-client-multiversion-design.md) · [分阶段计划](docs/superpowers/plans/2026-12-25-minebot.md) · [开源项目调研](docs/2026-12-25-minebot-github-research.md) |
 
 ## 参与开发
 

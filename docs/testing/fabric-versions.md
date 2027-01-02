@@ -1,10 +1,10 @@
-# MineBot 0.3.0 · Fabric 版本和验收范围
+# MineBot 0.4.0 · Fabric 版本和验收范围
 
-[单机上手](singleplayer.md) · [指令表](../commands.md) · [独立服安装](../ops/install.md) · [26.4 实测细节](client-26.4.md)
+[单机上手](singleplayer.md) · [指令表](../commands.md) · [独立服安装](../ops/install.md) · [0.4.0 实测与文件摘要](survival-0.4.md)
 
 ## 我该选哪个包
 
-在启动器里确认 **Minecraft Java 版的完整版本号**，选下表中对应的一行。每个实例只放一个 MineBot。文件名是 `minebot-0.3.0+mc<游戏版本>-fabric.jar`，例如 26.4 就用 `minebot-0.3.0+mc26.4-fabric.jar`。六个目标都用 **Fabric Loader 0.20.1**，在启动器里选择。Fabric API、Carpet 和 MineBot 放进该实例的 `mods` 目录。表内链接指向依赖发布位置。右侧锁文件列出完整版本、Carpet 文件名和校验值。
+在启动器里确认 **Minecraft Java 版的完整版本号**，选下表中对应的一行。[v0.4.0-rc.1 预发布](https://github.com/tyuubfjkn/MineBot/releases/tag/v0.4.0-rc.1) 对应包内版本 0.4.0，附件为六个 Fabric JAR 和 `SHA256SUMS.txt`。每个实例只放一个 MineBot。文件名是 `minebot-0.4.0+mc<游戏版本>-fabric.jar`，例如 26.4 就用 `minebot-0.4.0+mc26.4-fabric.jar`。六个目标都用 **Fabric Loader 0.20.1**，在启动器里选择。Fabric API、Carpet 和 MineBot 放进该实例的 `mods` 目录。表内链接指向依赖发布位置。右侧锁文件列出完整版本、Carpet 文件名和校验值。
 
 | Minecraft | 运行 Java | Fabric API | Carpet | 依赖锁 |
 | --- | ---: | --- | --- | --- |
@@ -17,7 +17,18 @@
 
 单人世界和局域网房主使用同一套依赖，原房主可以在关闭作弊时指挥伙伴。访问已安装 MineBot 的独立服时，[服主](../ops/install.md)负责配置绑定与自助创建权限，玩家客户端选装。在未安装模组的服务器上不会生成本地伙伴。
 
-**不要混用相邻版本。** 进入旧存档前，退出游戏并备份整个世界、伙伴数据、配置和原模组。把旧包移出 `mods` 再安装新包。退回 0.2.0 要[恢复同一时间点的完整备份](../ops/rollback.md)。不要用不同游戏版本交替打开同一个原始存档。
+在下载目录打开 PowerShell，按实际文件名执行下面两行。第一行是本机计算结果，第二行查同名文件的发布摘要。核对完整 64 位十六进制值，也可对照[0.4.0 发行包校验值](survival-0.4.md#040-发行包校验值)。Linux 可在同一目录用 `sha256sum` 核对所选文件。摘要不符或找不到对应行，先不要安装。
+
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath '.\minebot-0.4.0+mc26.4-fabric.jar' | Select-Object -ExpandProperty Hash
+Select-String -LiteralPath '.\SHA256SUMS.txt' -SimpleMatch 'minebot-0.4.0+mc26.4-fabric.jar'
+```
+
+**不要混用相邻版本。** 进入旧存档前，退出游戏并备份整个世界、伙伴数据、配置和原模组。把旧包移出 `mods` 再安装新包。退回 0.3.0 要[恢复同一时间点的完整备份](../ops/rollback.md)。不要用不同游戏版本交替打开同一个原始存档。
+
+## 0.4.0 验收范围
+
+六版均通过[构建、测试与验包](survival-0.4.md#构建与文件校验)。详见[复活用时](survival-0.4.md#伙伴死亡后多久能回来)、[客户端、迁移与联机](survival-0.4.md#客户端迁移与联机)和[测试局限](survival-0.4.md#环境和未测范围)。下方 0.3.0 和 0.2.0 的表格只对应当时的文件，不能用来核验 0.4.0。
 
 ## 0.3.0 实测结果
 
@@ -71,11 +82,12 @@
 默认使用 26.4。构建、单元测试和验包需要 JDK 25。运行 1.21.11 的游戏测试还要让 Gradle 找到 JDK 21，可用 `.\gradlew.bat -q javaToolchains` 查看。游戏本身使用表内的 Java 版本，无需启用预览特性。在 Windows PowerShell 中可运行下列命令。
 
 ```powershell
+$env:MINEBOT_SCALE_TEST = '1'
 .\gradlew.bat clean build :admin:test clientProbeJar runGameTest verifyDistribution --rerun-tasks
 .\gradlew.bat "-Ptarget=1.21.11" clean build :admin:test clientProbeJar runGameTest verifyDistribution --rerun-tasks
 ```
 
-其他版本把第二行的版本号换为目标即可。Linux 和 macOS 使用 `./gradlew`。26.4 的成品是 `build/libs/minebot.jar`，其他目标为 `targets/<版本>/build/libs/minebot.jar`。文件名相同，安装前请核对构建时的游戏版本和校验值。1.21.11 的发行包已经重映射到 Fabric 的 intermediary 命名空间。开发产物、测试用探针和管理工具都不能放进游戏的 `mods` 目录。
+其他版本把第二条 Gradle 命令中的版本号换为目标即可。Linux 和 macOS 使用 `./gradlew`。26.4 的成品是 `build/libs/minebot.jar`，其他目标为 `targets/<版本>/build/libs/minebot.jar`。文件名相同，安装前请核对构建时的游戏版本和校验值。1.21.11 的发行包已经重映射到 Fabric 的 intermediary 命名空间。开发产物、测试用探针和管理工具都不能放进游戏的 `mods` 目录。
 
 构建命令不会替你完成表中的全部客户端体验测试。请另按[发布检查表](../ops/release-checklist.md)用隔离实例验收发行包，并核对本次输出的摘要。
 

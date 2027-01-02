@@ -1,12 +1,14 @@
-# MineBot 0.3.0 · Linux 服主设置向导
+# MineBot 0.4.0 · Linux 服主设置向导
 
-独立服需要 `/minebot talk` 时，才在受信任的 Linux 管理终端使用这个工具。向导只保存服务商参数和密钥。游戏内权限、请求预算和施工区由服主另行设置。单机和局域网原房主请用 `/minebot model setup` 打开[本机窗口](../api-key.md#单机和局域网房主)。来访玩家无需输入密钥。
+独立服需要 `/minebot talk` 时，才在受信任的 Linux 管理终端使用这个工具。向导只保存服务商参数和密钥。游戏内权限、请求预算和施工区由服主另行设置。单机和局域网原房主请用 `/minebot config model setup` 打开[本机窗口](../api-key.md#单机和局域网房主)。来访玩家无需输入密钥。
 
 ## 构建和安装
 
 管理员向导使用系统目录 `/etc/minebot`。同一系统上使用该目录的实例共用服务地址和密钥。即使在另一个游戏目录下运行，轮换也会影响这些实例。练习时请跳到本页的[无特权演练](#无特权演练)，使用假密钥并跳过连接测试。
 
-项目根目录使用 JDK 25 执行 `./gradlew :admin:test :admin:distZip`。Windows 用 `.\gradlew.bat :admin:test :admin:distZip`。产物是 `admin/build/distributions/minebot-admin.zip`。**本地 0.3.0 候选包**的入口是 `minebot-admin/bin/minebot`，主程序为 `minebot-admin/lib/admin-0.3.0.jar`。ZIP 文件名不带版本号，核对本轮 SHA-256 及解压清单，勿套用 0.2.0 下载记录或把不同版本解压到同一目录。整个工具留在游戏实例之外，任何组件都不要放入 `mods`。随包提供 Google 开发的 Gson 2.15.0，采用 [Apache License 2.0](https://github.com/google/gson/blob/gson-parent-2.15.0/LICENSE)，许可文件为 `licenses/gson-LICENSE.txt`。
+0.4.0 的管理工具 ZIP 只从源码在本地构建，不随预发布的七个附件分发。
+
+项目根目录使用 JDK 25 执行 `./gradlew :admin:test :admin:distZip`。Windows 用 `.\gradlew.bat :admin:test :admin:distZip`。产物是 `admin/build/distributions/minebot-admin.zip`。**本地 0.4.0 候选包**的入口是 `minebot-admin/bin/minebot`，主程序为 `minebot-admin/lib/admin-0.4.0.jar`。ZIP 文件名不带版本号，核对本轮 SHA-256 及解压清单，勿套用 0.2.0 下载记录或把不同版本解压到同一目录。整个工具留在游戏实例之外，任何组件都不要放入 `mods`。随包提供 Google 开发的 Gson 2.15.0，采用 [Apache License 2.0](https://github.com/google/gson/blob/gson-parent-2.15.0/LICENSE)，许可文件为 `licenses/gson-LICENSE.txt`。
 
 下面是隔离测试机上的首次安装示例，请从源码根目录执行。若使用单独保存的本轮 ZIP，在 ZIP 所在目录执行，把下方解压命令换成 `sudo unzip minebot-admin.zip -d /opt`。先确认 `/usr/bin/java` 为 Java 25，专用服务组 `minebot` 已存在，只有运行游戏的低权限服务账号属于该组，服务进程已获得组权限。使用可信构建，先确认安装目标和链接名均未被占用，安装目录及上级目录只允许管理员修改。
 
@@ -33,7 +35,7 @@ sudo minebot setup
 
 1. 先按[安装步骤](install.md)配置玩家与伙伴。只练习向导时保持 `enableAI=false`。**`Configured, unverified` 仍可能计费。** 跳过向导测试后，游戏只要加载成功并获策略许可，就能发送模型请求。
 2. 在停服状态下按[策略示例](../api-key.md#允许谁使用模型)修改 `config/minebot/policy.json`。要启用时将 `enableAI` 设为 `true`，在 `allowedPlayers` 列出获准玩家 UUID，并把 `maxConcurrentRequests`、`dailyRequestLimit`、`maxOutputTokens` 都设为正整数。`administrators` 只授予模型状态查看权。`bots.json` 中的 `creators`、`limitAdministrators` 分别授予创建和名额管理权，各项独立。
-3. 重启后由 `administrators` 中的玩家在游戏内输入 `/minebot model status`，检查连接状态及每日额度信息。查询不发送请求，不能证明新的密钥已通过联网验证。当天还没有用量快照时可能显示 `Used unavailable · Remaining unavailable`，不要把它当作用量为零。独立服玩家不能用 `/minebot model setup`、`/minebot model test` 或 `/minebot model off` 设置、试连或关闭全服模型。停用时改回 `enableAI=false` 并重启。
+3. 重启后由 `administrators` 中的玩家在游戏内输入 `/minebot config model status`，检查连接状态及每日额度信息。查询不发送请求，不能证明新的密钥已通过联网验证。当天还没有用量快照时可能显示 `Used unavailable · Remaining unavailable`，不要把它当作用量为零。独立服玩家不能用 `/minebot config model setup`、`/minebot config model test` 或 `/minebot config model off` 设置、试连或关闭全服模型。停用时改回 `enableAI=false` 并重启。
 4. 仅在接受费用后使用 `/minebot talk MB-Scout 你有镐吗？`，把名字换成自己在线的伙伴。后续步骤、事件和定时反馈都可能再发请求。`/minebot stop all` 可停止自己的任务，已经发出的请求仍可能计费。全服共享实例目录下的 `minebot-data/usage.json`，按 UTC 日计数。不要用旧备份覆盖最新用量。
 
 ## 核对默认配置的权限
@@ -62,7 +64,7 @@ sudo stat -c '%a %U:%G %h %n' /etc/minebot /etc/minebot/provider.json /etc/mineb
 
 设置向导和游戏都要求 HTTP 200，正文是一个完整的 UTF-8 JSON 对象，各层都不能有重复字段。顶层的 `error` 必须省略或为 `null`。只看 `choices` 的第一项，`message.content` 必须是非空白字符串，`finish_reason` 可以省略，提供时必须是字符串 `"stop"`。截断、结束原因是数组或 `null`、正文同时包含错误信息，都会被拒绝。
 
-**两种测试的通过条件不同。** Linux 向导只检查上述回复结构，未要求文字恰好等于 `OK`。原房主的 `/minebot model test` 则请求 `{"decision":"reply","message":"OK"}`，`max_tokens` 为 32，还要能解析成合法的 `reply` 决策。游戏内测试发出后占一次本机会话额度。两种测试都可能收费，都无法验证实际任务中的动作、材料、权限和现场条件。
+**两种测试的通过条件不同。** Linux 向导只检查上述回复结构，未要求文字恰好等于 `OK`。原房主的 `/minebot config model test` 则请求 `{"decision":"reply","message":"OK"}`，`max_tokens` 为 32，还要能解析成合法的 `reply` 决策。游戏内测试发出后占一次本机会话额度。两种测试都可能收费，都无法验证实际任务中的动作、材料、权限和现场条件。
 
 ## 配对、回滚和异常中断
 

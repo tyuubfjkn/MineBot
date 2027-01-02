@@ -1,6 +1,6 @@
-# 在本机空白测试服安装 MineBot 0.3.0
+# 在本机空白测试服安装 MineBot 0.4.0
 
-**本文针对本地候选版。** 0.2.0 的下载包、校验值和验收记录只适用于旧版。先按[发布检查表](release-checklist.md)核对本次构建的游戏版本、检查结果和 SHA-256。找不到对应版本的合格产物时，先停在准备阶段。
+[v0.4.0-rc.1 预发布](https://github.com/tyuubfjkn/MineBot/releases/tag/v0.4.0-rc.1) 提供六个游戏版本各自的 JAR 和 `SHA256SUMS.txt`。按[版本表](../testing/fabric-versions.md#我该选哪个包)选一份，先核对文件名和完整摘要。自行构建请用[发布检查表](release-checklist.md)。0.2.0 仍为稳定版，旧版校验值只适用于对应旧包。
 
 独立服从一个全新的 Fabric 测试目录、一名正版玩家 A 和一名伙伴开始。首次只试跟随和急停，无需密钥、管理工具或施工区。勿连接正式服或打开在玩的存档。单人或局域网请看[房主指南](../testing/singleplayer.md)。三种环境使用同一游戏版本对应的 JAR，只有原房主能在单人和局域网中指挥伙伴。
 
@@ -19,9 +19,9 @@
 
 1. 在空目录放入匹配游戏和 Loader 的 [Fabric 专用服务端启动器](https://fabricmc.net/use/server/)，命名为 `fabric-server-launch.jar`。下文称它为测试服目录。在 `mods` 中各放一份对应的 [Fabric API 和 Carpet](../../THIRD_PARTY_NOTICES.md)。按锁文件核对版本和摘要。
 2. **安装 MineBot 前先留底。** 记录启动器、模组、配置、版本和 SHA-256。全新目录记下尚未生成世界和配置。要演练恢复，先按第 2 节只带基础依赖开服、正常停服，另存完整副本。
-3. 26.4 取 `build/libs/minebot.jar`，其他版本取 `targets/<游戏版本>/build/libs/minebot.jar`。复制到 `mods` 时可按 `minebot-0.3.0+mc<游戏版本>-fabric.jar` 命名，例如 `minebot-0.3.0+mc26.4-fabric.jar`，核对复制前后 SHA-256 一致。已有本轮同目标候选包时直接用这一份。不要复制开发包、探针、测试世界或 Linux 服主工具 `minebot-admin.zip`。
+3. 使用预发布包时直接取匹配的 JAR。若从源码构建，26.4 取 `build/libs/minebot.jar`，其他版本取 `targets/<游戏版本>/build/libs/minebot.jar`。复制到 `mods` 时可按 `minebot-0.4.0+mc<游戏版本>-fabric.jar` 命名，例如 `minebot-0.4.0+mc26.4-fabric.jar`，核对复制前后 SHA-256 一致。不要复制开发包、探针、测试世界或 Linux 服主工具 `minebot-admin.zip`。
 
-**每个实例只放一份匹配的 MineBot。** 更新前先正常停服或退出客户端，将旧包连同清单备份到实例外。替换后核对其他模组的摘要未变。改名无法转版，26.4 和 26.4.1 也需分别选包。换游戏版本另建空世界。升级演练仅用专门生成的 0.2.0 测试副本，先看[迁移和回退](rollback.md)。
+**每个实例只放一份匹配的 MineBot。** 更新前先正常停服或退出客户端，将旧包连同清单备份到实例外。替换后核对其他模组的摘要未变。改名无法转版，26.4 和 26.4.1 也需分别选包。换游戏版本另建空世界。升级演练仅用专门生成的 0.3.0 测试副本，先看[迁移和回退](rollback.md)。
 
 玩家从同版 Java 客户端进入“多人游戏”。服务器允许时可用同版原版客户端发令，画面按[原版客户端检查表](../testing/vanilla-clients.md)另验。需用 Esc 面板时，客户端也要安装匹配的 Fabric、Fabric API、Carpet 和 MineBot，服务端须支持该功能。只给客户端装模组无法在外部服务器生成伙伴。
 
@@ -80,28 +80,28 @@ java -jar fabric-server-launch.jar nogui
 
 ## 4. 看它跟上来，再喊停
 
-按第 2 节重启，A 在安全平地留出站位。**在游戏聊天框逐条输入，先写操作，再写名字。** 独立服的 `join` 只查已有登记，首次自助创建用 `create`。
+按第 2 节重启，A 在安全平地留出站位。**在游戏聊天框逐条输入，先写分组，再写操作和名字。** 独立服的 `join` 只查已有登记，首次自助创建用 `bot create`。需要帮助用 `/minebot help bot`。
 
 ```text
-/minebot limit
-/minebot create MB-Scout
-/minebot status MB-Scout
+/minebot bot status
+/minebot bot create MB-Scout
+/minebot bot status MB-Scout
 ```
 
-等登记保存并上线。自助创建时首次在主人附近寻找安全落脚点。若已登记但未上线，检查位置后用 `/minebot join MB-Scout` 重试。确认在线后输入 `/minebot follow MB-Scout`，沿平地走几格。它跟来时输入 `/minebot stop MB-Scout`，再走几格，确认不再跟随。最后用 `/minebot leave MB-Scout` 保存下线，输入 `/minebot status` 检查。
+等登记保存并上线。自助创建时首次在主人附近寻找安全落脚点。若已登记但未上线，检查位置后用 `/minebot bot join MB-Scout` 重试。确认在线后输入 `/minebot command follow MB-Scout`，沿平地走几格。它跟来时输入 `/minebot command stop MB-Scout`，再走几格，确认不再跟随。最后用 `/minebot bot leave MB-Scout` 保存下线，输入 `/minebot bot status` 检查。
 
-紧急时用 **`/minebot stop all`** 停止自己所有伙伴的任务。普通死亡仍会尝试复活，等待复活时用 `/minebot leave all` 可取消自动上线。极限死亡不会复活。更多操作见[指令速查](../commands.md)。
+紧急时用 **`/minebot stop all`** 停止自己所有伙伴的任务。普通死亡仍会尝试复活，等待复活时用 `/minebot bot leave all` 可取消自动上线。极限死亡不会复活。更多操作见[指令速查](../commands.md)。 主人死亡时存活伙伴留在原地，同一连接重生且权限有效时无需重新召唤。真断线、撤权或旁观会使伙伴保存下线。
 
 ## 5. 管理名额
 
-每个世界按玩家 UUID 计数，各维度共用，默认 1 位。在**服务端控制台**直接输入下列命令，把 Alex 换成 A 的唯一玩家名或服务器已知的玩家 UUID。每次调额后等待保存结果，再查询或创建。游戏内有玩家管理权限（`ADMINS` 或更高）或列在 `limitAdministrators` 的玩家在命令前加 `/`。普通玩家用 `/minebot limit` 查本人。
+每个世界按玩家 UUID 计数，各维度共用，默认 1 位。在**服务端控制台**直接输入下列命令，把 Alex 换成 A 的唯一玩家名或服务器已知的玩家 UUID。每次调额后等待保存结果，再查询或创建。游戏内有玩家管理权限（`ADMINS` 或更高）或列在 `limitAdministrators` 的玩家在命令前加 `/`。普通玩家用 `/minebot bot status` 查本人。
 
 | 控制台命令 | 效果 |
 | --- | --- |
-| `minebot limit Alex` | 查登记数、上限、超额冻结数和剩余名额 |
-| `minebot limit Alex 2` | 允许登记至 2 位。有创建权限且还有空位时，A 可用 `/minebot create Nova` |
-| `minebot limit Alex 0` | 冻结全部伙伴，禁止新增和自动上线，保留数据 |
-| `minebot limit Alex reset` | 清除覆盖，回到默认 1 位 |
+| `minebot admin limit Alex` | 查登记数、上限、超额冻结数和剩余名额 |
+| `minebot admin limit Alex 2` | 允许登记至 2 位。有创建权限且还有空位时，A 可用 `/minebot bot create Nova` |
+| `minebot admin limit Alex 0` | 冻结全部伙伴，禁止新增和自动上线，保留数据 |
+| `minebot admin limit Alex reset` | 清除覆盖，回到默认 1 位 |
 
 上限为 0–255 的整数。降额时优先保留最早登记的伙伴，超额者停工下线。离线、冻结、等待复活和极限死亡均占名额。调高后由主人用 `join` 叫回可用者，旧任务不会自动继续。控制台的 `minebot` 指令只能管理名额。调额不会增加服务端容量或模型预算。
 
@@ -112,7 +112,8 @@ java -jar fabric-server-launch.jar nogui
 | 没有 `/minebot` 或日志提示 `MineBot disabled` | 核对实例、依赖、JSON 格式和世界档案。缺少 `bots.json` 时仍可能有指令且日志没有此报错 |
 | `Companions unavailable. Check the world registration.` | 等待载入。若持续出现，停服检查 `config/minebot/bots.json` 的位置、文件后缀、必填的 `bots` 数组和世界记录 |
 | 拒绝创建或找不到伙伴 | 核对正版验证、白名单、封禁、UUID、创建权限和名额。改名后按当前昵称发令 |
+| `Limit not saved` | 原上限仍有效。查存储空间、目录写权限和文件占用，保留异常文件供排查。管理员用 `minebot admin limit Alex` 确认名额。降额时已下线的伙伴，由主人用 `/minebot bot join Nova` 按当前昵称手动召回 |
 | 拒绝上线 | 靠近营地或上次离线位置加载区块，移开占位者。若身份冲突、存档异常或保存失败，按[回退步骤](rollback.md)保留现场 |
-| 可以跟随，无法施工 | 用 `/minebot work status` 检查脚下位置。按[施工区说明](../testing/work-zone.md)由服主配置小块空地。空施工区拒绝改方块，主人和伙伴均须为无 OP 的生存玩家 |
+| 可以跟随，无法施工 | 用 `/minebot config work status` 检查脚下位置。按[施工区说明](../testing/work-zone.md)由服主配置小块空地。空施工区拒绝改方块，主人和伙伴均须为无 OP 的生存玩家 |
 
 需要 `/minebot talk` 时再读[设置工具](setup.md)和[模型费用](../api-key.md)。同一 Linux 系统上的实例可能共用 `/etc/minebot`。即使显示 `Configured, unverified`，策略放行后也可能产生费用。练习向导时保持 `enableAI=false`，只用[普通用户临时目录](setup.md#无特权演练)和假输入，跳过联网测试。

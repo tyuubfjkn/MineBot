@@ -1,6 +1,6 @@
 # 给伙伴划一块可施工的地方
 
-**本页主要面向独立服。** 0.3.0 单人和局域网原房主使用 `/minebot work preview`、`/minebot work confirm`，范围与当时的角色名单绑定，10 分钟后过期。新登记或解冻的角色需要新授权。撤销用 `/minebot work off`。旧记录里的 `/ai` 固定操作请改用[新版指令](../commands.md)。
+**本页主要面向独立服。** 0.4.0 单人和局域网原房主使用 `/minebot config work preview`、`/minebot config work confirm`，范围与当时的角色名单绑定，10 分钟后过期。主人死亡会撤销授权，重生后重新预览并确认。新登记或解冻的角色也需要新授权。手动搭桥的预览还要单独用 `/minebot command confirm Atlas` 确认。撤销用 `/minebot config work off`。旧记录里的 `/ai` 固定操作请改用[新版指令](../commands.md)。
 
 **默认不允许改方块。** 先在[隔离测试世界](first-join.md)验证伙伴能上线、跟随和停步。服主准备好矿场后，再为这个世界划出一小块可以施工的范围。跟随和查询状态无需开放施工区。
 
@@ -49,7 +49,7 @@
 
 **伙伴不能靠冰霜行者铺路。** 受 MineBot 管理的角色穿着带有原版冰霜行者附魔的靴子时，走过水边不会把水冻成冰。靴子仍能防止岩浆块烫伤。普通玩家和未受管理的 Carpet 假人仍可冻水。其他模组的附魔能否改变方块，需要单独验证。
 
-想关闭施工时，先用 `/ai all {stop}` 停下自己名下的伙伴。在关服状态下把允许区改回空数组，重新启动隔离服。保留[默认配置示例](../../src/main/resources/examples/policy.json)方便对照。
+想关闭施工时，先用 `/minebot stop all` 停下自己名下的伙伴。在关服状态下把允许区改回空数组，重新启动隔离服。保留[默认配置示例](../../src/main/resources/examples/policy.json)方便对照。
 
 ## T09 测试记录
 
