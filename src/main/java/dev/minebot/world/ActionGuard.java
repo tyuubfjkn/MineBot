@@ -9,6 +9,7 @@ import dev.minebot.task.Ticket;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -324,6 +325,30 @@ public final class ActionGuard {
         sessions.body(id).ifPresent(ActionDriver::release);
     }
 
+    /** Same-level move only. Input release can invoke callbacks, so verify the live actors afterwards. */
+    public boolean catchUp(Ticket ticket, ServerPlayer bot, ServerPlayer owner, BlockPos feet) {
+        var reservations = sessions.reservations();
+        if (!WorldWatch.landing(bot, feet) || !reservations.enter(ticket, List.of(feet))) return false;
+        try {
+            if (!reservations.step(ticket, feet) || !WorldWatch.landing(bot, feet)
+                    || !WorldWatch.together(bot, owner) || bot.distanceToSqr(owner) < 144
+                    || bot.isPassenger() || bot.isVehicle() || bot.isSleeping()
+                    || owner.isPassenger() || owner.isVehicle()
+                    || sessions.owner(ticket.bot()).orElse(null) != owner
+                    || sessions.body(ticket.bot()).orElse(null) != bot
+                    || sessions.task(ticket.bot()).filter(slot -> slot.isCurrent(ticket)
+                            && slot.continuousFollow() && !slot.held()).isEmpty()) return false;
+            var target = Vec3.atBottomCenterOf(feet);
+            if (target.distanceToSqr(owner.position()) > 16) return false;
+            bot.teleportTo(target.x, target.y, target.z);
+            bot.setDeltaMovement(Vec3.ZERO);
+            bot.resetFallDistance();
+            return true;
+        } finally {
+            reservations.leavePassage(ticket);
+        }
+    }
+
     public void tick(BotId id) {
         if (sessions.state(id) != SessionManager.State.ONLINE) return;
         monitor(id);
@@ -557,7 +582,7 @@ public final class ActionGuard {
         return null;
     }
 
-    private static boolean occupied(ServerPlayer bot, AABB area, Predicate<Entity> intersects) {
+    static boolean occupied(ServerPlayer bot, AABB area, Predicate<Entity> intersects) {
         var found = new ArrayList<Entity>(1);
         bot.level().getEntities(EntityTypeTest.forClass(Entity.class), area,
                 entity -> entity != bot && entity.isAlive() && !entity.isSpectator()

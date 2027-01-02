@@ -21,21 +21,183 @@ import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.network.DisconnectionDetails;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ServerboundClientCommandPacket;
+import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.gamerules.GameRules;
+import net.minecraft.world.level.storage.LevelData;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
 
 public final class FollowTest {
+    private static final BotId PET = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000090"));
     private static final BotId ID = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000088"));
     private final Map<BlockPos, BlockState> course = new HashMap<>();
     private BlockPos start;
     private OverheadTest.Viewer owner;
     private SessionManager manager;
     private String name;
+
+    @GameTest(environment = "minebot-gametest:companion_follow", maxTicks = 500)
+    public void catchUpOnFootAndAfterRespawn(GameTestHelper test) throws ReflectiveOperationException {
+        name = "MB-Trail";
+        start = test.absolutePos(new BlockPos(1, 43, 2));
+        for (int x = 0; x <= 14; x++)
+            test.getLevel().setBlockAndUpdate(start.east(x).below(), Blocks.STONE.defaultBlockState());
+        join(test, PET, "00000000-0000-8000-8000-000000000090", start.east(12), () -> {
+            var bot = manager.body(PET).orElseThrow();
+            var slot = manager.task(PET).orElseThrow();
+            var origin = Vec3.atBottomCenterOf(start);
+            bot.snapTo(origin, 0, 0);
+            bot.setOnGround(true);
+            for (String order : List.of("retreat", "return")) {
+                command(test, order);
+                manager.runner().tick(PET);
+                test.assertValueEqual(bot.position(), origin, "Teleported on " + order);
+            }
+            var indirect = slot.begin(UUID.randomUUID());
+            test.assertTrue(slot.accept(indirect, List.of(new Step("follow", "owner", 0))), "Indirect follow");
+            var walk = new FollowTask(manager);
+            walk.tick(indirect, owner.player, false);
+            test.assertValueEqual(bot.position(), origin, "Indirect follow teleported");
+            command(test, "follow");
+            var ticket = slot.active().orElseThrow();
+            walk.walkTo(ticket, owner.player, start.east(12));
+            test.assertValueEqual(bot.position(), origin, "Fixed stance teleported");
+            owner.player.snapTo(origin.add(11.9, 0, 0), 0, 0);
+            manager.runner().tick(PET);
+            test.assertValueEqual(bot.position(), origin, "Teleported at 11.9 blocks");
+            moveOwner(12);
+            bot.setDeltaMovement(0.15, -0.4, 0);
+            bot.fallDistance = 5;
+            manager.runner().tick(PET);
+            test.assertTrue(bot.distanceToSqr(owner.player) <= 16 && slot.isCurrent(ticket),
+                    "No immediate catch-up at 144 squared distance");
+            test.assertTrue(bot.getDeltaMovement().equals(Vec3.ZERO) && bot.fallDistance == 0 && bot.zza == 0,
+                    "Old movement survived catch-up");
+            bot.snapTo(origin, 0, 0);
+            command(test, "wait");
+            test.assertValueEqual(walk.tick(ticket, owner.player, false).state(), State.CANCELLED, "Wait failed");
+            command(test, "follow");
+            ticket = slot.active().orElseThrow();
+            command(test, "stop");
+            test.assertValueEqual(walk.tick(ticket, owner.player, false).state(), State.CANCELLED, "Stop failed");
+            command(test, "follow");
+            ticket = slot.active().orElseThrow();
+            slot.interrupt("unsafe movement");
+            test.assertValueEqual(walk.tick(ticket, owner.player, false).state(), State.CANCELLED, "Interrupted follow");
+            test.assertValueEqual(bot.position(), origin, "Stale movement displaced a held companion");
+            blockedLanding(test, bot, origin);
+        });
+    }
+
+    private void blockedLanding(GameTestHelper test, ServerPlayer bot, Vec3 origin) {
+        var level = test.getLevel();
+        var island = start.east(24);
+        var landing = island.east(2);
+        level.setBlockAndUpdate(island.below(), Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(landing.below(), Blocks.STONE.defaultBlockState());
+        moveOwner(24);
+        command(test, "follow");
+        var ticket = manager.task(PET).orElseThrow().active().orElseThrow();
+        var cow = test.spawnWithNoFreeWill(GameTestApi.cow(), 1, 43, 2);
+        cow.snapTo(Vec3.atBottomCenterOf(landing), 0, 0);
+        owner.literals.clear();
+        for (int i = 0; i < 3; i++) manager.runner().tick(PET);
+        test.assertValueEqual(bot.position(), origin, "Occupied landing");
+        test.assertValueEqual(owner.literals.size(), 1, "Missing or repeated obstruction");
+        cow.snapTo(origin, 0, 0);
+        test.assertTrue(bot.startRiding(cow), "Rider setup");
+        // Alternate the owner column so every case runs a fresh search within this tick.
+        level.setBlockAndUpdate(island.below(), Blocks.AIR.defaultBlockState());
+        moveOwner(25);
+        manager.runner().tick(PET);
+        test.assertTrue(bot.isPassenger() && bot.distanceToSqr(owner.player) >= 144, "Teleported a rider");
+        bot.stopRiding();
+        cow.discard();
+        bot.snapTo(origin, 0, 0);
+        level.setBlockAndUpdate(landing, Blocks.LAVA.defaultBlockState());
+        moveOwner(23);
+        manager.runner().tick(PET);
+        test.assertValueEqual(bot.position(), origin, "Lava landing");
+        level.setBlockAndUpdate(landing, Blocks.AIR.defaultBlockState());
+        level.setBlockAndUpdate(landing.above(), Blocks.STONE.defaultBlockState());
+        moveOwner(24);
+        manager.runner().tick(PET);
+        test.assertValueEqual(bot.position(), origin, "Blocked headroom");
+        level.setBlockAndUpdate(landing.above(), Blocks.AIR.defaultBlockState());
+        level.setBlockAndUpdate(landing.below(), Blocks.SAND.defaultBlockState());
+        moveOwner(23);
+        manager.runner().tick(PET);
+        test.assertValueEqual(bot.position(), origin, "Unsupported sand landing");
+        level.setBlockAndUpdate(landing.below(2), Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(landing.above(2), Blocks.SAND.defaultBlockState());
+        moveOwner(24);
+        manager.runner().tick(PET);
+        test.assertValueEqual(bot.position(), origin, "Unstable ceiling");
+        level.setBlockAndUpdate(landing.above(2), Blocks.AIR.defaultBlockState());
+        level.setBlockAndUpdate(island.below(), Blocks.STONE.defaultBlockState());
+        var remote = start.east(1000000);
+        test.assertFalse(level.isLoaded(remote), "Unexpectedly loaded fixture");
+        moveOwner(1000000);
+        manager.runner().tick(PET);
+        test.assertTrue(!level.isLoaded(remote) && bot.position().equals(origin), "Forced unloaded terrain");
+        moveOwner(24);
+        level.setBlockAndUpdate(landing, Blocks.STONE.defaultBlockState());
+        level.setBlockAndUpdate(landing.above(), Blocks.STONE.defaultBlockState());
+        manager.runner().tick(PET);
+        test.assertValueEqual(bot.position(), origin, "Blocked landing after return");
+        level.setBlockAndUpdate(landing, Blocks.AIR.defaultBlockState());
+        level.setBlockAndUpdate(landing.above(), Blocks.AIR.defaultBlockState());
+        owner.fixture.defer(() -> {
+            var current = owner.player.connection.player;
+            if (current != owner.player && level.getServer().getPlayerList().getPlayer(current.getUUID()) == current)
+                current.connection.onDisconnect(new DisconnectionDetails(Component.literal("Test logout")));
+        });
+        test.startSequence().thenExecuteAfter(7, () -> {
+                    test.assertTrue(bot.blockPosition().equals(landing)
+                            && manager.task(PET).orElseThrow().isCurrent(ticket),
+                            "Cleared landing did not resume the original follow");
+                    manager.onTransition(owner.player, "changed dimension");
+                    test.assertTrue(manager.task(PET).orElseThrow().followPending(), "Dimension change forgot follow");
+                })
+                .thenExecuteAfter(2, () -> respawnAt(test, bot, 11.9))
+                .thenWaitUntil(() -> test.assertTrue(bot.getX() > origin.x + 0.05, "Respawn did not resume walking"))
+                .thenExecute(() -> {
+                    test.assertTrue(manager.task(PET).orElseThrow().continuousFollow()
+                            && bot.position().distanceTo(origin) < 1, "Respawn at 11.9 did not walk");
+                    respawnAt(test, bot, 12);
+                }).thenExecuteAfter(2, () -> {
+                    var current = owner.player.connection.player;
+                    test.assertTrue(manager.owner(PET).orElseThrow() == current && manager.body(PET).orElseThrow() == bot
+                            && bot.distanceToSqr(current) <= 16 && manager.task(PET).orElseThrow().continuousFollow(),
+                            "No prompt catch-up after respawn at exactly 12");
+                }).thenSucceed();
+    }
+
+    private void respawnAt(GameTestHelper test, ServerPlayer bot, double gap) {
+        var old = owner.player.connection.player;
+        old.setRespawnPosition(new ServerPlayer.RespawnConfig(
+                LevelData.RespawnData.of(old.level().dimension(), start.east(12), 0, 0), true), false);
+        test.assertTrue(old.hurtServer(old.level(), old.damageSources().genericKill(), Float.MAX_VALUE), "Death");
+        old.connection.handleClientCommand(new ServerboundClientCommandPacket(
+                ServerboundClientCommandPacket.Action.PERFORM_RESPAWN));
+        old.connection.handleAcceptPlayerLoad(new ServerboundPlayerLoadedPacket());
+        var current = old.connection.player;
+        test.assertTrue(old != current && current.isAlive(), "No owner replacement");
+        var origin = Vec3.atBottomCenterOf(start);
+        current.snapTo(origin.add(gap, 0, 0), 0, 0);
+        current.setOnGround(true);
+        bot.snapTo(origin, 0, 0);
+        bot.setDeltaMovement(Vec3.ZERO);
+        bot.setOnGround(true);
+    }
 
     @GameTest(environment = "minebot-gametest:navigation", maxTicks = 9000)
     public void rerouteWithoutDigging(GameTestHelper test) throws ReflectiveOperationException {
@@ -175,8 +337,12 @@ public final class FollowTest {
         });
         owner.fixture.whenActive(test, loaded, sessions -> {
             manager = sessions;
-            owner.fixture.joinActive(id);
-            test.startSequence().thenWaitUntil(() -> test.assertTrue(manager.body(id).isPresent(), "Joining"))
+            var setup = id.equals(PET)
+                    ? owner.fixture.loadCourse(test, start.offset(-1, 0, -1), start.offset(29, 0, 1))
+                    : test.startSequence();
+            setup.thenExecute(() -> owner.fixture.joinActive(id))
+                    .thenWaitUntil(() -> test.assertTrue(manager.body(id).isPresent(),
+                            "Joining " + name + " " + manager.state(id) + " " + owner.message))
                     .thenExecuteAfter(5, ready);
         });
     }
@@ -204,13 +370,14 @@ public final class FollowTest {
             var check = after.getAndSet(null);
             if (check != null) check.run();
         });
-        command(test, "follow");
+        // Exercise the complete walking controller even when the target moves 100 blocks away.
+        command(test, "retreat");
         test.runAfterDelay(2, () -> {
             test.assertTrue(Double.valueOf(0).equals(displacement.get()),
                     "Late obstruction, moved " + displacement.get());
             level.setBlockAndUpdate(start.east(), Blocks.AIR.defaultBlockState());
             level.setBlockAndUpdate(start.east().above(), Blocks.AIR.defaultBlockState());
-            command(test, "follow");
+            command(test, "retreat");
             traverse(test, 0, 0);
         });
     }
@@ -249,7 +416,7 @@ public final class FollowTest {
             command(test, "stop");
             test.assertTrue(!slot.isCurrent(ticket) && bot.zza == 0, "Stop did not release");
         }
-        if (arrivals == 0 && ticks == 65) command(test, "follow");
+        if (arrivals == 0 && ticks == 65) command(test, "retreat");
         if (ticks > 65 && bot.distanceToSqr(owner.player) <= 16 && bot.onGround()) {
             if (arrivals == 4 && slot.outcome().state() == State.DONE) {
                 int changedBlocks = (int) course.entrySet().stream()

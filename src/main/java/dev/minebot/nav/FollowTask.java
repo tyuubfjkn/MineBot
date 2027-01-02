@@ -8,9 +8,11 @@ import dev.minebot.task.Ticket;
 import dev.minebot.world.WorldWatch;
 import java.util.ArrayDeque;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.function.LongSupplier;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.level.ServerLevel;
@@ -39,6 +41,9 @@ public final class FollowTask {
     private long stalledMillis;
     private long longestInterval;
     private long secondLongestInterval;
+    private String waiting;
+    private BlockPos checked;
+    private int retryAt;
 
     public FollowTask(SessionManager sessions) {
         this(sessions, () -> System.nanoTime() / 1_000_000);
@@ -61,12 +66,19 @@ public final class FollowTask {
         obstacles.clear();
         search = null;
         destination = null;
+        waiting = null;
+        checked = null;
     }
 
     public Outcome tick(Ticket t, ServerPlayer owner, boolean once) {
         var slot = sessions.task(t.bot()).orElse(null);
         if (slot == null || !slot.isCurrent(t) || sessions.owner(t.bot()).orElse(null) != owner) return CANCELLED;
         var bot = sessions.body(t.bot()).orElseThrow();
+        if (!once && slot.continuousFollow()) {
+            if (owner.level() != bot.level() || bot.distanceToSqr(owner) >= 144)
+                return catchUp(t, owner, bot);
+            if (waiting != null) clear();
+        }
         var result = advance(t, owner, bot, owner.blockPosition(), true);
         if (result == ARRIVED && !once) return slot.outcome();
         if ((result == ARRIVED || result == BLOCKED) && slot.finish(t, result.state(), result.reason())) {
@@ -74,6 +86,45 @@ public final class FollowTask {
             owner.sendSystemMessage(Component.literal(name + " · " + result.reason() + "."));
         }
         return result;
+    }
+
+    private Outcome catchUp(Ticket t, ServerPlayer owner, ServerPlayer bot) {
+        if (waiting == null || !t.equals(ticket)) {
+            clear();
+            sessions.guard().release(t);
+            if (sessions.task(t.bot()).filter(slot -> slot.isCurrent(t)).isEmpty()) return CANCELLED;
+            ticket = t;
+        }
+        var slot = sessions.task(t.bot()).orElseThrow();
+        String reason;
+        if (owner.level() != bot.level()) reason = "Waiting for you in the same dimension.";
+        else if (bot.isPassenger() || bot.isVehicle() || bot.isSleeping() || owner.isPassenger() || owner.isVehicle())
+            reason = "Waiting to catch up on foot.";
+        else {
+            var center = owner.blockPosition();
+            if (center.equals(checked) && bot.tickCount < retryAt) return slot.outcome();
+            checked = center;
+            retryAt = bot.tickCount + 5;
+            for (var column : BlockPos.spiralAround(center, 3, Direction.EAST, Direction.SOUTH)) {
+                if (column.equals(center)) continue;
+                for (int dy : List.of(0, 1, -1)) {
+                    var feet = column.above(dy);
+                    if (Vec3.atBottomCenterOf(feet).distanceToSqr(owner.position()) > 16) continue;
+                    if (!sessions.guard().catchUp(t, bot, owner, feet)) continue;
+                    clear();
+                    slot.action(t);
+                    return slot.outcome();
+                }
+            }
+            reason = "Waiting for a safe, unoccupied landing on loaded ground.";
+        }
+        if (!slot.isCurrent(t) || sessions.owner(t.bot()).orElse(null) != owner) return CANCELLED;
+        if (!reason.equals(waiting)) {
+            waiting = reason;
+            var name = sessions.registry().displayName(owner.getUUID(), t.bot());
+            owner.sendSystemMessage(Component.literal(name + " · " + reason));
+        }
+        return slot.outcome();
     }
 
     /** Move to a fixed stance for a skill. Its caller retains responsibility for ending the step. */

@@ -14,9 +14,11 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Pose;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
@@ -64,6 +66,33 @@ public final class WorldWatch {
     public static boolean supported(ServerLevel level, BlockPos feet) {
         var pos = feet.below();
         return loaded(level, new AABB(pos)) && level.getBlockState(pos).isFaceSturdy(level, pos, Direction.UP);
+    }
+
+    /** A fresh standing volume, including headroom even if the traveller is currently crouching. */
+    static boolean landing(ServerPlayer bot, BlockPos feet) {
+        var level = bot.level();
+        var box = bot.getDimensions(Pose.STANDING).makeBoundingBox(Vec3.atBottomCenterOf(feet));
+        if (!loaded(level, box.expandTowards(0, -1, 0).expandTowards(0, 4, 0))) return false;
+        var floor = feet.below();
+        var state = level.getBlockState(floor);
+        if (hazardous(state) || !state.isCollisionShapeFullBlock(level, floor)
+                || !state.isFaceSturdy(level, floor, Direction.UP)) return false;
+        // Sand can still be a solid cube while its first gravity tick is pending.
+        for (int depth = 1; state.getBlock() instanceof FallingBlock; depth++) {
+            if (depth > 8 || !level.isInWorldBounds(floor.below(depth))) return false;
+            state = level.getBlockState(floor.below(depth));
+            if (FallingBlock.isFree(state)) return false;
+        }
+        for (var pos : BlockPos.betweenClosed(box.deflate(1e-6)))
+            if (hazardous(level.getBlockState(pos))) return false;
+        // Inspect the open column before a falling block has become an entity, too.
+        for (int dy = 2; dy < 2 + LocalSafety.COLUMN; dy++) {
+            var above = level.getBlockState(feet.above(dy));
+            if (above.getBlock() instanceof FallingBlock) return false;
+            if (!FallingBlock.isFree(above)) break;
+        }
+        return level.noCollision(bot, box) && !LocalSafety.falling(bot, box)
+                && !ActionGuard.occupied(bot, box, entity -> true);
     }
 
     /** Only for a first local admission. Stay within four blocks of the owner's actual feet. */

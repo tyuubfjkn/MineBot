@@ -439,7 +439,29 @@ public final class ReservationTest {
                     }
                     sessions.watch().forget(MINER);
                     sessions.watch().forget(NOVA);
-                }).thenExecuteAfter(3, () -> command("all {follow}", 1))
+                }).thenExecuteAfter(3, () -> {
+                    command("all {follow}", 1);
+                    var target = camp.south(11);
+                    var mine = first.active().orElseThrow();
+                    var other = second.active().orElseThrow();
+                    var claims = sessions.reservations();
+                    test.assertTrue(claims.enter(other, List.of(target)), "Reserve passage");
+                    test.assertFalse(sessions.guard().catchUp(mine, lead, owner.player, target), "Occupied passage");
+                    claims.leavePassage(other);
+                    test.assertTrue(claims.step(other, target), "Reserve step");
+                    test.assertFalse(sessions.guard().catchUp(mine, lead, owner.player, target), "Occupied step");
+                    sessions.runner().tick(MINER);
+                    sessions.runner().tick(NOVA);
+                    test.assertTrue(lead.distanceToSqr(owner.player) <= 16 && mate.distanceToSqr(owner.player) <= 16
+                            && !lead.getBoundingBox().intersects(mate.getBoundingBox()), "Shared catch-up landing");
+                    // Reset to the mouths and actually walk the full passage.
+                    command("all {stop}", 1);
+                    lead.snapTo(Vec3.atBottomCenterOf(camp), 0, 0);
+                    mate.snapTo(Vec3.atBottomCenterOf(camp.east(2)), 0, 0);
+                    sessions.watch().forget(MINER);
+                    sessions.watch().forget(NOVA);
+                    command("all {retreat}", 1);
+                })
                 .thenWaitUntil(() -> test.assertTrue(lead.distanceToSqr(owner.player) <= 16
                         && mate.distanceToSqr(owner.player) <= 16,
                         "Narrow passage " + first.status() + lead.position() + second.status() + mate.position()))
@@ -533,8 +555,8 @@ public final class ReservationTest {
                         .thenWaitUntil(() -> test.assertTrue(sessions.body(southbound).isPresent(), "Joining southbound"))
                         .thenExecuteAfter(3, () -> {
                             sessions.body(northbound).orElseThrow().setYRot(180);
-                            test.assertValueEqual(AiCommand.dispatch(south.player, "MB-South {follow}"), 1, south.message);
-                            command("MB-North {follow}", 1);
+                            test.assertValueEqual(AiCommand.dispatch(south.player, "MB-South {retreat}"), 1, south.message);
+                            command("MB-North {retreat}", 1);
                         }).thenWaitUntil(() -> {
                             var first = sessions.body(northbound).orElseThrow();
                             var second = sessions.body(southbound).orElseThrow();
@@ -555,7 +577,7 @@ public final class ReservationTest {
                             command("MB-North {wait}", 1);
                             south.literals.clear();
                         }).thenExecuteAfter(4, () ->
-                                test.assertValueEqual(AiCommand.dispatch(south.player, "MB-South {follow}"), 1, south.message))
+                                test.assertValueEqual(AiCommand.dispatch(south.player, "MB-South {retreat}"), 1, south.message))
                         .thenWaitUntil(() -> test.assertValueEqual(sessions.task(southbound).orElseThrow().outcome().state(),
                                 State.BLOCKED, "Repeated partial path did not time out"))
                         .thenExecute(() -> {

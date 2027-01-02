@@ -124,6 +124,7 @@ public final class SessionManager {
         final ServerGamePacketListenerImpl connection;
         ServerPlayer owner;
         OwnerState ownerState = OwnerState.ACTIVE;
+        boolean reportedSeparation;
         final Needs needs = new Needs(() -> System.nanoTime() / 1_000_000);
         Needs.Notice notice = Needs.Notice.NONE;
         State state = State.JOINING;
@@ -594,7 +595,8 @@ public final class SessionManager {
                 continue;
             }
             // Capture direct follow before cancelling the conversation or revoking the local permit.
-            boolean follow = death && (session.task.continuousFollow() || session.task.followPending());
+            boolean follow = (death || session.owner == player && reason.equals("changed dimension"))
+                    && (session.task.continuousFollow() || session.task.followPending());
             if (death) session.ownerState = OwnerState.DEAD;
             agents.cancel(id);
             if (session.player == player) overhead.remove(id);
@@ -806,6 +808,12 @@ public final class SessionManager {
             else if (session.state == State.JOINING) session.attempt.tick();
             else if (session.state == State.ONLINE && !session.restore.died() && session.ownerState == OwnerState.ACTIVE) {
                 guard.tick(id);
+                boolean separated = session.task.followPending() && session.owner.level() != session.player.level();
+                if (separated && !session.reportedSeparation) {
+                    var name = registry().displayName(session.binding.owner(), id);
+                    session.owner.sendSystemMessage(Component.literal(name + " · Waiting for you in my dimension."));
+                }
+                session.reportedSeparation = separated;
                 if (session.task.followPending() && !agents.suspended(id) && guard.safeToResume(id)) {
                     try {
                         runner.issue(session.binding.owner(), id, new Step("follow", "owner", 0));

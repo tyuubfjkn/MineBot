@@ -1,0 +1,10 @@
+{
+  "type": "minecraft:all_of",
+  "definitions": [
+    "minecraft:default",
+    {
+      "type": "minecraft:game_rules",
+      "rules": { "minecraft:spawn_mobs": false }
+    }
+  ]
+}

@@ -63,13 +63,13 @@ public final class PreviewProbe implements ClientModInitializer {
         INDIRECT, CANCEL, DUPLICATE, DAMAGE, DEATH, RESPAWN, KEEP_DEATH, KEEP_RESPAWN, RETURN_B, STATUS_B,
         STAND_NEAR, AIM, ACTIVE_TASK, BEFORE_LAN, LAN_STATUS, REAUTHORIZE, OLD_CONFIRM, FRESH_FOLLOW, FRESH_STATUS,
         VISIT, VISIT_STATUS, COLLISION, CONFLICT_JOIN, GUEST_GONE, RECOVER, RECOVER_JOIN,
-        AIR, NO_FLOOR, CLEARING, PORTAL_FOLLOW, PORTAL_DENIED, HOST_DEATH, HOST_RESPAWN,
+        AIR, NO_FLOOR, CLEARING, PORTAL_FOLLOW, PORTAL_DENIED, CATCH_UP, HOST_DEATH, HOST_RESPAWN,
         NETHER, DIMENSION_CHECK, BACK, BACK_REJOIN
     }
 
     private enum Fixture {
         MOVE_HOST, SEED, DAMAGE, KILL, KEEP_KILL, STAND_NEAR, ALLOW_WORK, BRIDGE, BEFORE_LAN, REAUTHORIZE,
-        VISITOR, COLLIDE, DEPART, AIR, CLEARING, PORTAL, KILL_HOST, NETHER, BACK
+        VISITOR, COLLIDE, DEPART, AIR, CLEARING, PORTAL, FAR_HOST, KILL_HOST, NETHER, BACK
     }
     private record Bot(UUID id, Vec3 pos, float hp, int food, int diamonds, int cobble, boolean moving) {}
     private record Frame(MinecraftServer server, int tick, Vec3 host, Bot bot, int dropped, boolean cheats,
@@ -136,6 +136,9 @@ public final class PreviewProbe implements ClientModInitializer {
     private volatile Vec3 saved;
     private volatile Vec3 clearing;
     private Vec3 returnPoint; // Server thread only.
+    private Vec3 catchUpTarget, lastBotSpot; // Sample consecutive server ticks, independently of rendering.
+    private int catchUpTicks;
+    private volatile int catches;
     private String replies = "";
 
     @Override
@@ -720,8 +723,15 @@ public final class PreviewProbe implements ClientModInitializer {
             }
             case FOLLOW, ACTIVE_TASK -> {
                 if (b == null || !visible(mc, b, "Following")) return;
-                request.set(phase == Phase.FOLLOW ? Fixture.KILL_HOST : Fixture.NETHER);
-                advance(phase == Phase.FOLLOW ? Phase.HOST_DEATH : Phase.NETHER);
+                request.set(phase == Phase.FOLLOW ? Fixture.FAR_HOST : Fixture.NETHER);
+                advance(phase == Phase.FOLLOW ? Phase.CATCH_UP : Phase.NETHER);
+            }
+            case CATCH_UP -> {
+                if (catches != 1 || b == null || b.pos.distanceToSqr(f.host) > 16
+                        || mc.player.position().distanceToSqr(f.host) > 0.01 || !mc.player.onGround()
+                        || !visible(mc, b, "Following")) return;
+                request.set(Fixture.KILL_HOST);
+                advance(Phase.HOST_DEATH);
             }
             case HOST_DEATH -> {
                 if (!(ProbeApi.screen(mc) instanceof DeathScreen) || !mc.player.isDeadOrDying() || f.alive
@@ -734,7 +744,7 @@ public final class PreviewProbe implements ClientModInitializer {
             case HOST_RESPAWN -> {
                 check(b != null, "companion lost during host respawn");
                 if (!home || !f.alive || !mc.player.isAlive() || !mc.player.onGround() || age < 15) return;
-                if (!visible(mc, b, "Following")) return;
+                if (catches != 2 || b.pos.distanceToSqr(f.host) > 16 || !visible(mc, b, "Following")) return;
                 log("host respawn resumed follow without another command " + b);
                 advance(Phase.ACTIVE_TASK);
             }
@@ -763,7 +773,7 @@ public final class PreviewProbe implements ClientModInitializer {
             case BACK -> {
                 if (!home || !f.alive || !mc.player.isAlive() || !mc.player.onGround() || age < 15) return;
                 restored(b);
-                check(b.id.equals(identity) && visible(mc, b, "Stopped"), "stale dimension input");
+                check(b.id.equals(identity) && visible(mc, b, "Following"), "lost follow on return");
                 command(mc, "wait MineBot", Phase.BACK_REJOIN);
             }
             case FINISH -> {
@@ -775,6 +785,54 @@ public final class PreviewProbe implements ClientModInitializer {
 
     private boolean aboveClearing(Vec3 position) {
         return position.subtract(clearing).horizontalDistanceSqr() < 0.0001 && position.y() > clearing.y() + 32;
+    }
+
+    private Vec3 farClearing(ServerPlayer host, ServerPlayer bot) {
+        var level = host.level();
+        for (var column : BlockPos.spiralAround(BlockPos.containing(clearing), 28, Direction.EAST, Direction.SOUTH)) {
+            double gap = Vec3.atBottomCenterOf(column).subtract(clearing).horizontalDistanceSqr();
+            if (gap < 18 * 18 || gap > 28 * 28 || !level.isLoaded(column)) continue;
+            var feet = column.atY(level.getHeight(Heightmap.Types.WORLD_SURFACE, column));
+            var target = Vec3.atBottomCenterOf(feet);
+            if (target.distanceToSqr(bot.position()) >= 18 * 18 && openPair(level, feet, host)) return target;
+        }
+        throw new IllegalStateException("no loaded distant grass pair near " + clearing);
+    }
+
+    private void expectCatchUp(ServerPlayer host, ServerPlayer bot, Vec3 target) {
+        var level = host.level();
+        var feet = BlockPos.containing(target);
+        check(level == bot.level() && openPair(level, feet, host)
+                && level.getWorldBorder().isWithinBounds(new AABB(feet).inflate(5))
+                && bot.position().distanceToSqr(target) >= 144, "unsafe or too close catch-up target " + target);
+        for (int dx : new int[] {-5, 5}) for (int dz : new int[] {-5, 5})
+            check(level.isLoaded(feet.offset(dx, 0, dz)), "unloaded catch-up area " + target);
+        catchUpTarget = target;
+        lastBotSpot = bot.position();
+        catchUpTicks = 0;
+        log("expect " + (catches == 0 ? "ordinary" : "respawn") + " catch-up from " + lastBotSpot + " to " + target);
+    }
+
+    private void observeCatchUp(ServerPlayer host, ServerPlayer bot) {
+        if (lastBotSpot == null) return;
+        if (!host.isAlive()) {
+            check(bot.position().distanceToSqr(lastBotSpot) < 0.01, "companion moved during host death");
+            return;
+        }
+        // A forced vanilla respawn starts 0.1 blocks above the floor until gravity settles.
+        var offset = host.position().subtract(catchUpTarget);
+        check(offset.horizontalDistanceSqr() < 1e-8 && offset.y() >= -1e-6 && offset.y() <= 0.100001,
+                "unexpected host landing " + host.position());
+        check(++catchUpTicks <= 12, "no prompt pet catch-up to " + catchUpTarget + " from " + bot.position());
+        double jump = bot.position().distanceTo(lastBotSpot);
+        lastBotSpot = bot.position();
+        if (jump < 8) return;
+        check(bot.level() == host.level() && bot.distanceToSqr(host) <= 16 && bot.level().noCollision(bot)
+                && !bot.getBoundingBox().intersects(host.getBoundingBox()), "unsafe catch-up " + bot.position());
+        log("server " + (catches == 0 ? "ordinary" : "respawn") + " catch-up jump=" + jump
+                + " ticks=" + catchUpTicks + " floor=" + floor(bot.level(), bot.position()));
+        lastBotSpot = null;
+        catches++;
     }
 
     private static Vec3 findClearing(ServerPlayer host) {
@@ -885,15 +943,18 @@ public final class PreviewProbe implements ClientModInitializer {
             check(host.gameMode() == GameType.SURVIVAL && players.isOp(host.nameAndId()) == cheats,
                     "unexpected survival host permissions");
             Fixture action = request.getAndSet(null);
-            if (previousHost != null) {
+            if (catchUpTarget != null) {
                 check(bot != null && bot == originalBody && bot.connection == originalConnection
                                 && originalConnection.player == bot && server.overworld().getEntity(identity) == bot
                                 && bot.isAlive() && !bot.hasDisconnected(),
-                        "host death removed or replaced the companion or its connection");
+                        "follow or host death removed or replaced the companion or its connection");
                 check(bot.getHealth() == 15 && bot.getFoodData().getFoodLevel() == 14
-                                && bot.getInventory().countItem(Items.DIAMOND) == 7,
-                        "host death reset the companion's survival state");
+                                && bot.getInventory().countItem(Items.DIAMOND) == 7
+                                && bot.getInventory().getItem(3).is(Items.DIAMOND)
+                                && bot.getInventory().getItem(3).getCount() == 7,
+                        "follow or host death reset the companion's survival state");
                 if (!host.isAlive()) check(bot.zza == 0 && bot.xxa == 0, "active input on host death screen");
+                observeCatchUp(host, bot);
             }
             if (action == Fixture.VISITOR) {
                 lan.join(host, "Visitor");
@@ -951,21 +1012,28 @@ public final class PreviewProbe implements ClientModInitializer {
                     check(bot.teleport(toNether(server)) == null && bot.level() == server.overworld()
                             && server.overworld().getEntity(bot.getUUID()) == bot, "companion portal not rejected");
                     log("companion denied Nether teleport, still in overworld");
+                } else if (action == Fixture.FAR_HOST) {
+                    originalBody = bot;
+                    originalConnection = bot.connection;
+                    expectCatchUp(host, bot, farClearing(host, bot));
+                    host.setDeltaMovement(Vec3.ZERO);
+                    host.teleportTo(catchUpTarget.x(), catchUpTarget.y(), catchUpTarget.z());
+                    host.resetFallDistance();
                 } else if (action == Fixture.KILL_HOST) {
                     LanFixture.allowWork(host);
                     previousHost = host;
-                    originalBody = bot;
-                    originalConnection = bot.connection;
                     saved = bot.position();
                     var level = host.level();
+                    expectCatchUp(host, bot, clearing);
                     host.setRespawnPosition(new ServerPlayer.RespawnConfig(
-                            LevelData.RespawnData.of(level.dimension(), host.blockPosition(), 0, 0), true), false);
+                            LevelData.RespawnData.of(level.dimension(), BlockPos.containing(clearing), 0, 0), true), false);
                     check(host.hurtServer(level, level.damageSources().genericKill(), Float.MAX_VALUE),
                             "lethal host damage rejected");
                 } else if (action == Fixture.NETHER) {
                     check(previousHost != null && previousHost != host && previousHost.connection == host.connection,
                             "expected a new host entity on the original connection");
                     previousHost = null;
+                    catchUpTarget = null;
                     LanFixture.allowWork(host); // Also verifies the host's previous death cleared its permit.
                     saved = bot.position();
                     returnPoint = host.position();
