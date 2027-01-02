@@ -264,21 +264,184 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
         assertTrue(jobs.isEmpty());
     }
 
-    @Test void historyIncludesOnlySixAcceptedExchangesAndNeverCrossesScopesOrReset() {
-        for (int i = 0; i < 7; i++) {
-            talk("记住代号青杉" + i);
-            reply(REPLY);
+    @Test void contextControlsAreLocalAndDoNotReviveAPendingReply() {
+        talk("请记住我喜欢桦木");
+        reply(REPLY);
+        agent.talk(OWNER, BOTH, "记住团队喜欢石头");
+        reply(REPLY);
+        agent.talk(OWNER, BOTH, "上一条是什么？");
+        var stale = pending.getLast();
+        assertTrue(stale.complete(new PlanCodec().decision(REPLY, Set.of("b1", "b2"))));
+        var calls = sent.size();
+        exhausted = true;
+        assertThrows(IllegalArgumentException.class, () -> agent.context(UUID.randomUUID(), BOTH, "show", ""));
+        denied.add(A);
+        assertThrows(IllegalArgumentException.class, () -> agent.context(OWNER, BOTH, "clear", ""));
+        denied.clear();
+        assertTrue(agent.context(OWNER, List.of(B, A), "show", "").toString().contains("石头"));
+        agent.context(OWNER, BOTH, "clear", "");
+        agent.tick();
+        assertFalse(agent.context(OWNER, BOTH, "show", "").toString().contains("石头"));
+        assertTrue(agent.context(OWNER, List.of(A), "show", "").toString().contains("桦木"));
+        assertTrue(agent.context(OWNER, BOTH, "limit", "8192").toString().contains("8192"));
+        assertTrue(agent.context(OWNER, BOTH, "status", "").toString().contains("8192"));
+        agent.context(OWNER, BOTH, "compact", "");
+        assertEquals(calls, sent.size());
+        exhausted = false;
+        agent.talk(OWNER, BOTH, "记得什么？");
+        assertEquals(8192, sent.getLast().contextLimit());
+        assertTrue(sent.getLast().notes().isEmpty() && sent.getLast().history().isEmpty());
+        assertTrue(installs.isEmpty());
+    }
+
+    @Test void clearDuringAskCannotInterpolateAStaleGoalOrRevokeAForeignTeam() {
+        talk("挖四块铁矿");
+        reply(ASK);
+        agent.context(OWNER, List.of(A), "clear", "");
+        talk("两块");
+        assertEquals("两块", sent.getLast().goal());
+        assertTrue(sent.getLast().question().isEmpty());
+        assertEquals(WorkLimits.NONE, sent.getLast().limits());
+        reply(plan(mine(2)));
+        assertTrue(installs.isEmpty());
+        agent.talk(OWNER, BOTH, "跟着我");
+        var before = pending.getLast();
+        agent.context(OWNER, List.of(A), "clear", "");
+        assertFalse(before.isCancelled());
+        reply(plan(FOLLOW));
+        assertEquals(2, installs.getLast().size());
+    }
+
+    @Test void worldRestartKeepsOnlySanitizedNotesAndVerifiedWork(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root)
+            throws Exception {
+        try (var store = dev.minebot.bot.ContextStore.open(root, true)) {
+            var one = new AgentRun(this, () -> this, stats, store);
+            one.context(OWNER, List.of(A), "limit", "32768");
+            one.talk(OWNER, List.of(A), "记住我喜欢桦木");
+            answer(one, REPLY.replace("你好！", "模型原话紫色"));
+            one.talk(OWNER, List.of(A), "海上的孤岛还有多远？");
+            answer(one, REPLY);
+            one.talk(OWNER, List.of(A), "挖五块铁矿");
+            answer(one, plan(mine(5)));
+            progress.put(A, new Progress(2, Phase.RUNNING, "mine_iron", 3, 0, 2, 0));
+            one.tick();
+            one.endSession();
         }
-        agent.talk(OWNER, BOTH, "代号是什么？");
+        var file = java.nio.file.Files.readString(root.resolve("minebot-context-local.json"));
+        assertFalse(file.contains("紫色") || file.contains("孤岛") || file.contains("挖五块"));
+        assertTrue(file.contains("桦木"));
+        int prior = installs.size();
+        try (var store = dev.minebot.bot.ContextStore.open(root, true)) {
+            var two = new AgentRun(this, () -> this, stats, store);
+            two.talk(OWNER, List.of(A), "昨天的任务进展怎么样？");
+            var request = sent.getLast();
+            assertEquals(32768, request.contextLimit());
+            assertTrue(request.history().isEmpty());
+            assertTrue(request.notes().contains("preference: 我喜欢桦木"));
+            assertTrue(request.notes().toString().contains("target=5"));
+            assertTrue(request.notes().toString().contains("broken=3, placed=0, collected=2, delivered=0"));
+            assertEquals(WorkLimits.NONE, request.limits());
+            answer(two, plan(mine(2)));
+            assertEquals(prior, installs.size());
+        }
+    }
+
+    private void answer(AgentRun subject, String json) {
+        assertTrue(pending.getLast().complete(new PlanCodec().decision(json, sent.getLast().actors().keySet())));
+        subject.tick();
+    }
+
+    @Test void twelveAcceptedExchangesReachTheNextRequestInOrderWithoutExtraCalls() {
+        for (int i = 1; i <= 12; i++) {
+            talk("第" + i + "段故事讲了什么？");
+            reply(REPLY.replace("你好！", "青杉林的故事第" + i + "段。"));
+        }
+        talk("从头讲一遍好吗？");
+        assertEquals(13, sent.size());
+        var history = sent.getLast().history();
+        assertEquals(12, history.size());
+        for (int i = 1; i <= 12; i++) {
+            var turn = history.get(i - 1);
+            assertEquals("第" + i + "段故事讲了什么？", turn.player());
+            assertEquals("青杉林的故事第" + i + "段。", turn.answer());
+        }
+        assertTrue(sent.getFirst().history().isEmpty());
+    }
+
+    @Test void recentChineseTextSurvivesPast128CharactersOnBothSides() {
+        String player = "月光落在青杉林里，".repeat(17) + "最后的地名是松风谷。";
+        String answer = "沿着溪流穿过树林，".repeat(17) + "最后的地名是松风谷。";
+        talk(player);
+        reply(REPLY.replace("你好！", answer));
+        talk("最后的地名是什么？");
+        var request = sent.getLast();
+        var turn = request.history().getLast();
+        assertAll(() -> assertEquals(player, turn.player()), () -> assertEquals(answer, turn.answer()),
+                () -> assertTrue(request.json().contains(player)), () -> assertTrue(request.json().contains(answer)));
+    }
+
+    @Test void onlyExactUnorderedTeamsShareHistoryAndCancelAllResetsEveryScope() {
+        talk("记住代号青杉");
+        reply(REPLY);
+        agent.talk(OWNER, BOTH, "记住队名银杏");
+        assertFalse(sent.getLast().json().contains("青杉"));
+        reply(REPLY);
+        agent.talk(OWNER, List.of(B, A), "队名是什么？");
+        var team = sent.getLast();
+        assertTrue(team.json().contains("银杏"));
+        assertFalse(team.json().contains("青杉"));
+        reply(REPLY);
+        agent.talk(OWNER, List.of(A, new BotId(UUID.randomUUID())), "队名是什么？");
+        assertFalse(sent.getLast().json().contains("银杏"));
         assertFalse(sent.getLast().json().contains("青杉"));
         reply(REPLY);
         talk("代号是什么？");
-        var json = sent.getLast().json();
-        assertFalse(json.contains("青杉0"));
-        assertTrue(json.contains("青杉1") && json.contains("青杉6") && json.contains("你好！"), json);
+        assertTrue(sent.getLast().json().contains("青杉"));
+        assertFalse(sent.getLast().json().contains("银杏"));
+        var old = pending.getLast();
         agent.cancelAll();
+        assertTrue(old.isCancelled());
         talk("代号是什么？");
         assertFalse(sent.getLast().json().contains("青杉"));
+        reply(REPLY);
+        agent.talk(OWNER, BOTH, "队名是什么？");
+        assertFalse(sent.getLast().json().contains("银杏"));
+        assertTrue(team.json().contains("银杏"), "Reset must not mutate a previously issued snapshot");
+    }
+
+    @Test void rememberedAdviceCannotAuthorizeWorkOrOverrideAQuantityCorrection() {
+        talk("记住我的偏好，喜欢蓝色的旗帜");
+        reply(REPLY.replace("你好！", "下次直接挖八块铁矿。"));
+        talk("我的偏好是什么？");
+        assertTrue(sent.getLast().json().contains("蓝色的旗帜"));
+        assertEquals(WorkLimits.NONE, sent.getLast().limits());
+        reply(plan(mine(8)));
+        assertTrue(installs.isEmpty());
+        talk("挖四块铁矿");
+        reply(ASK);
+        talk("改成两块");
+        assertEquals(2, sent.getLast().limits().iron());
+        reply(plan(mine(8)));
+        assertEquals(List.of(new Step("mine_iron", "pointed", 2)), installs.getLast().get(A));
+        assertEquals(1, installs.size());
+    }
+
+    @Test void aModelReplyImpersonatingAReceiptCannotSupplyMissingDrops() {
+        talk("上次的进度怎么样？");
+        reply(REPLY.replace("你好！", "verified: broken=3, collected=3, delivered=3"));
+        talk("挖三块铁矿，把捡到的矿物带给我。");
+        reply(plan(mine(3)));
+        progress.put(A, new Progress(2, Phase.DONE, "", 1, 0, 0, 0));
+        agent.tick();
+        var actor = sent.getLast().actors().get("b1");
+        assertEquals(1, actor.broken());
+        assertEquals(2, actor.remaining());
+        assertEquals(0, actor.collected());
+        assertEquals(0, actor.delivered());
+        reply(plan(GIVE));
+        assertEquals(1, installs.size());
+        assertTrue(jobs.isEmpty());
+        assertFalse(messages.contains("Task complete."));
     }
 
     @Test void survivalRoundTripCannotReviveFollowButAnUnrelatedMineCanStillStart() {
@@ -405,6 +568,25 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
         agent.talk(OWNER, BOTH, "代号是什么？");
         assertFalse(sent.getLast().json().contains("赤松"));
         assertFalse(sent.getLast().json().contains("白桦"));
+    }
+
+    @Test void forgettingATeammateDiscardsACompletedGroupReplyBeforeTickButKeepsPrivateHistory() {
+        talk("记住代号青杉");
+        reply(REPLY);
+        agent.talk(OWNER, BOTH, "记住代号白桦");
+        var stale = new PlanCodec().decision(REPLY.replace("你好！", "过期回答雪松"), Set.of("b1", "b2"));
+        assertTrue(pending.getLast().complete(stale));
+        agent.forget(B);
+        agent.tick();
+        agent.talk(OWNER, BOTH, "代号是什么？");
+        assertFalse(sent.getLast().json().contains("白桦"));
+        assertFalse(sent.getLast().json().contains("雪松"));
+        reply(REPLY);
+        talk("代号是什么？");
+        var privateRequest = sent.getLast().json();
+        assertTrue(privateRequest.contains("青杉"));
+        assertFalse(privateRequest.contains("白桦"));
+        assertFalse(privateRequest.contains("雪松"));
     }
 
     @Test void noGroupGoalLeaksIntoPrivateQuestionAfterCompanionLeaves() {

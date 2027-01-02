@@ -1,6 +1,7 @@
 package dev.minebot.task;
 
 import dev.minebot.bot.BotId;
+import dev.minebot.bot.ContextStore;
 import dev.minebot.metrics.RunStats;
 import dev.minebot.metrics.RunStats.Result;
 import dev.minebot.model.*;
@@ -59,13 +60,18 @@ public final class AgentRun {
     private final Map<BotId, Member> current = new LinkedHashMap<>();
     private final Set<Run> runs = new LinkedHashSet<>();
     private record Scope(UUID owner, Set<BotId> targets) {}
-    private final Map<Scope, List<WorldSummary.Exchange>> conversations = new LinkedHashMap<>();
+    private final ConversationLog conversations;
     private int interval = 10;
 
     public AgentRun(Access access, Supplier<? extends AgentTransport> client, RunStats stats) {
+        this(access, client, stats, ContextStore.memory());
+    }
+
+    public AgentRun(Access access, Supplier<? extends AgentTransport> client, RunStats stats, ContextStore store) {
         this.access = access;
         this.client = client;
         this.stats = stats;
+        this.conversations = new ConversationLog(store);
     }
 
     private static final class Member {
@@ -147,6 +153,9 @@ public final class AgentRun {
         final long received = System.nanoTime();
         boolean awaiting, fresh = true, retried, measured, deferredQuestion, deliveryRequired, negated;
         int broken, placed, collected, delivered;
+        String activity = "";
+
+        ContextStore.Key key() { return ConversationLog.key(transport, owner, scope.targets()); }
 
         Run(Scope scope, AgentTransport transport, String goal, int interval, TalkIntent intent, boolean replacing) {
             this.scope = scope;
@@ -258,8 +267,7 @@ public final class AgentRun {
         return true;
     }
 
-    public String talk(UUID owner, List<BotId> targets, String text) {
-        IntentInput.talk(text);
+    private Scope scope(UUID owner, List<BotId> targets) {
         if (targets.isEmpty() || targets.size() > 255 || new HashSet<>(targets).size() != targets.size())
             throw new IllegalArgumentException("Choose online companions.");
         for (var id : targets) {
@@ -268,16 +276,35 @@ public final class AgentRun {
                 throw new IllegalArgumentException("Companion unavailable.");
         }
 
+        return new Scope(owner, Set.copyOf(targets));
+    }
+
+    /** Local-only management. Validate the entire audience before reading anything about it. */
+    public List<String> context(UUID owner, List<BotId> targets, String op, String argument) {
+        var scope = scope(owner, targets);
+        var transport = client.get();
+        if (op.equals("clear")) {
+            for (var run : List.copyOf(runs)) {
+                if (!run.scope.equals(scope)) continue;
+                run.detached = true;
+                for (var member : List.copyOf(run.members.values())) retire(member);
+            }
+        }
+        return conversations.manage(ConversationLog.key(transport, owner, scope.targets()), op, argument, transport);
+    }
+
+    public String talk(UUID owner, List<BotId> targets, String text) {
+        IntentInput.talk(text);
+        var scope = scope(owner, targets);
         var intent = TalkIntent.classify(text);
         if (intent == TalkIntent.STOP) {
             hardStop(owner, targets);
             return "已停止，伙伴原地待命。";
         }
 
-        var scope = new Scope(owner, Set.copyOf(targets));
         var first = current.get(targets.getFirst());
         var prior = first == null ? null : first.run;
-        boolean same = prior != null && prior.scope.equals(scope) && prior.members.keySet().equals(scope.targets())
+        boolean same = prior != null && !prior.detached && prior.scope.equals(scope) && prior.members.keySet().equals(scope.targets())
                 && targets.stream().allMatch(id -> current.get(id) == prior.members.get(id));
         boolean answering = same && prior.awaiting && prior.intent != TalkIntent.UNCLEAR
                 && (WorkLimits.quantityAnswer(text) || intent == TalkIntent.CHAT
@@ -369,10 +396,15 @@ public final class AgentRun {
     }
 
     public void forget(BotId id) {
+        conversations.reset(id);
+        depart(id);
+    }
+
+    public void depart(BotId id) {
         cancel(id);
         // A surviving teammate may still finish an in-flight group turn. It cannot recreate that history.
         for (var run : runs) if (run.scope.targets().contains(id)) run.detached = true;
-        conversations.keySet().removeIf(scope -> scope.targets().contains(id));
+        conversations.depart(id);
     }
 
     private static void addUpdate(Run run, String text) {
@@ -391,15 +423,27 @@ public final class AgentRun {
     }
 
     public void cancelAll() {
-        conversations.clear();
+        cancelRuns();
+        conversations.reset(null);
+    }
+
+    public void cancelRuns() {
         for (var id : List.copyOf(current.keySet())) cancel(id);
+    }
+
+    public void endSession() {
+        cancelRuns();
+        conversations.endSession();
     }
 
     private void retire(Member member) {
         var run = member.run;
         if (!run.members.remove(member.id, member)) return;
         current.remove(member.id, member);
-        if (run.members.isEmpty()) runs.remove(run);
+        if (run.members.isEmpty()) {
+            runs.remove(run);
+            recordWork(run, "stopped");
+        }
         discardIfIdle(run);
         access.release(run.id, member.id);
         discardPrevious(member);
@@ -460,7 +504,7 @@ public final class AgentRun {
         for (var member : List.copyOf(run.members.values())) {
             if (current.get(member.id) != member) continue;
             if (!access.valid(run.owner, member.id)) {
-                forget(member.id);
+                depart(member.id);
                 continue;
             }
             if (!member.installed || run.awaiting || member.stalled) continue;
@@ -475,6 +519,7 @@ public final class AgentRun {
             }
             if (before.equals(now)) continue;
             member.record(now);
+            recordWork(run, now.phase() == Phase.RUNNING ? "running" : "paused");
             if (before.phase() == Phase.SUPPLIES) run.clock.event(Event.SUPPLIES_READY);
             if (now.phase() == Phase.SUPPLIES) {
                 member.revision++;
@@ -525,13 +570,15 @@ public final class AgentRun {
                 roles.put(m.role, snapshot(m));
                 stamps.put(m.role, new Stamp(m));
             }
+            var view = run.detached ? null : conversations.view(run.key(), run.transport.contextCapacity());
             var summary = new WorldSummary(run.goal, run.updates, run.question, roles, run.clock.events(),
-                    run.recent, run.limits, run.detached ? List.of() : conversations.getOrDefault(run.scope, List.of()),
+                    run.recent, run.limits, view == null ? List.of() : view.history(),
                     switch (run.intent) {
                         case QUESTION -> "question";
                         case WITHDRAW -> "withdrawal";
                         default -> run.replacing ? "replacement" : "";
-                    });
+                    }, view == null ? List.of() : view.notes(),
+                    view == null ? ContextStore.DEFAULT_LIMIT : view.limit());
             var future = run.transport.decide(run.owner, UUID.randomUUID(), summary);
             run.flight = new Flight(summary, stamps, future);
             run.clock.sent();
@@ -649,6 +696,7 @@ public final class AgentRun {
                     boolean partial = !run.complete(eligible);
                     int done = run.broken + run.placed;
                     for (var member : eligible) retire(member);
+                    recordWork(run, partial ? "ended" : "finished");
                     access.tell(run.owner, partial ? "Task ended early. Verified blocks: " + done + "." : "Task complete.");
                 }
             }
@@ -668,17 +716,25 @@ public final class AgentRun {
         if (run.detached) return;
         String response = switch (choice.kind()) {
             case REPLY, ASK -> choice.message();
-            case PLAN -> "plan_started";
+            case PLAN -> choice.message().isEmpty() ? "plan_started" : choice.message();
             case FINISH -> "verified: broken=" + run.broken + ", placed=" + run.placed + ", delivered=" + run.delivered;
             default -> "";
         };
         if (response.isEmpty() || run.utterance == null && choice.kind() != AgentDecision.Kind.FINISH) return;
-        var turn = new WorldSummary.Exchange(run.utterance == null ? run.goal : run.utterance, response);
+        String player = run.utterance == null ? run.goal : run.utterance;
         run.utterance = null;
-        var history = conversations.computeIfAbsent(run.scope, key -> new ArrayList<>());
-        if (history.size() == 6) history.removeFirst();
-        history.add(turn);
-        if (conversations.size() > 512) conversations.remove(conversations.keySet().iterator().next());
+        if (run.transport.sensitive(player) || run.transport.sensitive(response)) return;
+        conversations.add(run.key(), new WorldSummary.Exchange(player, response), run.transport.contextCapacity());
+    }
+
+    private void recordWork(Run run, String state) {
+        if (run.detached || run.activity.isEmpty()) return;
+        int limit = run.limits.iron() + run.limits.bridge();
+        String task = "task: " + run.activity + (limit > 0 ? " target=" + limit : "") + " " + state;
+        String receipt = "verified: broken=" + run.broken + ", placed=" + run.placed
+                + ", collected=" + run.collected + ", delivered=" + run.delivered;
+        if (ContextStore.validNote(task) && ContextStore.validNote(receipt))
+            conversations.progress(run.key(), task, receipt);
     }
 
     private void install(Run run, WorldSummary summary, AgentDecision decision, List<Member> members) {
@@ -700,6 +756,8 @@ public final class AgentRun {
         }
         if (!access.install(run.id, run.owner, Collections.unmodifiableMap(plans)))
             throw new IllegalArgumentException("Cannot start the plan. Check the original target and supplies.");
+        if (run.activity.isEmpty()) run.activity = run.limits.iron() > 0 ? "mine_iron"
+                : run.limits.bridge() > 0 ? "bridge" : plans.values().iterator().next().getFirst().action();
         for (var m : members) {
             if (!active(m)) continue;
             discardPrevious(m);
@@ -713,6 +771,7 @@ public final class AgentRun {
         if (firstWork && run.limits.defaulted())
             access.tell(run.owner, "No quantity given. The limit for this task is one block.");
         run.remember("plan_started");
+        recordWork(run, "started");
     }
 
     private void restore(Member member) {
