@@ -17,7 +17,6 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.ProblemReporter;
-import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.storage.TagValueInput;
 import org.slf4j.LoggerFactory;
@@ -140,7 +139,8 @@ public final class SurvivalRestore {
         var problems = new ProblemReporter.Collector();
         bot.load(TagValueInput.create(problems, bot.registryAccess(), tag));
         if (WorldApi.hasProblems(problems) || !CarpetBody.matches(bot, binding)
-                || bot.gameMode() != GameType.SURVIVAL || !bot.isAlive()
+                || !CompanionModes.playable(bot.gameMode()) || !bot.isAlive()
+                || bot.gameMode().getId() != tag.getIntOr("playerGameType", -1)
                 || bot.getHealth() != tag.getFloatOr("Health", -1)
                 || bot.getFoodData().getFoodLevel() != tag.getIntOr("foodLevel", -1)
                 || BodySave.position(tag).filter(bot.position()::equals).isEmpty())
@@ -208,7 +208,8 @@ public final class SurvivalRestore {
         if (state == null || !state.removing) return;
         state.expected = null;
         if (WorldApi.hasProblems(problems) || !CarpetBody.matches(bot, state.binding)
-                || bot.gameMode() != GameType.SURVIVAL || !(bot.getHealth() > 0)
+                || !CompanionModes.playable(bot.gameMode()) || !(bot.getHealth() > 0)
+                || bot.gameMode().getId() != tag.getIntOr("playerGameType", -1)
                 || state.keepOnDeath == null && !bot.isAlive()
                 || Boolean.FALSE.equals(state.keepOnDeath) && !bot.getInventory().isEmpty()) return;
         if (state.keepOnDeath != null) {

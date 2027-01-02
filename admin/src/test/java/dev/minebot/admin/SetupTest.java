@@ -29,6 +29,18 @@ class SetupTest {
             {"choices":[{"message":{"content":"welcome"}}]}""";
     @TempDir Path root;
 
+    @Test void adminProbeUsesTheSameTokenDialectAsTheGame() {
+        var luna = Setup.probeBody(URI.create("https://api.openai.com/v1/chat/completions"), "gpt-6-luna");
+        assertEquals(8, luna.get("max_completion_tokens").getAsInt());
+        assertEquals("none", luna.get("reasoning_effort").getAsString());
+        assertFalse(luna.has("max_tokens"));
+        assertEquals("gpt-6-luna", luna.get("model").getAsString());
+        assertEquals(1, luna.getAsJsonArray("messages").size());
+        var compatible = Setup.probeBody(URI.create(FIRST), "fixture");
+        assertEquals(8, compatible.get("max_tokens").getAsInt());
+        assertFalse(compatible.has("reasoning_effort"));
+    }
+
     @Test
     void rotateWithoutLeaking() throws Exception {
         var implicitProbes = new AtomicInteger();
@@ -192,7 +204,7 @@ class SetupTest {
         var previous = activeConfig();
         String hostile = "{\"error\":\"Authorization: Bearer " + CANARY + "\"}";
         var statuses = Map.of(200, "Connection failed", 307, "Connection failed", 503, "Connection failed",
-                401, "Authentication failed", 403, "Authentication failed", 429, "Rate limited");
+                400, "HTTP 400", 404, "HTTP 404", 401, "Authentication failed", 403, "HTTP 403", 429, "Rate limited");
         for (var status : statuses.entrySet()) {
             var terminal = new Terminal(NEXT, "fixture", "new-fake", "y");
             assertNotEquals(0, Setup.run(root, terminal, (u, m, key) ->

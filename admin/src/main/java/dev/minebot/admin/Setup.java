@@ -2,6 +2,7 @@ package dev.minebot.admin;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonObject;
 import com.google.gson.Strictness;
 import com.sun.security.auth.module.UnixSystem;
 import dev.minebot.protocol.ChatReply;
@@ -123,9 +124,14 @@ public final class Setup {
         throw new ProbeFailure(FAILED);
     }
 
+    static JsonObject probeBody(URI endpoint, String model) {
+        var body = ProviderPair.chatBody(endpoint, model, 8);
+        body.add("messages", JSON.toJsonTree(List.of(Map.of("role", "user", "content", "Reply OK."))));
+        return body;
+    }
+
     private static boolean probe(URI endpoint, String model, char[] key) throws Exception {
-        var body = JSON.toJson(Map.of("model", model, "max_tokens", 8,
-                "messages", List.of(Map.of("role", "user", "content", "Reply OK."))));
+        var body = JSON.toJson(probeBody(endpoint, model));
         var request = HttpRequest.newBuilder(endpoint)
                 .timeout(Duration.ofSeconds(60))
                 .header("Authorization", "Bearer " + new String(key))
@@ -155,12 +161,19 @@ public final class Setup {
 
     static boolean checkReply(int status, byte[] body) throws IOException {
         return switch (status) {
-            case 401, 403 -> throw new ProbeFailure("Authentication failed");
-            case 429 -> throw new ProbeFailure("Rate limited");
+            case 400 -> throw new ProbeFailure("HTTP 400: Check model and request parameters.");
+            case 401 -> throw new ProbeFailure("HTTP 401: Authentication failed.");
+            case 403 -> throw new ProbeFailure("HTTP 403: Check model access permissions.");
+            case 404 -> throw new ProbeFailure("HTTP 404: Check endpoint path and model ID.");
+            case 429 -> throw new ProbeFailure("HTTP 429: Rate limited. Check quota and request frequency.");
             case 200 -> {
                 try {
                     ChatReply.content(body);
                     yield true;
+                } catch (ChatReply.Empty empty) {
+                    throw new ProbeFailure("Connection failed. Empty response content.");
+                } catch (ChatReply.Truncated truncated) {
+                    throw new ProbeFailure("Connection failed. Output length limit reached.");
                 } catch (IOException | RuntimeException malformed) {
                     yield false;
                 }

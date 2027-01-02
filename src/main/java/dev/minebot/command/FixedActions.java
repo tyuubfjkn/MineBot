@@ -1,8 +1,5 @@
 package dev.minebot.command;
 
-import com.mojang.brigadier.CommandDispatcher;
-import com.mojang.brigadier.builder.LiteralArgumentBuilder;
-import com.mojang.brigadier.builder.RequiredArgumentBuilder;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.BotRegistry;
 import dev.minebot.bot.SessionManager;
@@ -23,25 +20,12 @@ import java.util.concurrent.CompletionStage;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import net.minecraft.commands.CommandSourceStack;
-import net.minecraft.server.level.ServerPlayer;
 
-/** One-release compatibility entry. Fixed actions share the new command's authorization and execution. */
-public final class AiCommand {
+/** Authorized fixed actions and profile write receipts. */
+final class FixedActions {
     enum SessionAction { JOIN, LEAVE, STATUS, STOP, WAIT, RESUME, FOLLOW, RETURN, RETREAT }
 
-    private AiCommand() {}
-
-    public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
-        dispatcher.register(LiteralArgumentBuilder.<CommandSourceStack>literal("ai")
-                .executes(ctx -> MineBotCommand.command(ctx, true))
-                .then(RequiredArgumentBuilder.<CommandSourceStack, String>argument("tail", CommandArguments.tail())
-                        .executes(ctx -> MineBotCommand.command(ctx, true))));
-    }
-
-    public static int dispatch(ServerPlayer source, String tail) {
-        return MineBotCommand.dispatch(source, "ai", tail);
-    }
+    private FixedActions() {}
 
     static String fixed(SessionManager manager, UUID owner, Order order, List<BotId> ids, Consumer<String> errors) {
         if (ids.size() > 1 && !order.all() &&
@@ -55,11 +39,6 @@ public final class AiCommand {
                     return step.action().equals("confirm") ? manager.runner().confirm(owner, id)
                             : manager.runner().issue(owner, id, step);
                 }, (id, words) -> skin(manager.skins(), id, words, errors), errors);
-    }
-
-    /** In-process emergency stop uses the same authorization, per-body errors and delivery receipts. */
-    public static String stop(SessionManager manager, UUID owner, List<BotId> targets) {
-        return each(manager.registry(), owner, targets, id -> " is " + session(manager, owner, id, SessionAction.STOP));
     }
 
     static String session(SessionManager manager, UUID owner, BotId id, SessionAction action) {

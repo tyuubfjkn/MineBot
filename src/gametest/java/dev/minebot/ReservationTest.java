@@ -3,7 +3,7 @@ package dev.minebot;
 import dev.minebot.OverheadTest.Viewer;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
-import dev.minebot.command.AiCommand;
+import dev.minebot.command.MineBotCommand;
 import dev.minebot.nav.FollowTask;
 import dev.minebot.skill.MiningDrops;
 import dev.minebot.task.Outcome.State;
@@ -565,7 +565,7 @@ public final class ReservationTest {
                         .thenWaitUntil(() -> test.assertTrue(sessions.body(southbound).isPresent(), "Joining southbound"))
                         .thenExecuteAfter(3, () -> {
                             sessions.body(northbound).orElseThrow().setYRot(180);
-                            test.assertValueEqual(AiCommand.dispatch(south.player, "MB-South {retreat}"), 1, south.message);
+                            test.assertValueEqual(MineBotCommand.dispatch(south.player, "command retreat MB-South"), 1, south.message);
                             command("MB-North {retreat}", 1);
                         }).thenWaitUntil(() -> {
                             var first = sessions.body(northbound).orElseThrow();
@@ -576,7 +576,7 @@ public final class ReservationTest {
                         }).thenExecute(() -> {
                             test.assertTrue(minimum[0] > 0.53 * 0.53, "Bodies collided");
                             command("MB-North {stop}", 1);
-                            test.assertValueEqual(AiCommand.dispatch(south.player, "MB-South {stop}"), 1, south.message);
+                            test.assertValueEqual(MineBotCommand.dispatch(south.player, "command stop MB-South"), 1, south.message);
                         }).thenExecuteAfter(10, () -> {
                             // This time the obstruction is deliberate. A partial route down the wrong side
                             // of the wall must not reset the progress deadline on each trip back.
@@ -587,7 +587,7 @@ public final class ReservationTest {
                             command("MB-North {wait}", 1);
                             south.literals.clear();
                         }).thenExecuteAfter(4, () ->
-                                test.assertValueEqual(AiCommand.dispatch(south.player, "MB-South {retreat}"), 1, south.message))
+                                test.assertValueEqual(MineBotCommand.dispatch(south.player, "command retreat MB-South"), 1, south.message))
                         .thenWaitUntil(() -> test.assertValueEqual(sessions.task(southbound).orElseThrow().outcome().state(),
                                 State.BLOCKED, "Repeated partial path did not time out"))
                         .thenExecute(() -> {

@@ -3,7 +3,7 @@ package dev.minebot;
 import dev.minebot.OverheadTest.Viewer;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
-import dev.minebot.command.AiCommand;
+import dev.minebot.command.MineBotCommand;
 import dev.minebot.command.Envelope;
 import dev.minebot.fixtures.EnglishCases;
 import dev.minebot.model.IntentInput;
@@ -65,18 +65,22 @@ public final class DelayedPlanTest {
 
     /**
      * Exercise the 0.2 ticket API directly for its reservation, race and delivery regressions.
-     * The real /ai entry is migration-only. EnglishTripTest uses the live /minebot talk path.
+     * EnglishTripTest uses the live /minebot talk path.
      */
     static int ticketOrFixed(Viewer viewer, String tail) {
         var source = viewer.player;
         var owner = source.getUUID();
         var manager = MineBot.sessions(source.level().getServer()).orElseThrow();
-        var envelope = Envelope.parse(tail);
-        if (envelope.message().matches("[a-z]+")) return AiCommand.dispatch(source, tail);
+        // These fixtures pair a selector with either an English ticket or a fixed action.
+        int boundary = tail.indexOf(" {");
+        var envelope = new Envelope(tail.substring(0, boundary), tail.substring(boundary + 2, tail.length() - 1));
+        var words = envelope.message().split(" ", 2);
+        String fixed = words[0] + " " + envelope.selector() + (words.length == 1 ? "" : " " + words[1]);
+        if (envelope.message().matches("[a-z]+")) return MineBotCommand.dispatch(source, fixed);
         try {
             var ids = manager.registry().resolve(owner, envelope.selector());
             var input = Dispatcher.input(manager.registry(), owner, ids, envelope.message());
-            if (input.requiresClarification()) return AiCommand.dispatch(source, tail);
+            if (input.requiresClarification()) return MineBotCommand.dispatch(source, fixed);
             var receipts = new ArrayList<String>();
             int holds = 0;
             boolean accepted = false;
@@ -243,9 +247,9 @@ public final class DelayedPlanTest {
 
     private void exercise() {
         slot = manager.task(ID).orElseThrow();
-        test.assertValueEqual(AiCommand.dispatch(guest.player, name + " {Please follow me.}"), 0, "Wrong issuer");
-        test.assertValueEqual(AiCommand.dispatch(owner.player, name + " {Please follow me.}"), 0, "Legacy migration");
-        test.assertTrue(owner.message.contains("/minebot talk ") && !owner.message.contains("Please follow me."), owner.message);
+        test.assertValueEqual(MineBotCommand.dispatch(guest.player, name + " {Please follow me.}"), 0, "Wrong issuer");
+        test.assertValueEqual(MineBotCommand.dispatch(owner.player, name + " {Please follow me.}"), 0, "Legacy migration");
+        test.assertTrue(owner.message.contains("/minebot help") && !owner.message.contains("Please follow me."), owner.message);
         for (String invalid : List.of("mine iron 99", "follow typo", "Don't stop", "Stop after mining"))
             command(invalid, 0);
         command("wait", 1);

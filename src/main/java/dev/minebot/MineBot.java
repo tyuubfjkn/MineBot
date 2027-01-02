@@ -142,9 +142,11 @@ public final class MineBot implements ModInitializer {
         sessions(server).ifPresent(manager -> manager.onTransition(player, reason));
     }
 
-    /** A host can leave and return to survival in a single server callback, between two ticks. */
-    public static void leftSurvival(ServerPlayer player) {
-        if (originalHostConnection(player)) transition(player, "left survival");
+    /** Called before vanilla changes abilities, including two changes between server ticks. */
+    public static void changingMode(ServerPlayer player) {
+        var server = player.level().getServer();
+        if (!server.isSameThread() || server.getPlayerList().getPlayer(player.getUUID()) != player) return;
+        sessions(server).ifPresent(manager -> manager.changingMode(player));
     }
 
     /** Lifecycle cleanup only. On death the captured host connection outlives command eligibility. */

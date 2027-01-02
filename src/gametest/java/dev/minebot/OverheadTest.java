@@ -4,7 +4,7 @@ import carpet.fakes.ClientConnectionInterface;
 import com.mojang.authlib.GameProfile;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
-import dev.minebot.command.AiCommand;
+import dev.minebot.command.MineBotCommand;
 import dev.minebot.task.Step;
 import io.netty.channel.ChannelFutureListener;
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -192,11 +192,11 @@ public final class OverheadTest {
             test.assertValueEqual(owner.text, mining, "Owner name, vitals and task");
             test.assertValueEqual(visitor.text, mining, "Visitor name, vitals and task");
             int received = visitor.messages;
-            test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Guide {status}"), 1, "Owner status");
+            test.assertValueEqual(MineBotCommand.dispatch(owner.player, "bot status MB-Guide"), 1, "Owner status");
             test.assertValueEqual(visitor.messages, received, "Visitor messages during owner status");
             test.assertTrue(owner.message.contains("iron_pickaxe") && owner.message.contains("203/250")
                     && owner.message.contains("35") && owner.message.contains("0/3"), "Bad details " + owner.message);
-            test.assertValueEqual(AiCommand.dispatch(visitor.player, "MB-Guide {status}"), 0, "Visitor status");
+            test.assertValueEqual(MineBotCommand.dispatch(visitor.player, "bot status MB-Guide"), 0, "Visitor status");
             test.assertTrue(!visitor.message.contains("pickaxe"), "Leaked owner status");
             manager.stop(owner.player.getUUID(), ID);
             test.setBlock(3, 2, 2, Blocks.STONE);
@@ -228,9 +228,9 @@ public final class OverheadTest {
         var human = owner.player.getUUID();
         test.assertValueEqual(visitor.tab.get(actual), "MB-Guide", "Missing initial Tab name");
         for (String alias : List.of("Pilot", "Captain", "MB-Guide")) {
-            String action = alias.equals("MB-Guide") ? "resetname" : "rename " + alias;
             String selector = owner.tab.get(actual);
-            test.assertValueEqual(AiCommand.dispatch(owner.player, selector + " {" + action + "}"), 1, owner.message);
+            test.assertValueEqual(MineBotCommand.dispatch(owner.player, alias.equals("MB-Guide")
+                    ? "bot resetname " + selector : "bot rename " + selector + " " + alias), 1, owner.message);
             owner.fixture.awaitProfiles();
             manager.updateDisplays();
             test.assertTrue(manager.body(ID).orElseThrow() == body && body.getGameProfile() == profile

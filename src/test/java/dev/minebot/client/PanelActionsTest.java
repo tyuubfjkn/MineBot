@@ -43,6 +43,11 @@ class PanelActionsTest {
         assertFalse(PanelActions.review(url, "demo", "test", "0"));
         assertFalse(PanelActions.review(url, "demo", "test", "1001"));
         assertTrue(PanelActions.review(url, "demo", "test", "1000"));
+        var saved = new dev.minebot.model.ModelClient.Settings(url, "first", 5, 3, "", java.util.UUID.randomUUID());
+        assertTrue(PanelActions.review(url, "second", "", "5", saved));
+        assertFalse(PanelActions.review(url + "/", "second", "", "5", saved));
+        assertFalse(PanelActions.review(url, "invalid model", "", "5", saved));
+        assertFalse(PanelActions.review(url, "second", "new-key", "5", saved));
     }
 
     @Test void setupShowsConnectionStateEvenWhenCommandStatusIncludesUsageAndInterval() {

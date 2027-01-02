@@ -1,5 +1,7 @@
 package dev.minebot.command;
 
+import dev.minebot.bot.CompanionModes;
+
 import dev.minebot.MineBot;
 import dev.minebot.bot.BotRegistry;
 import dev.minebot.carpet.CarpetBody;
@@ -36,7 +38,7 @@ public final class CommandAccess {
     /** Death can retain a verified connection. Only eligible() grants control. */
     public static boolean present(ServerPlayer player) {
         if (player == null || CarpetBody.fake(player) || !retainedEntity(player) || player.hasDisconnected()
-                || player.isSpectator() || player.connection == null || player.connection.player != player
+                || !CompanionModes.ownerAllowed(player) || player.connection == null || player.connection.player != player
                 || !player.connection.isAcceptingMessages()) return false;
         var server = player.level().getServer();
         if (!server.isSameThread() || server.getPlayerList().getPlayer(player.getUUID()) != player) return false;

@@ -30,13 +30,32 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
     /** No URL, response body, headers or underlying exception may cross this boundary. */
     public static final class Failure extends RuntimeException {
         private final Kind kind;
+        private final String detail;
         Failure(Kind kind) {
+            this(kind, "");
+        }
+        private Failure(Kind kind, String detail) {
             super(kind.name(), null, false, false);
             this.kind = kind;
+            this.detail = detail;
         }
         public Kind kind() { return kind; }
+        public String explanation() {
+            if (!detail.isEmpty()) return detail;
+            return switch (kind) {
+                case AUTHENTICATION -> "HTTP 401: Authentication failed. Check the API key.";
+                case RATE_LIMITED -> "HTTP 429: Rate limited. Check provider quota and request frequency.";
+                case BUDGET -> "No requests left. Check the session or server daily limit.";
+                case TIMEOUT -> "The provider timed out.";
+                case CONNECTION, TEMPORARY -> "Cannot reach the provider.";
+                case RESPONSE -> "Invalid response format or unauthorized plan.";
+                case CAPACITY -> "The group summary is too large. Select fewer companions.";
+                case BUSY -> "Model busy. Try again shortly.";
+                default -> "AI unavailable. Check the model settings.";
+            };
+        }
         public boolean retryable() {
-            return kind == Kind.CONNECTION || kind == Kind.TIMEOUT || kind == Kind.TEMPORARY;
+            return kind == Kind.CONNECTION && detail.isEmpty();
         }
     }
 
@@ -45,6 +64,8 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
     private static final String SUCCESS = "Last request succeeded";
     private final ProviderConfig.Policy policy;
     private final ProviderPair provider;
+    private final UUID revision = UUID.randomUUID();
+    private final String previous;
     private final HttpClient http;
     private final Budget budget;
     private final LongSupplier millis;
@@ -134,12 +155,37 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
 
     ModelClient(ProviderConfig.Policy policy, ProviderPair provider, HttpClient http,
                 Budget budget, LongSupplier millis) {
+        this(policy, provider, http, budget, millis, "");
+    }
+
+    private ModelClient(ProviderConfig.Policy policy, ProviderPair provider, HttpClient http,
+                        Budget budget, LongSupplier millis, String previous) {
+        this.previous = previous;
         this.policy = policy;
         this.provider = provider;
         this.http = http;
         this.budget = budget;
         this.millis = millis;
         status = provider == null ? "Not configured" : provider.verified ? SUCCESS : "Configured, unverified";
+    }
+
+    /** Integrated setup only. Never contains a provider, client, or credential. */
+    public record Settings(String endpoint, String model, int limit, int used, String previous, UUID revision) {}
+
+    public Settings settings(UUID owner) {
+        if (!allowed(owner) || !budget.local()) throw new IllegalArgumentException();
+        return new Settings(provider.endpoint().toString(), provider.model, limit(), used(), previous, revision);
+    }
+
+    /** Validate on the server thread. Only the returned factory initializes HTTP on a worker. */
+    public Supplier<ModelClient> replacement(UUID owner, Settings accepted, String endpoint, String model) {
+        if (accepted == null || !settings(owner).revision().equals(accepted.revision()))
+            throw new IllegalArgumentException();
+        var next = provider.withModel(endpoint, model);
+        var prior = provider.model.equals(model) ? previous : provider.model;
+        var tls = http.sslContext();
+        return () -> new ModelClient(policy, next, http(() -> HttpClient.newBuilder().sslContext(tls), policy),
+                budget, millis, prior);
     }
 
     public Optional<String> status(UUID viewer) {
@@ -189,7 +235,7 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
             if (attempt.isCancelled()) probe.cancel(false);
             else if (failure == null) probe.complete(map.apply(new ProbeResult(true, "")));
             else probe.complete(map.apply(new ProbeResult(false, failure instanceof Failure rejected
-                    ? reason(request, rejected.kind()) : "Connection failed")));
+                    ? reason(request, rejected) : "Connection failed")));
         });
         probe.whenComplete((ignored, failure) -> {
             if (probe.isCancelled()) attempt.cancel(true);
@@ -315,6 +361,10 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
             } catch (RuntimeException invalid) {
                 failure = new Failure(Kind.RESPONSE);
             } finally {
+                if (failure != null && !previous.isEmpty() && statusCode.get() != 0) {
+                    failure = new Failure(failure.kind(), failure.explanation()
+                            + " To switch back, use /minebot config model setup and select Previous model.");
+                }
                 if (transport != null) transport.cancel(true);
                 finish(this, failure);
             }
@@ -367,8 +417,10 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
                 if (body.oversized) throw new Failure(Kind.RESPONSE);
                 if (ex instanceof TimeoutException || ex.getCause() instanceof HttpTimeoutException)
                     throw new Failure(Kind.TIMEOUT);
-                if (ex.getCause() instanceof IOException && !(ex.getCause() instanceof SSLException))
+                if (code == 0 && ex.getCause() instanceof java.net.ConnectException)
                     throw new Failure(Kind.CONNECTION);
+                if (ex.getCause() instanceof IOException && !(ex.getCause() instanceof SSLException))
+                    throw new Failure(Kind.CONNECTION, "Provider disconnected. Request may have been charged.");
                 throw new Failure(Kind.RESPONSE);
             }
         }
@@ -382,11 +434,12 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
         if (attempt.next != null && !attempt.next.result.cancelled()) start(attempt.next);
         if (attempt.result.cancelled()) return;
         if (failure == null) status = SUCCESS;
-        else if (failure.kind() != Kind.BUDGET) status = reason(attempt, failure.kind());
+        else if (failure.kind() != Kind.BUDGET) status = reason(attempt, failure);
     }
 
-    private static String reason(Attempt attempt, Kind kind) {
-        return switch (kind) {
+    private static String reason(Attempt attempt, Failure failure) {
+        if (attempt.input == null && !failure.detail.isEmpty()) return failure.explanation();
+        return switch (failure.kind()) {
             case AUTHENTICATION -> "Authentication failed";
             case RATE_LIMITED -> "Rate limited";
             case RESPONSE -> attempt.input == null && attempt.statusCode.get() == 200
@@ -401,7 +454,10 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
         var messages = new JsonArray();
         if (summary != null) {
             if (provider.containsCredential(summary.goal()) || provider.containsCredential(summary.question())
-                    || summary.corrections().stream().anyMatch(provider::containsCredential))
+                    || summary.corrections().stream().anyMatch(provider::containsCredential)
+                    || summary.history().stream().anyMatch(turn -> provider.containsCredential(turn.player())
+                            || provider.containsCredential(turn.answer()))
+                    || summary.actors().values().stream().anyMatch(role -> provider.containsCredential(role.activeGoal())))
                 throw new Failure(Kind.DENIED);
             var json = summary.json();
             if (json.getBytes(StandardCharsets.UTF_8).length > 32_768) throw new Failure(Kind.CAPACITY);
@@ -414,9 +470,8 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
             messages.add(message("system", INSTRUCTIONS + String.join(", ", input.roles().keySet())));
             messages.add(message("user", input.modelMessage()));
         }
-        var body = new JsonObject();
-        body.addProperty("model", provider.model);
-        body.addProperty("max_tokens", input == null && summary == null ? 32 : policy.tokens());
+        var body = ProviderPair.chatBody(provider.endpoint(), provider.model,
+                input == null && summary == null ? 32 : policy.tokens());
         body.add("messages", messages);
         return provider.request().timeout(Duration.ofMillis(policy.responseMs()))
                 .POST(HttpRequest.BodyPublishers.ofString(body.toString())).build();
@@ -460,8 +515,11 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
     }
 
     private static Failure httpError(int code) {
+        if (code == 400) return new Failure(Kind.RESPONSE, "HTTP 400: Check model and request parameters.");
+        if (code == 404) return new Failure(Kind.RESPONSE, "HTTP 404: Check endpoint path and model ID.");
+        if (code == 403) return new Failure(Kind.AUTHENTICATION, "HTTP 403: Check model access permissions.");
         return new Failure(switch (code) {
-            case 401, 403 -> Kind.AUTHENTICATION;
+            case 401 -> Kind.AUTHENTICATION;
             case 429 -> Kind.RATE_LIMITED;
             case 408, 500, 502, 503, 504 -> Kind.TEMPORARY;
             default -> Kind.RESPONSE;
@@ -472,6 +530,10 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
     private static String decode(byte[] body) {
         try {
             return ChatReply.content(body);
+        } catch (ChatReply.Truncated truncated) {
+            throw new Failure(Kind.RESPONSE, "Output length limit reached. Request a shorter plan.");
+        } catch (ChatReply.Empty empty) {
+            throw new Failure(Kind.RESPONSE, "Empty response content.");
         } catch (IOException | RuntimeException malformed) {
             throw new Failure(Kind.RESPONSE);
         }

@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.google.gson.JsonParser;
 import dev.minebot.command.Envelope;
 import dev.minebot.model.ModelClient.Kind;
+import dev.minebot.protocol.ProviderPair;
 import dev.minebot.world.Observation;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
@@ -74,6 +75,20 @@ class ModelClientTest {
                 () -> HttpClient.newBuilder().sslContext(server.context), clock);
     }
 
+    @Test void tokenDialectIsSelectedBeforeDispatchWithoutTryingTwoRequests() {
+        var url = "https://api.openai.com/v1/chat/completions";
+        var luna = ProviderPair.chatBody(java.net.URI.create(url), "gpt-6-luna", 512);
+        assertEquals(512, luna.get("max_completion_tokens").getAsInt());
+        assertFalse(luna.has("max_tokens"));
+        assertEquals("none", luna.get("reasoning_effort").getAsString());
+        var standard = ProviderPair.chatBody(java.net.URI.create(url), "gpt-4o-mini", 32);
+        assertEquals(32, standard.get("max_completion_tokens").getAsInt());
+        assertFalse(standard.has("reasoning_effort"));
+        var custom = ProviderPair.chatBody(java.net.URI.create(url.replace(".com", ".com.invalid")), "demo", 32);
+        assertEquals(32, custom.get("max_tokens").getAsInt());
+        assertFalse(custom.has("max_completion_tokens"));
+    }
+
     @Test void localRejectsInvalidSettingsWithoutEchoingThem() {
         String url = "https://127.0.0.1/v1/chat/completions";
         for (var bad : List.of(url.replace("https:", "http:"), url + "?" + CANARY, url + "#" + CANARY,
@@ -86,6 +101,8 @@ class ModelClientTest {
         for (var key : List.of("", " ", CANARY + "\n", "x".repeat(4097)))
             assertThrows(IllegalArgumentException.class, () -> ModelClient.local(PLAYER, url, "test", key, 1));
         assertThrows(IllegalArgumentException.class, () -> ModelClient.local(PLAYER, url, "a b", CANARY, 1));
+        assertThrows(IllegalArgumentException.class, () -> ModelClient.local(PLAYER, url, CANARY, CANARY, 1));
+        assertThrows(IllegalArgumentException.class, () -> ModelClient.local(PLAYER, url + "/" + CANARY, "a", CANARY, 1));
         assertThrows(IllegalArgumentException.class, () -> ModelClient.local(null, url, "test", CANARY, 1));
         assertThrows(IllegalArgumentException.class, () -> ModelClient.local(new UUID(0, 0), url, "test", CANARY, 1));
         for (int limit : List.of(0, -1, 1001))
@@ -118,7 +135,7 @@ class ModelClientTest {
             server.replies.add(new FakeEndpoint.Reply(200, REPLY, null, null));
             var first = client.submit(PLAYER, id, INPUT).toCompletableFuture();
             gate.release.countDown();
-            fails(first, Kind.TEMPORARY, true);
+            fails(first, Kind.TEMPORARY, false);
             assertEquals(1, client.remaining());
             assertEquals(PLAN, client.submit(PLAYER, id, INPUT).toCompletableFuture().get(5, TimeUnit.SECONDS));
             assertEquals(0, client.remaining());
@@ -132,6 +149,53 @@ class ModelClientTest {
             else System.setProperty("minebot.providerDir", previous);
         }
         try (var files = Files.list(dir)) { assertTrue(files.findAny().isEmpty()); }
+    }
+
+    @Test void replacementUsesSameTlsAndKeyAndOffersManualReturnOnRejection() throws Exception {
+        try (var server = new FakeEndpoint(tls); var client = local(server, 5, () -> 0);
+             var next = client.replacement(PLAYER, client.settings(PLAYER), server.url(), "gpt-6-luna").get()) {
+            assertTrue(server.requests.isEmpty());
+            client.close();
+            server.reply(404, CANARY, null);
+            var result = next.probe(PLAYER).toCompletableFuture().get(5, TimeUnit.SECONDS);
+            assertFalse(result.success());
+            assertTrue(result.reason().contains("404"), result.reason());
+            assertTrue(result.reason().contains("/minebot config model setup"), result.reason());
+            assertFalse(result.reason().contains(CANARY));
+            assertEquals(4, next.remaining());
+            assertEquals(1, server.requests.size());
+            var sent = server.requests.remove();
+            assertEquals("Bearer " + CANARY, sent.bearer());
+            assertFalse(sent.body().contains(CANARY));
+            var json = JsonParser.parseString(sent.body()).getAsJsonObject();
+            assertEquals("gpt-6-luna", json.get("model").getAsString());
+            assertEquals("none", json.get("reasoning_effort").getAsString());
+            assertEquals(32, json.get("max_completion_tokens").getAsInt());
+            var settings = next.settings(PLAYER);
+            assertEquals("test-v1", settings.previous());
+            try (var restored = next.replacement(PLAYER, settings, server.url(), settings.previous()).get()) {
+                assertEquals("test-v1", restored.settings(PLAYER).model());
+                assertEquals(4, restored.remaining());
+                assertTrue(server.requests.isEmpty());
+            }
+        }
+    }
+
+    @Test void failedProbesExplainStageWithoutExposingBodyOrRetrying() throws Exception {
+        try (var server = new FakeEndpoint(tls); var client = local(server, 8, () -> 0)) {
+            for (int code : List.of(400, 404, 403))
+                server.replies.add(new FakeEndpoint.Reply(code, CANARY, null, null));
+            server.replies.add(new FakeEndpoint.Reply(200, "{\"choices\":[{\"message\":{\"content\":\"\"}}]}", null, null));
+            server.replies.add(new FakeEndpoint.Reply(200, "{\"choices\":[{\"finish_reason\":\"length\"}]}", null, null));
+            for (var expected : List.of("400", "404", "403", "empty", "length")) {
+                var result = client.probe(PLAYER).toCompletableFuture().get(5, TimeUnit.SECONDS);
+                assertFalse(result.success());
+                assertFalse(result.reason().contains(CANARY));
+                assertTrue(result.reason().toLowerCase(java.util.Locale.ROOT).contains(expected), result.reason());
+            }
+            assertEquals(5, server.requests.size());
+            assertEquals(3, client.remaining());
+        }
     }
 
     @Test void testConnectionCountsAndRedacts() throws Exception {
@@ -360,7 +424,7 @@ class ModelClientTest {
                         case 429 -> Kind.RATE_LIMITED;
                         case 503 -> Kind.TEMPORARY;
                         default -> Kind.RESPONSE;
-                    }, code == 503);
+                    }, false);
                     checkStatus(client, switch (code) {
                         case 401, 403 -> "Authentication failed";
                         case 429 -> "Rate limited";
@@ -391,7 +455,7 @@ class ModelClientTest {
             for (int n = 1; n <= 2; n++) {
                 server.replies.add(new FakeEndpoint.Reply(503, CANARY, null, null));
                 try (var client = open(server, POLICY)) {
-                    fails(client.submit(PLAYER, id, INPUT).toCompletableFuture(), Kind.TEMPORARY, true);
+                    fails(client.submit(PLAYER, id, INPUT).toCompletableFuture(), Kind.TEMPORARY, false);
                 }
                 var json = JsonParser.parseString(Files.readString(file)).getAsJsonObject();
                 assertEquals(n, json.get("requests").getAsInt());
@@ -455,7 +519,7 @@ class ModelClientTest {
                 assertTrue(busy.isDone());
                 fails(busy, Kind.BUSY, false);
                 assertEquals(1, client.stats().snapshot().transports().pending());
-                fails(pending, Kind.TIMEOUT, true);
+                fails(pending, Kind.TIMEOUT, false);
                 assertEquals(PLAN, send(client).get(5, TimeUnit.SECONDS));
                 var count = client.stats().snapshot().transports();
                 assertEquals(2, count.attempts());
@@ -563,7 +627,7 @@ class ModelClientTest {
             pair(server.url(), false);
             server.replies.add(new FakeEndpoint.Reply(200, REPLY, null, null, 5000));
             try (var client = open(server, POLICY)) {
-                fails(send(client), Kind.CONNECTION, true);
+                fails(send(client), Kind.CONNECTION, false);
                 checkStatus(client, "Connection failed");
                 assertEquals(1, server.requests.size());
             }

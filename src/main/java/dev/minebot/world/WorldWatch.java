@@ -95,7 +95,7 @@ public final class WorldWatch {
                 && !ActionGuard.occupied(bot, box, entity -> true);
     }
 
-    /** Only for a first local admission. Stay within four blocks of the owner's actual feet. */
+    /** Initial placement or one-shot rendezvous within four blocks of the owner's actual feet. */
     public static Optional<BlockPos> localCamp(ServerPlayer owner) {
         var level = owner.level();
         for (var column : BlockPos.spiralAround(owner.blockPosition(), 4, Direction.EAST, Direction.SOUTH)) {

@@ -2,7 +2,7 @@ package dev.minebot;
 
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
-import dev.minebot.command.AiCommand;
+import dev.minebot.command.MineBotCommand;
 import dev.minebot.command.CommandAccess;
 import dev.minebot.task.Outcome;
 import dev.minebot.task.TaskSlot;
@@ -101,7 +101,7 @@ public final class DeliveryTest {
         level.setBlockAndUpdate(root, Blocks.IRON_ORE.defaultBlockState());
         level.setBlockAndUpdate(root.west(), Blocks.IRON_ORE.defaultBlockState());
         owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(root));
-        test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {mine iron 2}"), 1, owner.message);
+        test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command mine MB-Give iron 2"), 1, owner.message);
         var seq = test.startSequence();
         seq.thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
                 .thenExecute(() -> {
@@ -113,14 +113,14 @@ public final class DeliveryTest {
                     test.assertValueEqual(DelayedPlanTest.ticketOrFixed(owner,
                             "MB-Give {Come back and give me the drops.}"), 1, owner.message);
                     var ticket = slot.pending().orElseThrow();
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {mine iron 99}"), 0, "Bad syntax");
-                    test.assertValueEqual(AiCommand.dispatch(other.player, "MB-Give {bridge 2}"), 0, "Wrong owner");
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command mine MB-Give iron 99"), 0, "Bad syntax");
+                    test.assertValueEqual(MineBotCommand.dispatch(other.player, "command bridge MB-Give 2"), 0, "Wrong owner");
                     test.assertValueEqual(slot.pending().orElseThrow(), ticket, "Invalid order cancelled delivery");
                     owner.player.setXRot(-85);
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {mine iron 1}"), 0, "No ore");
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command mine MB-Give iron 1"), 0, "No ore");
                     test.assertTrue(slot.pending().filter(ticket::equals).isPresent() && !attempts.getLast().isDone(),
                             "Invalid aim displaced a pending delivery");
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {stop}"), 1, owner.message);
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command stop MB-Give"), 1, owner.message);
                     test.assertTrue(slot.pending().isEmpty() && attempts.getLast().isCancelled(),
                             "Stop retained an unsafe delivery " + owner.message);
                     test.assertValueEqual(DelayedPlanTest.ticketOrFixed(owner,
@@ -141,27 +141,27 @@ public final class DeliveryTest {
                 }).thenWaitUntil(() -> test.assertValueEqual(inventory.countItem(Items.RAW_IRON), 11, "Gift"))
                 .thenExecute(() -> {
                     owner.player.snapTo(Vec3.atBottomCenterOf(root.west().north(3)), 0, 0);
-                    test.assertValueEqual(AiCommand.dispatch(other.player, "MB-Give {deliver}"), 0, "Wrong owner");
+                    test.assertValueEqual(MineBotCommand.dispatch(other.player, "command deliver MB-Give"), 0, "Wrong owner");
                     level.setBlockAndUpdate(root.west().north(), Blocks.STONE.defaultBlockState());
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 0, "Through wall");
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command deliver MB-Give"), 0, "Through wall");
                     level.removeBlock(root.west().north(), false);
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 1, owner.message);
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {stop}"), 1, "Stop");
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command deliver MB-Give"), 1, owner.message);
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command stop MB-Give"), 1, "Stop");
                 }).thenExecuteAfter(2, () -> {
                     test.assertValueEqual(inventory.countItem(Items.RAW_IRON), 11, "Tossed after stop");
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 1, owner.message);
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command deliver MB-Give"), 1, owner.message);
                     other.player.snapTo(Vec3.atBottomCenterOf(root.west().north()), 0, 0);
                 }).thenExecuteAfter(2, () -> {
                     test.assertValueEqual(inventory.countItem(Items.RAW_IRON), 11, "Player crossed during handoff");
                     other.player.snapTo(Vec3.atBottomCenterOf(feet.east(4)), 0, 0);
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {retreat}"), 1, owner.message);
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 1, owner.message);
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command retreat MB-Give"), 1, owner.message);
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command deliver MB-Give"), 1, owner.message);
                 }).thenExecuteAfter(2, () -> {
                     test.assertValueEqual(inventory.countItem(Items.RAW_IRON), 9, "Old stock and gift");
                     int tossed = level.getEntitiesOfClass(ItemEntity.class, new AABB(root).inflate(3))
                             .stream().mapToInt(item -> item.getItem().getCount()).sum();
                     test.assertValueEqual(tossed, 2, slot.status());
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 0, "Replay");
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command deliver MB-Give"), 0, "Replay");
                     test.assertValueEqual(DelayedPlanTest.ticketOrFixed(owner,
                             "MB-Give {Give me the drops.}"), 0, "Paid replay");
                     test.assertValueEqual(attempts.size(), 2, "Submitted rejected handoff");
@@ -188,7 +188,7 @@ public final class DeliveryTest {
             prepare(owner, bot, root);
             inventory.setSelectedItem(new ItemStack(Items.IRON_PICKAXE));
             inventory.setItem(5, new ItemStack(Items.RAW_IRON, 5));
-            test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {mine iron 1}"), 1, owner.message);
+            test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command mine MB-Give iron 1"), 1, owner.message);
         }).thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
                 .thenExecute(() -> {
                     test.assertValueEqual(inventory.countItem(Items.RAW_IRON), 6, "First trip pickup");
@@ -202,8 +202,8 @@ public final class DeliveryTest {
                         attempts.getLast().complete(reply);
                         manager.requests().tick();
                         test.assertTrue(slot.pending().isEmpty() && slot.active().isEmpty(), slot.status());
-                        test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 1, owner.message);
-                        test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {stop}"), 1, owner.message);
+                        test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command deliver MB-Give"), 1, owner.message);
+                        test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command stop MB-Give"), 1, owner.message);
                     }
                     bot.snapTo(Vec3.atBottomCenterOf(root.east(2).south()), 0, 0);
                     bot.setOnGround(true);
@@ -215,13 +215,13 @@ public final class DeliveryTest {
                     manager.requests().tick();
                     test.assertValueEqual(slot.plan().size(), 2, slot.status());
                     test.assertValueEqual(slot.plan().getFirst().action(), "return_to_owner", slot.status());
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {stop}"), 1, owner.message);
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command stop MB-Give"), 1, owner.message);
                     owner.player.snapTo(Vec3.atBottomCenterOf(root.east(2)), 0, 0);
                 }).thenExecuteAfter(3, () -> {
                     test.assertTrue(manager.guard().allowHandoff(ID, null), "Handoff obstructed");
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 0, owner.message);
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command deliver MB-Give"), 0, owner.message);
                     test.assertTrue(owner.message.contains("No verified mining drops"), owner.message);
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 0, "Replay");
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command deliver MB-Give"), 0, "Replay");
                 }).thenExecuteAfter(2, () -> {
                     test.assertValueEqual(inventory.countItem(Items.RAW_IRON), 6, "Tossed a previous trip's drops");
                     test.assertTrue(bot.level().getBlockState(next).is(Blocks.IRON_ORE), "Mined after stop");
@@ -251,7 +251,7 @@ public final class DeliveryTest {
             pick.setDamageValue(pick.getMaxDamage() - 1);
             inv.setSelectedItem(pick);
             bot.level().setBlockAndUpdate(root.west(), Blocks.DEEPSLATE_IRON_ORE.defaultBlockState());
-            test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {mine iron 2}"), 1, owner.message);
+            test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command mine MB-Give iron 2"), 1, owner.message);
         }).thenWaitUntil(() -> test.assertTrue(slot.pause().isPresent(), slot.status()))
                 .thenExecute(() -> {
                     test.assertValueEqual(inv.countItem(Items.RAW_IRON), 1, "First pick broke");
@@ -259,22 +259,22 @@ public final class DeliveryTest {
                     pick.enchant(bot.registryAccess().lookupOrThrow(Registries.ENCHANTMENT)
                             .getOrThrow(Enchantments.SILK_TOUCH), 1);
                     inv.setItem(15, pick);
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {resume}"), 1, owner.message);
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command resume MB-Give"), 1, owner.message);
                 }).thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
                 .thenExecute(() -> {
                     test.assertValueEqual(inv.countItem(Items.DEEPSLATE_IRON_ORE), 1, "Silk pickup");
                     owner.player.snapTo(Vec3.atBottomCenterOf(root.west().north(3)), 0, 0);
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 1, owner.message);
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command deliver MB-Give"), 1, owner.message);
                 }).thenWaitUntil(() -> test.assertValueEqual(slot.outcome().completed(), 1, slot.status()))
                 .thenExecute(() -> {
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, selector + " {stop}"), 1, "Stop");
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command stop " + selector), 1, "Stop");
                     test.assertTrue(owner.message.contains("MB-Give") && owner.message.contains("Tossed 1 item"),
                             owner.message);
                 })
                 .thenExecuteAfter(2, () -> {
                     test.assertValueEqual(inv.countItem(Items.RAW_IRON) + inv.countItem(Items.DEEPSLATE_IRON_ORE),
                             1, "Second throw after stop");
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 1, owner.message);
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command deliver MB-Give"), 1, owner.message);
                     test.assertTrue(owner.message.contains("1 item."), owner.message);
                 }).thenExecuteAfter(2, () -> {
                     test.assertValueEqual(slot.outcome().completed(), 1, slot.status());
@@ -295,7 +295,7 @@ public final class DeliveryTest {
                 inv.setItem(i, new ItemStack(Items.DIRT, 64));
             bot.level().setBlockAndUpdate(root.west(), Blocks.IRON_ORE.defaultBlockState());
             bot.level().setBlockAndUpdate(root.east(), Blocks.IRON_ORE.defaultBlockState());
-            test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {mine iron 3}"), 1, owner.message);
+            test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command mine MB-Give iron 3"), 1, owner.message);
         }).thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
                 .thenExecute(() -> {
                     test.assertValueEqual(slot.outcome().state(), Outcome.State.DONE, slot.status());
@@ -320,7 +320,7 @@ public final class DeliveryTest {
             level.setBlockAndUpdate(root.west(), Blocks.IRON_ORE.defaultBlockState());
             // Pin only the vanilla iron-ore loot sequence in this disposable world to rolls of 1 and 2.
             GameTestApi.randomSequence(level, Identifier.withDefaultNamespace("blocks/iron_ore")).setSeed(17);
-            test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {mine iron 2}"), 1, owner.message);
+            test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command mine MB-Give iron 2"), 1, owner.message);
         }).thenWaitUntil(() -> test.assertTrue(level.getBlockState(root.west()).isAir(), slot.status()))
                 .thenExecute(() -> {
                     test.assertValueEqual(inv.countItem(Items.RAW_IRON), 57, "First Fortune pickup");
@@ -338,11 +338,11 @@ public final class DeliveryTest {
                     test.assertValueEqual(rest.getItem().getCount(), 1, "Uncollected remainder");
                     // Keep it apart from the new throw and avoid another pickup once space opens.
                     rest.setNeverPickUp();
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 1, owner.message);
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command deliver MB-Give"), 1, owner.message);
                 }).thenExecuteAfter(3, () -> {
                     test.assertValueEqual(slot.outcome().completed(), 2, "Partial pickup or repeated contact miscounted");
                     test.assertValueEqual(inv.countItem(Items.RAW_IRON), 62, "Spent old stock or gift");
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 0, "Repeat handoff");
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command deliver MB-Give"), 0, "Repeat handoff");
                 });
     }
 
@@ -352,11 +352,11 @@ public final class DeliveryTest {
         seq.thenExecute(() -> {
             prepare(owner, bot, root);
             bot.getInventory().setSelectedItem(new ItemStack(Items.IRON_PICKAXE));
-            test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {mine iron 1}"), 1, owner.message);
+            test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command mine MB-Give iron 1"), 1, owner.message);
         }).thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
                 .thenExecute(() -> {
                     owner.player.snapTo(Vec3.atBottomCenterOf(root.north(3).west()), 0, 0);
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 1, owner.message);
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command deliver MB-Give"), 1, owner.message);
                     owner.fixture.defer(() -> {
                         var player = owner.player.connection.player;
                         if (player != owner.player && player.level().getServer().getPlayerList().getPlayer(player.getUUID()) == player)
@@ -397,20 +397,20 @@ public final class DeliveryTest {
                     var current = owner.player.connection.player;
                     test.assertTrue(manager.owner(ID).orElseThrow() == current && manager.body(ID).orElseThrow() == bot,
                             "Replacement did not inherit the living body");
-                    test.assertValueEqual(AiCommand.dispatch(current, "MB-Give {deliver}"), 0, "Death replay");
+                    test.assertValueEqual(MineBotCommand.dispatch(current, "command deliver MB-Give"), 0, "Death replay");
                     test.assertTrue(owner.message.contains("No verified mining drops"), owner.message);
-                    test.assertValueEqual(AiCommand.dispatch(current, "MB-Give {follow}"), 1, owner.message);
+                    test.assertValueEqual(MineBotCommand.dispatch(current, "command follow MB-Give"), 1, owner.message);
                     replayRespawn(test, manager, current, bot, owner.player, current);
                     manager.onLeave(owner.player);
                     manager.onTransition(owner.player, "death");
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {stop}"), 0, "Stale command");
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command stop MB-Give"), 0, "Stale command");
                     test.assertValueEqual(manager.task(ID).orElseThrow().plan().getFirst().action(), "follow",
                             "Stale callback cancelled follow");
                 });
         for (String order : List.of("follow", "wait", "stop")) {
             seq.thenExecute(() -> {
                 var current = owner.player.connection.player;
-                test.assertValueEqual(AiCommand.dispatch(current, "MB-Give {" + order + "}"), 1, owner.message);
+                test.assertValueEqual(MineBotCommand.dispatch(current, "command " + order + " MB-Give"), 1, owner.message);
                 die(test, current);
             }).thenExecuteAfter(2, () -> {
                 respawn(test, owner.player.connection.player);
@@ -438,7 +438,7 @@ public final class DeliveryTest {
             String order = waitOnSecondDeath ? "follow" : "wait";
             seq.thenExecute(() -> {
                 var first = owner.player.connection.player;
-                test.assertValueEqual(AiCommand.dispatch(first, "MB-Give {" + order + "}"), 1, owner.message);
+                test.assertValueEqual(MineBotCommand.dispatch(first, "command " + order + " MB-Give"), 1, owner.message);
                 die(test, first);
                 respawn(test, first);
                 var middle = first.connection.player;
@@ -467,10 +467,15 @@ public final class DeliveryTest {
             previous[0] = current;
             die(test, current);
             respawn(test, current);
-            // Vanilla applies hardcore spectator mode after the respawn event, before the next tick.
+            // This world is not hardcore. Ordinary spectator owners retain their command authority.
             current.connection.player.setGameMode(GameType.SPECTATOR);
-            test.assertFalse(CommandAccess.eligible(current.connection.player), "Spectator gained control");
-        }).thenExecuteAfter(3, () -> test.assertFalse(manager.isOnlineBody(bot), "Spectator retained the body"));
+            test.assertTrue(CommandAccess.eligible(current.connection.player), "Spectator lost control");
+        }).thenExecuteAfter(3, () -> {
+            test.assertTrue(manager.isOnlineBody(bot), "Spectator lost the body");
+            test.assertFalse(manager.requireTask(ID).continuousFollow() || manager.requireTask(ID).followPending(),
+                    "Spectator revived a follow");
+            manager.leave(ID);
+        });
         seq.thenWaitUntil(() -> test.assertValueEqual(manager.state(ID), SessionManager.State.OFFLINE, "Logout"))
                 .thenExecute(() -> {
                     var old = owner.player.connection.player;
@@ -489,7 +494,7 @@ public final class DeliveryTest {
                     test.assertTrue(current.connection != old.connection && current.getUUID().equals(old.getUUID()),
                             "Expected a fresh connection for the same owner");
                     test.assertTrue(restored != bot && restored.getUUID().equals(bot.getUUID()), "Wrong restored body");
-                    test.assertValueEqual(AiCommand.dispatch(current, "MB-Give {follow}"), 1, "Reconnect follow");
+                    test.assertValueEqual(MineBotCommand.dispatch(current, "command follow MB-Give"), 1, "Reconnect follow");
                     replayRespawn(test, manager, current, restored, previous[0], old);
                     replayRespawn(test, manager, current, restored, old, current);
                 });
@@ -526,7 +531,7 @@ public final class DeliveryTest {
         seq.thenExecute(() -> {
             prepare(owner, bot, root);
             inv.setSelectedItem(new ItemStack(Items.IRON_PICKAXE));
-            test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {mine iron 1}"), 1, owner.message);
+            test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command mine MB-Give iron 1"), 1, owner.message);
         }).thenWaitUntil(() -> test.assertTrue(level.getBlockState(root).isAir(), slot.status()))
                 .thenExecute(() -> {
                     var drop = level.getEntitiesOfClass(ItemEntity.class, new AABB(root).inflate(1)).getFirst();
@@ -543,7 +548,7 @@ public final class DeliveryTest {
                 .thenWaitUntil(() -> test.assertValueEqual(inv.countItem(Items.RAW_IRON), 5, "Merged pickup"))
                 .thenExecute(() -> {
                     owner.player.snapTo(Vec3.atBottomCenterOf(root.north(3).west()), 0, 0);
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {deliver}"), 0, "Mixed credit");
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command deliver MB-Give"), 0, "Mixed credit");
                     test.assertTrue(owner.message.contains("Mixed"), owner.message);
                 });
     }

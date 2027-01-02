@@ -3,7 +3,6 @@ package dev.minebot;
 import dev.minebot.OverheadTest.Viewer;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
-import dev.minebot.command.AiCommand;
 import dev.minebot.command.Envelope;
 import dev.minebot.model.RetryFixture;
 import dev.minebot.task.Step;

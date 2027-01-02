@@ -1,5 +1,6 @@
 package dev.minebot.client;
 
+import dev.minebot.model.ModelClient;
 import dev.minebot.panel.PanelState;
 import dev.minebot.protocol.ProviderPair;
 import java.util.regex.Pattern;
@@ -44,8 +45,16 @@ final class PanelActions {
     }
 
     static boolean review(String endpoint, String model, String key, String limit) {
+        return review(endpoint, model, key, limit, null);
+    }
+
+    static boolean review(String endpoint, String model, String key, String limit, ModelClient.Settings reuse) {
         try {
-            ProviderPair.temporary(endpoint, model, key);
+            if (reuse == null) ProviderPair.temporary(endpoint, model, key);
+            else {
+                if (!key.isEmpty() || reuse.revision() == null || !endpoint.equals(reuse.endpoint())) return false;
+                ProviderPair.validateTarget(java.net.URI.create(endpoint), model);
+            }
             return limit.matches("[1-9][0-9]{0,3}") && Integer.parseInt(limit) <= 1000;
         } catch (IllegalArgumentException invalid) {
             return false;

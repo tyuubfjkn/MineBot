@@ -28,6 +28,13 @@ public record Order(String operation, String selector, String setting, String va
     private static final Pattern PRIVATE = Pattern.compile(
             "(?i)(?:\\b(?:sk|rk|pk)-[A-Za-z0-9_-]{8,}|\\bBearer\\s+\\S+|(?:api[-_ ]?key|authorization|token|password)\\s*[:=])");
 
+    /** Flat forms still execute but only the grouped syntax and emergency shortcut are advertised. */
+    public static boolean hiddenAlias(String input, int offset, String name) {
+        if (offset < 8 || GROUPS.contains(name) || !OPERATIONS.contains(name)) return false;
+        String parent = input.substring(input.startsWith("/") ? 1 : 0, offset).stripTrailing();
+        return parent.equals("minebot") && !name.equals("stop") || parent.matches("minebot +help");
+    }
+
     public boolean targets(String name) { return BotRegistry.key(selector).equals(BotRegistry.key(name)); }
     public boolean all() { return targets("all"); }
     public boolean query() { return operation.equals("status") || operation.equals("limit") && value.isEmpty(); }
@@ -125,48 +132,13 @@ public record Order(String operation, String selector, String setting, String va
         }
     }
 
-    enum Syntax { CURRENT, FLAT, AI }
+    enum Syntax { CURRENT, FLAT }
 
     /** Called only on parsed input. The emergency shortcut remains current syntax. */
-    Syntax syntax(String root, String tail) {
-        if (root.equals("ai")) return Syntax.AI;
+    Syntax syntax(String tail) {
         if (operation.equals("stop") && all()) return Syntax.CURRENT;
         if (operation.equals("help")) return !value.isEmpty() && !GROUPS.contains(value) ? Syntax.FLAT : Syntax.CURRENT;
         return GROUPS.contains(tail.stripLeading().split(" +", 2)[0]) ? Syntax.CURRENT : Syntax.FLAT;
-    }
-
-    /** The migration path must never turn a formerly free command into a model request. */
-    public static Order legacy(String tail) {
-        Envelope envelope = Envelope.parse(tail);
-        String message = envelope.message();
-        String[] words = message.split(" +");
-        String name = target("talk", envelope.selector());
-        if (PRIVATE.matcher(tail).find()) throw usage("talk");
-        if (words[0].equalsIgnoreCase("attack")) throw new IllegalArgumentException(
-                dev.minebot.survival.LawPolicy.NO_COMBAT);
-        if (words[0].equals("skin")) target("skin", name);
-        if ((words[0].equals("bridge") && words.length == 2 && words[1].matches("[0-9]+"))
-                || (words[0].equals("mine") && words.length == 3 && words[1].equals("iron")))
-            return parse(words[0] + " " + name + message.substring(words[0].length()));
-        try {
-            return switch (words[0]) {
-                case "join", "leave", "status", "stop", "wait", "resume", "follow", "return", "retreat",
-                        "resetname", "deliver", "confirm" -> {
-                    if (words.length != 1) throw usage("talk");
-                    yield parse(words[0] + " " + name);
-                }
-                case "rename", "bridge", "mine" ->
-                        parse(words[0] + " " + name + message.substring(words[0].length()));
-                case "skin" -> {
-                    if (words.length == 2 && words[1].equals("list")) yield new Order("skin", name, "list", "");
-                    if (words.length < 2 || words.length > 3) throw usage("skin");
-                    yield parse("skin " + words[1] + " " + name + (words.length == 3 ? " " + words[2] : ""));
-                }
-                default -> throw usage("talk");
-            };
-        } catch (IllegalArgumentException unknown) {
-            throw usage("talk");
-        }
     }
 
     private static String target(String op, String raw) {
@@ -200,21 +172,8 @@ public record Order(String operation, String selector, String setting, String va
 
     public static String help(String op) {
         if (!OPERATIONS.contains(op)) return "Use /minebot help.";
-        var prefix = CHILDREN.entrySet().stream().filter(e -> e.getValue().contains(op))
-                .map(e -> e.getKey() + " ").findFirst().orElse("");
-        return "Use /minebot " + prefix + op + switch (op) {
-            case "help" -> " [group]";
-            case "status" -> " [name|all [page]]";
-            case "limit" -> " [player|UUID [0..255|reset]]";
-            case "talk" -> " <name> <message>. Try /minebot talk Atlas Is it safe here? Model requests may cost money.";
-            case "work" -> " preview|confirm|status|off";
-            case "model" -> " setup|status|test|off|interval <5..60>|limit <1..1000>. A test may cost money.";
-            case "skin" -> " list|status <name>|reset <name>|set <name> <skin>";
-            case "rename" -> " <name> <newName>";
-            case "mine" -> " <name> iron <1..8>";
-            case "bridge" -> " <name> <1..5>";
-            case "resume" -> " <name>. Resuming an AI task may cost money.";
-            default -> SINGLE.contains(op) ? " <name>" : " <name[,name…]|all>";
-        };
+        return CommandCatalog.FORMS.stream().filter(form -> form.operation().equals(op))
+                .map(form -> "/minebot " + form.syntax() + " · " + form.description())
+                .collect(java.util.stream.Collectors.joining("\n"));
     }
 }

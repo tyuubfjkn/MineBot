@@ -51,7 +51,7 @@ public final class MigrationProbe implements ClientModInitializer {
     private final String phase = System.getProperty("minebot.migration.phase", "");
     private final boolean seed = phase.equals("seed"), upgrade = phase.equals("upgrade"), restart = phase.equals("restart");
     private final boolean sourcePhase = seed || phase.equals("rollback");
-    private final String sourceVersion = System.getProperty("minebot.migration.sourceVersion", "0.3.0");
+    private final String sourceVersion = System.getProperty("minebot.migration.sourceVersion", "0.4.0");
     private final boolean historical = sourceVersion.equals("0.2.0");
     private volatile Step step = Step.TITLE;
     private volatile Frame frame;
@@ -90,8 +90,9 @@ public final class MigrationProbe implements ClientModInitializer {
     private void open(Minecraft mc) throws IOException {
         var version = FabricLoader.getInstance().getModContainer("minebot").orElseThrow()
                 .getMetadata().getVersion().getFriendlyString();
-        check(historical || sourceVersion.equals("0.3.0"), "unexpected source version " + sourceVersion);
-        check(version.equals(sourcePhase ? sourceVersion : "0.4.0"), "unexpected MineBot version " + version);
+        check(historical || sourceVersion.equals("0.3.0") || sourceVersion.equals("0.4.0"),
+                "unexpected source version " + sourceVersion);
+        check(version.equals(sourcePhase ? sourceVersion : "0.5.0"), "unexpected MineBot version " + version);
         Path saves = mc.getLevelSource().getBaseDir().toAbsolutePath().normalize();
         check(marked() && mc.gameDirectory.toPath().toAbsolutePath().normalize().equals(root)
                 && mc.level == null && !mc.hasSingleplayerServer() && saves.equals(root.resolve("saves"))

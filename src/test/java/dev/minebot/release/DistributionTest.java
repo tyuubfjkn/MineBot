@@ -127,13 +127,13 @@ class DistributionTest {
     private static String expectedClientHooks(String target) {
         return switch (target) {
             case "1.21.11" -> """
-                    ["HostPacketHook","IntegratedServerHook","IntegratedPermissionsHook","LanCommandGrantHook"]
+                    ["IntegratedServerHook","IntegratedPermissionsHook","LanCommandGrantHook"]
                     """;
             case "26.2", "26.1.2" -> """
-                    ["HostPacketHook","IntegratedServerHook","IntegratedPermissionsHook","LanCommandGrantHook","CompositionAccess"]
+                    ["IntegratedServerHook","IntegratedPermissionsHook","LanCommandGrantHook","CompositionAccess"]
                     """;
             case "26.3", "26.4", "26.4.1" -> """
-                    ["HostPacketHook","IntegratedServerHook","CompositionAccess"]
+                    ["IntegratedServerHook","CompositionAccess"]
                     """;
             default -> throw new AssertionError("Missing client hooks for " + target);
         };

@@ -2,6 +2,8 @@ package dev.minebot.mixin;
 
 import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import dev.minebot.MineBot;
+import dev.minebot.bot.CompanionModes;
+import dev.minebot.bot.SurvivalRestore;
 import dev.minebot.carpet.ActionDriver;
 import net.minecraft.world.level.GameType;
 import net.minecraft.core.BlockPos;
@@ -13,6 +15,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /** Observe effective game mode changes and guard delayed mining on MineBot-owned bodies. */
@@ -28,9 +31,21 @@ abstract class DigCancellationHook implements ActionDriver.DigCancellation {
     @Shadow private int gameTicks;
     @Shadow private int destroyProgressStart;
 
-    @Inject(method = "changeGameModeForPlayer", at = @At("RETURN"))
-    private void minebot$modeChanged(GameType mode, CallbackInfoReturnable<Boolean> result) {
-        if (result.getReturnValueZ() && mode != GameType.SURVIVAL) MineBot.leftSurvival(player);
+    @Inject(method = "changeGameModeForPlayer", at = @At("HEAD"), cancellable = true)
+    private void minebot$guardMode(GameType mode, CallbackInfoReturnable<Boolean> result) {
+        if (!CompanionModes.playable(mode) && SurvivalRestore.managed(player)) result.setReturnValue(false);
+    }
+
+    // Also covers internal setters. During construction the player does not yet have a gameMode.
+    @Inject(method = "setGameModeForPlayer", at = @At("HEAD"), cancellable = true)
+    private void minebot$beforeModeWrite(GameType mode, GameType previous, CallbackInfo ci) {
+        if (player.gameMode == null) return;
+        if (!CompanionModes.playable(mode) && SurvivalRestore.managed(player)) {
+            ci.cancel();
+            return;
+        }
+        if (mode != player.gameMode() && (player.gameMode() == GameType.SURVIVAL || SurvivalRestore.managed(player)))
+            MineBot.changingMode(player);
     }
 
     @Override public int minebot$digTicks(BlockPos pos) {

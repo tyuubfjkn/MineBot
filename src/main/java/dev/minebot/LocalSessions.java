@@ -22,7 +22,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.players.NameAndId;
-import net.minecraft.world.level.GameType;
+import dev.minebot.bot.CompanionModes;
 import net.minecraft.world.level.storage.LevelResource;
 import org.slf4j.LoggerFactory;
 
@@ -101,7 +101,7 @@ final class LocalSessions {
     boolean present(ServerPlayer player) {
         if (!server.isSameThread() || disabled || !server.isRunning() || server.isStopped()
                 || CarpetBody.fake(player) || player.level().getServer() != server
-                || !CommandAccess.retainedEntity(player) || player.gameMode() != GameType.SURVIVAL
+                || !CommandAccess.retainedEntity(player) || !CompanionModes.ownerAllowed(player)
                 || player.connection == null || player.connection.player != player || player.hasDisconnected()
                 || !player.connection.isAcceptingMessages() || server.getSingleplayerProfile() == null) return false;
         var connection = ((ListenerConnection) player.connection).minebot$connection();

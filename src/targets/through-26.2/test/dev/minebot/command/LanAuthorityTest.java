@@ -19,8 +19,8 @@ class LanAuthorityTest {
 
     @Test void greedyTailPreservesTheExactPacketForOneUse() throws Exception {
         var owner = UUID.randomUUID();
-        for (String root : new String[]{"ai ", "minebot "}) {
-            String tail = root.equals("ai ") ? "MineBot {请跟我走  \"now\"}  " : "talk MineBot 请跟我走  \"now\"  ";
+        String root = "minebot talk MineBot ";
+        for (String tail : new String[]{"请跟我走  \"now\"  ", "  hello  world  "}) {
             var parsed = CommandArguments.tail().parse(new StringReader(tail));
             assertEquals(tail, parsed);
             LocalOrder.fromPacket(owner, root + tail, () -> {

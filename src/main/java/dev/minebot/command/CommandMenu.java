@@ -6,7 +6,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Predicate;
-import java.util.stream.Collectors;
 
 /** A fresh view for help and completion. Execution always checks the live session again. */
 record CommandMenu(List<String> operations, boolean local, boolean hasUsableCompanions) {
@@ -60,26 +59,30 @@ record CommandMenu(List<String> operations, boolean local, boolean hasUsableComp
     }
 
     String help(String topic) {
-        if (topic.isEmpty()) {
-            String example = operations.contains("join") && local && !hasUsableCompanions
-                    ? "/minebot bot join MineBot" : "/minebot bot status";
-            return "Use /minebot help <group> · " + String.join(", ", groups()) + "\nTry " + example;
+        var lines = new ArrayList<String>();
+        for (var form : CommandCatalog.FORMS) {
+            var op = form.operation();
+            if (!topic.isEmpty() && !form.syntax().startsWith(topic + " ") && !op.equals(topic)) continue;
+            String unavailable = operations.contains(op) ? "" : "（当前不可用）";
+            lines.add("/minebot " + form.syntax() + " · " + form.description() + unavailable);
+            if (form.syntax().equals("stop all")) {
+                lines.add("分组 · " + String.join("、", Order.GROUPS));
+                lines.add("target 可填名字、英文逗号分隔的名单或 all。name 只填一位。方括号表示可省略。");
+                lines.add("只能指挥自己的伙伴。行动通常要求伙伴在线、未冻结且同维度。");
+            }
         }
-        if (operations.contains(topic)) return usage(topic);
-        var children = children(topic);
-        if (children.isEmpty()) throw new IllegalArgumentException(Order.help(""));
-        return children.stream().map(this::usage).collect(Collectors.joining("\n"));
+        if (local && !hasUsableCompanions && operations.contains("join")
+                && (topic.isEmpty() || topic.equals("bot") || topic.equals("join")))
+            lines.add("首次召回示例 · /minebot bot join MineBot");
+        if (lines.isEmpty()) throw new IllegalArgumentException(Order.help(""));
+        return String.join("\n", lines);
     }
 
     String syntaxError(String op) {
-        return operations.contains(op) ? usage(op) : Order.help("");
+        return Order.help(op);
     }
 
-    // Successful actions can change their own visibility, e.g. the last free slot has just been taken.
     String usage(String op) {
-        if (!local && (op.equals("model") || op.equals("work"))) return "Use /minebot config " + op + " status";
-        if (op.equals("skin") && !hasUsableCompanions) return "Use /minebot bot skin list";
-        if (op.equals("join") && local && !hasUsableCompanions) return "Use /minebot bot join MineBot";
         return Order.help(op);
     }
 }

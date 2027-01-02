@@ -397,11 +397,21 @@ public final class SessionManager {
         return localModel;
     }
 
-    public void enableModel(ServerPlayer owner, String endpoint, String model, String secret, int limit) {
-        var local = localModel(owner);
-        var id = owner.getUUID();
-        sessionBudget.limit(limit);
-        local.enable(owner, CompletableFuture.supplyAsync(() -> ModelClient.local(id, endpoint, model, secret, sessionBudget), io));
+    public void enableModel(ServerPlayer owner, String endpoint, String model, String secret, int limit,
+                            ModelClient.Settings reuse) {
+        localModel(owner).configure(owner, owner.getUUID(), endpoint, model, secret, limit, reuse, sessionBudget, io);
+    }
+
+    public ModelClient.Settings modelSettings(ServerPlayer owner) {
+        return localModel(owner).settings(owner, owner.getUUID(), sessionBudget);
+    }
+
+    /** Additional restriction on motion, never a substitute for the caller's ownership checks. */
+    public boolean canFollow(UUID owner) {
+        requireThread();
+        var player = server.getPlayerList().getPlayer(owner);
+        return player != null && player.isAlive() && !player.isRemoved()
+                && player.gameMode() == net.minecraft.world.level.GameType.SURVIVAL;
     }
 
     public void disableModel(ServerPlayer owner) { localModel(owner).disable(); }
@@ -623,6 +633,24 @@ public final class SessionManager {
         session.owner.sendSystemMessage(Component.literal(name + " · " + message));
     }
 
+    public void changingMode(ServerPlayer player) {
+        requireThread();
+        for (var session : List.copyOf(sessions.values())) {
+            if (session.state == State.LEAVING || session.restore == null || session.restore.died()) continue;
+            var id = session.binding.id();
+            if (session.player == player) {
+                // An old break, placement, or model result cannot inherit new abilities.
+                agents.cancel(id);
+                session.task.interrupt("companion mode changed");
+                watch.forget(id);
+            } else if (session.owner == player) {
+                agents.disableFollow(id);
+                session.task.revokeFollow();
+                session.reportedSeparation = false;
+            }
+        }
+    }
+
     public void onTransition(ServerPlayer player, String reason) {
         requireThread();
         if (player.level().getServer() != server || server.getPlayerList().getPlayer(player.getUUID()) != player) return;
@@ -687,7 +715,7 @@ public final class SessionManager {
                 || !session.binding.owner().equals(player.getUUID())) return false;
         if (data.local || session.ownerState != OwnerState.ACTIVE) return CommandAccess.present(player);
         return player.connection != null && player.connection.player == player && !player.hasDisconnected()
-                && !player.isRemoved() && !player.isSpectator()
+                && !player.isRemoved() && CompanionModes.ownerAllowed(player)
                 && server.getPlayerList().getPlayer(session.binding.owner()) == player && CommandAccess.admitted(player);
     }
 
@@ -773,7 +801,7 @@ public final class SessionManager {
     public void leave(BotId id) {
         requireThread();
         admissions.remove(id);
-        agents.cancel(id);
+        agents.forget(id);
         Session session = sessions.get(id);
         if (session == null || session.state == State.LEAVING) return;
         if (session.player != null && session.restore.died()) {
@@ -813,7 +841,7 @@ public final class SessionManager {
         for (Session session : List.copyOf(sessions.values())) {
             if (session.owner == player) leave(session.binding.id());
             if (session.player == player) {
-                agents.cancel(session.binding.id());
+                agents.forget(session.binding.id());
                 overhead.remove(session.binding.id());
                 session.state = State.LEAVING;
                 session.task.close();
@@ -877,6 +905,7 @@ public final class SessionManager {
                 try {
                     guard.tick(id);
                     if (requireTask(id) != origin) continue;
+                    if (origin.followPending() && !canFollow(session.binding.owner())) origin.revokeFollow();
                     boolean separated = origin.followPending() && session.owner.level() != session.player.level();
                     if (separated && !session.reportedSeparation)
                         notifyOwner(id, session.owner, " · Waiting for you in my dimension.");

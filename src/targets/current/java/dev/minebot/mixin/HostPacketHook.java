@@ -3,6 +3,7 @@ package dev.minebot.mixin;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import dev.minebot.command.LocalOrder;
+import dev.minebot.command.MineBotCommand;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.ParseBox;
 import net.minecraft.server.level.ServerPlayer;
@@ -26,6 +27,7 @@ abstract class HostPacketHook {
             original.call(source, parsed, raw);
             return;
         }
+        if (MineBotCommand.rejectMalformed(player, raw)) return;
         LocalOrder.fromPacket(player.getUUID(), raw, () -> original.call(source, parsed, raw));
     }
 }

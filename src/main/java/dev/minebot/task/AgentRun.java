@@ -27,6 +27,7 @@ public final class AgentRun {
 
     /** A fixed order pinned to its exact task slot and ticket for the duration of an interjection. */
     public interface FixedOrder {
+        Progress progress();
         boolean safeToResume();
         void cancel();
     }
@@ -34,6 +35,12 @@ public final class AgentRun {
     /** All methods are synchronous and game-thread only. No callback is ever passed to an HTTP worker. */
     public interface Access {
         boolean valid(UUID owner, BotId id);
+        default boolean canFollow(UUID owner) { return true; }
+        default boolean hasOrder(BotId id) { return false; }
+        default void stopFixed(UUID owner, BotId id) {
+            var fixed = suspend(id);
+            if (fixed != null) fixed.cancel();
+        }
         void capture(UUID run, UUID owner, BotId id);
         WorldSummary.Actor observe(UUID run, BotId id);
         Progress progress(UUID run, BotId id);
@@ -51,6 +58,8 @@ public final class AgentRun {
     private final RunStats stats;
     private final Map<BotId, Member> current = new LinkedHashMap<>();
     private final Set<Run> runs = new LinkedHashSet<>();
+    private record Scope(UUID owner, Set<BotId> targets) {}
+    private final Map<Scope, List<WorldSummary.Exchange>> conversations = new LinkedHashMap<>();
     private int interval = 10;
 
     public AgentRun(Access access, Supplier<? extends AgentTransport> client, RunStats stats) {
@@ -67,7 +76,7 @@ public final class AgentRun {
         FixedOrder fixed;
         long revision;
         Progress progress = Progress.idle();
-        boolean installed, stalled, rechecking, needsPlan, progressed;
+        boolean installed, stalled, rechecking, needsPlan, progressed, followDisabled, includesFollow;
         int stalls;
 
         Member(BotId id, String role, Run run) {
@@ -119,6 +128,11 @@ public final class AgentRun {
                         + "|带回来|交给|带给|送过来|送给|交付|送回来|递给");
         final UUID id = UUID.randomUUID();
         final UUID owner;
+        final Scope scope;
+        final TalkIntent intent;
+        final boolean replacing;
+        boolean detached;
+        String utterance;
         final AgentTransport transport;
         final Map<BotId, Member> members = new LinkedHashMap<>();
         final FeedbackScheduler clock = new FeedbackScheduler();
@@ -132,17 +146,22 @@ public final class AgentRun {
         boolean awaiting, fresh = true, retried, measured, deferredQuestion, deliveryRequired, negated;
         int broken, placed, collected, delivered;
 
-        Run(UUID owner, AgentTransport transport, String goal, int interval) {
-            this.owner = owner;
+        Run(Scope scope, AgentTransport transport, String goal, int interval, TalkIntent intent, boolean replacing) {
+            this.scope = scope;
+            this.owner = scope.owner();
+            this.intent = intent;
+            this.replacing = replacing;
             this.transport = transport;
+            this.utterance = goal;
             this.goal = goal;
-            this.limits = WorkLimits.parse(goal);
-            this.negated = WorkLimits.negated(goal);
+            this.limits = intent == TalkIntent.ORDER ? WorkLimits.parse(goal) : WorkLimits.NONE;
+            this.negated = intent == TalkIntent.WITHDRAW;
             this.deliveryRequired = HANDOFF.matcher(goal.toLowerCase(Locale.ROOT)).find();
             clock.interval(interval);
         }
 
         void clarify(String answer) {
+            utterance = answer;
             boolean installed = members.values().stream().anyMatch(m -> m.installed);
             negated |= WorkLimits.negated(answer);
             deliveryRequired |= HANDOFF.matcher(answer.toLowerCase(Locale.ROOT)).find();
@@ -234,10 +253,6 @@ public final class AgentRun {
 
     public String talk(UUID owner, List<BotId> targets, String text) {
         IntentInput.talk(text);
-        var transport = client.get();
-        if (!transport.allowed(owner))
-            throw new IllegalArgumentException("AI unavailable. Use /minebot config model setup or contact the server owner.");
-        if (transport.exhausted()) throw new IllegalArgumentException("No requests left. Check /minebot config model limit.");
         if (targets.isEmpty() || targets.size() > 255 || new HashSet<>(targets).size() != targets.size())
             throw new IllegalArgumentException("Choose online companions.");
         for (var id : targets) {
@@ -246,10 +261,33 @@ public final class AgentRun {
                 throw new IllegalArgumentException("Companion unavailable.");
         }
 
+        var intent = TalkIntent.classify(text);
+        if (intent == TalkIntent.STOP) {
+            hardStop(owner, targets);
+            return "已停止，伙伴原地待命。";
+        }
+
+        var scope = new Scope(owner, Set.copyOf(targets));
         var first = current.get(targets.getFirst());
         var prior = first == null ? null : first.run;
-        boolean answering = prior != null && prior.awaiting && prior.members.keySet().equals(Set.copyOf(targets))
+        boolean same = prior != null && prior.scope.equals(scope) && prior.members.keySet().equals(scope.targets())
                 && targets.stream().allMatch(id -> current.get(id) == prior.members.get(id));
+        boolean answering = same && prior.awaiting && prior.intent != TalkIntent.UNCLEAR
+                && (WorkLimits.quantityAnswer(text) || intent == TalkIntent.CHAT
+                || intent == TalkIntent.ORDER && prior.intent == TalkIntent.ORDER
+                && !TalkIntent.replacesQuestion(text) && !WorkLimits.changesSkill(prior.goal, text));
+        boolean busy = targets.stream().anyMatch(id -> current.containsKey(id) || access.hasOrder(id));
+        boolean replacing = !answering && (intent == TalkIntent.ORDER || intent == TalkIntent.WITHDRAW) && busy;
+        // Freeze and retire before transport checks or sampling. Even a failed replacement revokes consent.
+        if (replacing) hardStop(owner, targets);
+        if (!answering && busy && intent == TalkIntent.CHAT && (prior == null || !prior.fresh))
+            intent = TalkIntent.UNCLEAR;
+        var transport = client.get();
+        if (answering || intent != TalkIntent.UNCLEAR) {
+            if (!transport.allowed(owner))
+                throw new IllegalArgumentException("AI unavailable. Use /minebot config model setup or contact the server owner.");
+            if (transport.exhausted()) throw new IllegalArgumentException("No requests left. Check /minebot config model limit.");
+        }
         if (answering) {
             // Answering a question cannot silently move the original site, even before the first plan.
             prior.clarify(text);
@@ -258,16 +296,17 @@ public final class AgentRun {
             return "Received.";
         }
 
-        var run = new Run(owner, transport, text, interval);
-        if (prior != null && prior.members.keySet().equals(Set.copyOf(targets))
-                && targets.stream().allMatch(id -> current.get(id) == prior.members.get(id))) {
+        var run = new Run(scope, transport, text, interval, intent, replacing);
+        if (same && !replacing && prior.fresh && !prior.awaiting) {
             if (prior.question.isEmpty()) run.updates.addAll(prior.updates);
-            addUpdate(run, prior.goal);
+            addUpdate(run, WorldSummary.Exchange.context(prior.goal));
         }
         // Capture the entire selection before freezing or replacing even the first previous order.
         try {
             for (var id : targets) {
-                run.members.put(id, new Member(id, "b" + (run.members.size() + 1), run));
+                var member = new Member(id, "b" + (run.members.size() + 1), run);
+                member.followDisabled = !access.canFollow(owner);
+                run.members.put(id, member);
                 access.capture(run.id, owner, id);
             }
         } catch (RuntimeException unavailable) {
@@ -294,8 +333,37 @@ public final class AgentRun {
             if (old == null) m.fixed = fixed;
             if (run.negated) discardPrevious(m);
         }
+        if (intent == TalkIntent.UNCLEAR) {
+            run.awaiting = true;
+            return "已暂停。请明确说要做什么，或说“停止”。";
+        }
         send(run);
         return "Received.";
+    }
+
+    private void hardStop(UUID owner, List<BotId> targets) {
+        for (var id : targets) {
+            cancel(id);
+            access.stopFixed(owner, id);
+        }
+    }
+
+    /** A trip out of survival permanently disallows follow on this generation, even on same-tick return. */
+    public void disableFollow(BotId id) {
+        for (var m = current.get(id); m != null; m = m.previous) {
+            m.followDisabled = true;
+            if (m.includesFollow || m.fixed != null && m.fixed.progress().action().equals("follow")) {
+                cancel(id);
+                return;
+            }
+        }
+    }
+
+    public void forget(BotId id) {
+        cancel(id);
+        // A surviving teammate may still finish an in-flight group turn. It cannot recreate that history.
+        for (var run : runs) if (run.scope.targets().contains(id)) run.detached = true;
+        conversations.keySet().removeIf(scope -> scope.targets().contains(id));
     }
 
     private static void addUpdate(Run run, String text) {
@@ -314,6 +382,7 @@ public final class AgentRun {
     }
 
     public void cancelAll() {
+        conversations.clear();
         for (var id : List.copyOf(current.keySet())) cancel(id);
     }
 
@@ -382,7 +451,7 @@ public final class AgentRun {
         for (var member : List.copyOf(run.members.values())) {
             if (current.get(member.id) != member) continue;
             if (!access.valid(run.owner, member.id)) {
-                cancel(member.id);
+                forget(member.id);
                 continue;
             }
             if (!member.installed || run.awaiting || member.stalled) continue;
@@ -415,9 +484,19 @@ public final class AgentRun {
 
     private WorldSummary.Role snapshot(Member member) {
         var p = member.progress;
+        String activeGoal = "";
+        if (member.previous != null) {
+            var old = member.previous.run;
+            p = access.progress(old.id, member.id);
+            // Never transfer a private goal into a team conversation, or vice versa.
+            activeGoal = old.scope.equals(member.run.scope) ? old.goal : p.action();
+        } else if (member.fixed != null) {
+            p = member.fixed.progress();
+            activeGoal = p.action();
+        }
         return new WorldSummary.Role(access.observe(member.run.id, member.id), p.action(),
                 p.phase().name().toLowerCase(Locale.ROOT), p.broken(), p.placed(), p.collected(), p.delivered(),
-                member.remaining());
+                member.remaining(), activeGoal);
     }
 
     private boolean send(Run run) {
@@ -438,7 +517,12 @@ public final class AgentRun {
                 stamps.put(m.role, new Stamp(m));
             }
             var summary = new WorldSummary(run.goal, run.updates, run.question, roles, run.clock.events(),
-                    run.recent, run.limits);
+                    run.recent, run.limits, run.detached ? List.of() : conversations.getOrDefault(run.scope, List.of()),
+                    switch (run.intent) {
+                        case QUESTION -> "question";
+                        case WITHDRAW -> "withdrawal";
+                        default -> run.replacing ? "replacement" : "";
+                    });
             var future = run.transport.decide(run.owner, UUID.randomUUID(), summary);
             run.flight = new Flight(summary, stamps, future);
             run.clock.sent();
@@ -489,8 +573,15 @@ public final class AgentRun {
             return;
         }
         var choice = reply.resultNow();
+        // "Don't stop" may release the interrupted ticket, never create a new action.
+        if (choice.kind() == AgentDecision.Kind.CONTINUE && TalkIntent.keepsGoing(run.goal))
+            choice = new AgentDecision(AgentDecision.Kind.REPLY, choice.message(), Map.of(), 0);
         Result result = Result.FAILED;
         try {
+            if (!choice.message().isEmpty()) IntentInput.talk(choice.message());
+            if (run.intent != TalkIntent.ORDER && choice.kind() != AgentDecision.Kind.REPLY
+                    && choice.kind() != AgentDecision.Kind.ASK)
+                throw new IllegalArgumentException("没有收到明确的行动指令，请说明要做什么。");
             if (choice.kind() == AgentDecision.Kind.PLAN || choice.kind() == AgentDecision.Kind.CONTINUE
                     || choice.kind() == AgentDecision.Kind.REPLY) {
                 boolean paused = false;
@@ -550,6 +641,7 @@ public final class AgentRun {
                     access.tell(run.owner, partial ? "Task ended early. Verified blocks: " + done + "." : "Task complete.");
                 }
             }
+            remember(run, choice);
             result = choice.kind() == AgentDecision.Kind.ASK ? Result.CLARIFY : Result.SUCCESS;
             if (!choice.message().isEmpty() && choice.kind() != AgentDecision.Kind.FINISH)
                 access.tell(run.owner, choice.message());
@@ -561,6 +653,23 @@ public final class AgentRun {
         }
     }
 
+    private void remember(Run run, AgentDecision choice) {
+        if (run.detached) return;
+        String response = switch (choice.kind()) {
+            case REPLY, ASK -> choice.message();
+            case PLAN -> "plan_started";
+            case FINISH -> "verified: broken=" + run.broken + ", placed=" + run.placed + ", delivered=" + run.delivered;
+            default -> "";
+        };
+        if (response.isEmpty() || run.utterance == null && choice.kind() != AgentDecision.Kind.FINISH) return;
+        var turn = new WorldSummary.Exchange(run.utterance == null ? run.goal : run.utterance, response);
+        run.utterance = null;
+        var history = conversations.computeIfAbsent(run.scope, key -> new ArrayList<>());
+        if (history.size() == 6) history.removeFirst();
+        history.add(turn);
+        if (conversations.size() > 512) conversations.remove(conversations.keySet().iterator().next());
+    }
+
     private void install(Run run, WorldSummary summary, AgentDecision decision, List<Member> members) {
         var offered = Dispatcher.shares(decision, summary);
         boolean firstWork = run.shares.isEmpty() && !offered.isEmpty();
@@ -568,6 +677,9 @@ public final class AgentRun {
         var plans = new LinkedHashMap<BotId, List<Step>>();
         for (var m : members) {
             if (!active(m) || !access.valid(run.owner, m.id)) throw new IllegalArgumentException("Companion unavailable.");
+            if ((m.followDisabled || !access.canFollow(run.owner)) && decision.plans().get(m.role).stream()
+                    .anyMatch(step -> step.action().equals("follow")))
+                throw new IllegalArgumentException("已停止跟随。请在生存模式下重新下达跟随指令。");
             int bound = Math.min(m.remaining(), offered.getOrDefault(m.role, 0));
             plans.put(m.id, Dispatcher.validate(decision.plans().get(m.role),
                     summary.actors().get(m.role), snapshot(m), bound));
@@ -578,6 +690,7 @@ public final class AgentRun {
             if (!active(m)) continue;
             discardPrevious(m);
             m.installed = true;
+            m.includesFollow = plans.get(m.id).stream().anyMatch(step -> step.action().equals("follow"));
             m.rechecking = false;
             m.needsPlan = false;
             run.deliveryRequired |= plans.get(m.id).stream().anyMatch(s -> s.action().equals("deliver"));
@@ -616,16 +729,6 @@ public final class AgentRun {
 
     private static String failureReason(ModelClient.Failure failure) {
         if (failure == null) return "AI request cancelled.";
-        return switch (failure.kind()) {
-            case AUTHENTICATION -> "Authentication failed. Check the key, model and account permissions.";
-            case RATE_LIMITED -> "The provider rate limit was reached. Try later.";
-            case BUDGET -> "Request allowance exhausted or unavailable. Check the session or server daily limit.";
-            case TIMEOUT -> "The provider timed out.";
-            case CONNECTION, TEMPORARY -> "Cannot reach the provider.";
-            case RESPONSE -> "Invalid or unauthorized AI response.";
-            case CAPACITY -> "The group summary is too large. Select fewer companions.";
-            case BUSY -> "Model busy. Try again.";
-            default -> "AI unavailable. Check the model settings.";
-        };
+        return failure.explanation();
     }
 }

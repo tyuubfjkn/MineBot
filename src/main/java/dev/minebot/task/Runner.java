@@ -11,6 +11,7 @@ import dev.minebot.survival.Needs;
 import dev.minebot.task.Outcome.State;
 import dev.minebot.world.Observation;
 import dev.minebot.world.TargetLock;
+import dev.minebot.world.WorldWatch;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -37,6 +38,7 @@ public final class Runner {
         private Deliver delivery;
         private Phase phase = Phase.IDLE;
         private int holdTicks;
+        private BlockPos rally;
         private UUID automatic;
 
         public Work(SessionManager sessions) { movement = new FollowTask(sessions); }
@@ -54,6 +56,7 @@ public final class Runner {
             delivery = null;
             if (slot.active().isEmpty()) {
                 phase = Phase.IDLE;
+                rally = null;
                 target = null;
                 automatic = null;
             }
@@ -213,6 +216,8 @@ public final class Runner {
         var slots = new LinkedHashMap<BotId, TaskSlot>();
         for (var id : plans.keySet()) {
             sessions.registry().binding(owner, id);
+            if (fixed && plans.get(id).stream().anyMatch(step -> "follow".equals(step.action())))
+                requireFollow(owner);
             slots.put(id, sessions.task(id).orElseThrow(() -> new IllegalArgumentException("Companion is offline.")));
         }
         var request = UUID.randomUUID();
@@ -238,6 +243,11 @@ public final class Runner {
                 throw new IllegalArgumentException(refusal.getMessage() + STOPPED);
             throw refusal;
         }
+    }
+
+    private void requireFollow(UUID owner) {
+        if (!sessions.canFollow(owner))
+            throw new IllegalArgumentException("Only owners in survival mode can order continuous follow.");
     }
 
     private void check(Ticket ticket, List<Step> plan, boolean fixed) {
@@ -316,6 +326,7 @@ public final class Runner {
         for (int index = 0; index < plan.size(); index++) {
             var step = plan.get(index);
             if (!dev.minebot.survival.LawPolicy.order(step)) return false;
+            if (step.action().equals("follow") && !sessions.canFollow(sessions.requireOwner(id).getUUID())) return false;
             boolean last = index + 1 == plan.size();
             switch (step.action()) {
                 case "mine_iron", "bridge" -> {
@@ -402,6 +413,7 @@ public final class Runner {
                         if (!agent || !dev.minebot.survival.LawPolicy.order(step)) throw invalid();
                     }
                     case "return", "return_to_owner", "follow", "retreat", "deliver" -> {
+                        if (step.action().equals("follow")) requireFollow(sessions.requireOwner(id).getUUID());
                         if (!"owner".equals(step.target()) || step.count() != 0) throw invalid();
                         if (!last && (step.action().equals("follow") || step.action().equals("retreat")))
                             throw invalid();
@@ -485,9 +497,18 @@ public final class Runner {
                 job.holdTicks = 20 * step.count();
                 yield "Waiting for " + step.count() + "s.";
             }
-            case "return", "return_to_owner" -> "Returning to you.";
-            case "retreat" -> "Retreating with you.";
-            case "follow" -> "Following you.";
+            case "return", "return_to_owner", "retreat" -> {
+                if (!sessions.canFollow(sessions.requireOwner(id).getUUID())) {
+                    job.rally = WorldWatch.localCamp(sessions.requireOwner(id)).orElseThrow(() ->
+                            new IllegalArgumentException("No safe ground near your position. Choose a clear landing."));
+                    yield "Returning to the safe spot near your current position.";
+                }
+                yield step.action().equals("retreat") ? "Retreating with you." : "Returning to you.";
+            }
+            case "follow" -> {
+                requireFollow(sessions.requireOwner(id).getUUID());
+                yield "Following you.";
+            }
             default -> throw invalid();
         };
     }
@@ -555,8 +576,16 @@ public final class Runner {
         var step = slot.plan().getFirst();
         var owner = sessions.requireOwner(id);
         switch (step.action()) {
-            case "follow", "retreat" -> job.movement.tick(ticket, owner, false);
-            case "return", "return_to_owner" -> job.movement.tick(ticket, owner, true);
+            case "follow", "retreat", "return", "return_to_owner" -> {
+                if (job.rally != null) {
+                    var arrival = job.movement.walkTo(ticket, owner, job.rally);
+                    if ((arrival.state() == State.BLOCKED || arrival.state() == State.DONE)
+                            && slot.finish(ticket, arrival.state(), arrival.reason())) tell(id, arrival.reason());
+                } else if (!sessions.canFollow(owner.getUUID())) {
+                    slot.interrupt("owner left survival");
+                } else job.movement.tick(ticket, owner,
+                        step.action().equals("return") || step.action().equals("return_to_owner"));
+            }
             case "hold" -> {
                 if (--job.holdTicks <= 0) slot.finish(ticket, State.DONE, "wait complete");
             }

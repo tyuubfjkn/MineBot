@@ -1,5 +1,7 @@
 package dev.minebot.carpet;
 
+import dev.minebot.bot.CompanionModes;
+
 import carpet.patches.EntityPlayerMPFake;
 import carpet.patches.FakeClientConnection;
 import dev.minebot.MineBot;
@@ -201,7 +203,8 @@ public final class CarpetBody {
 
     private ServerPlayer owner() {
         var player = server.getPlayerList().getPlayer(binding.owner());
-        if (player == null || fake(player) || !player.isAlive() || player.hasDisconnected() || player.isSpectator()
+        if (player == null || fake(player) || !player.isAlive() || player.hasDisconnected()
+                || !CompanionModes.ownerAllowed(player)
                 || player.connection == null || player.connection.player != player
                 || player.isRemoved() || BotRegistry.local(binding) && !MineBot.localOwner(player))
             throw new Retry("waiting for owner");
@@ -490,7 +493,7 @@ public final class CarpetBody {
 
     public boolean owns(ServerPlayer player) {
         return player != null && player == placed && present() && matches(player, binding)
-                && !player.hasDisconnected() && !player.isRemoved() && player.gameMode() == GameType.SURVIVAL
+                && !player.hasDisconnected() && !player.isRemoved() && CompanionModes.playable(player.gameMode())
                 && ordinary(player.nameAndId());
     }
 

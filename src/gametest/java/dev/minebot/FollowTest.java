@@ -2,7 +2,7 @@ package dev.minebot;
 
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
-import dev.minebot.command.AiCommand;
+import dev.minebot.command.MineBotCommand;
 import dev.minebot.nav.FollowTask;
 import dev.minebot.nav.TimedFollow;
 import dev.minebot.task.Outcome.State;
@@ -404,7 +404,7 @@ public final class FollowTest {
     }
 
     private void command(GameTestHelper test, String verb) {
-        int result = AiCommand.dispatch(owner.player, name + " {" + verb + "}");
+        int result = MineBotCommand.dispatch(owner.player, verb + " " + name);
         test.assertValueEqual(result, 1, verb + " failed: " + owner.message);
     }
 
@@ -417,7 +417,7 @@ public final class FollowTest {
             double travelled = bot.getX() - start.getX() - 0.5;
             test.assertTrue(travelled > 3.2, "Fell behind walking pace, moved " + travelled);
             var ticket = slot.active().orElseThrow();
-            command(test, "rename Hiker");
+            test.assertValueEqual(MineBotCommand.dispatch(owner.player, "bot rename " + name + " Hiker"), 1, owner.message);
             owner.fixture.awaitProfiles();
             name = "Hiker";
             command(test, "status");

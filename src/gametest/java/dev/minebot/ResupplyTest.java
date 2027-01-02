@@ -3,7 +3,7 @@ package dev.minebot;
 import dev.minebot.OverheadTest.Viewer;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
-import dev.minebot.command.AiCommand;
+import dev.minebot.command.MineBotCommand;
 import dev.minebot.survival.Needs;
 import dev.minebot.task.Outcome.State;
 import dev.minebot.task.Step;
@@ -77,9 +77,9 @@ public final class ResupplyTest {
             for (var word : new String[]{"MB-Pack", "health", "food", "pickaxe", "inventory"})
                 test.assertTrue(owner.literals.getLast().contains(word), "Missing " + word + " in " + owner.literals);
             test.assertValueEqual(visitor.literals.size(), other, "Leaked requests");
-            test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Pack {resume}"), 0, "Idle resumed");
+            test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command resume MB-Pack"), 0, "Idle resumed");
             bot.setHealth(13.700001F);
-            test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Pack {status}"), 1, "Status");
+            test.assertValueEqual(MineBotCommand.dispatch(owner.player, "bot status MB-Pack"), 1, "Status");
             var status = owner.message.toLowerCase(java.util.Locale.ROOT);
             test.assertTrue(status.contains("13.7/20") && status.contains("idle")
                     && status.indexOf("idle") == status.lastIndexOf("idle"), "Bad status " + status);
@@ -102,10 +102,10 @@ public final class ResupplyTest {
             test.assertValueEqual(visitor.literals.size(), other, "Leaked task request");
             inv.setItem(1, new ItemStack(Items.COBBLESTONE, 2));
         }).thenExecuteAfter(6, () -> {
-            test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Pack {status}"), 1, "Blocked status");
+            test.assertValueEqual(MineBotCommand.dispatch(owner.player, "bot status MB-Pack"), 1, "Blocked status");
             test.assertTrue(owner.message.contains("1 more cobblestone") && owner.message.contains("0/5"),
                     "Partial supply status " + owner.message);
-            test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Pack {resume}"), 0, "Partial resumed");
+            test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command resume MB-Pack"), 0, "Partial resumed");
             inv.setItem(1, new ItemStack(Items.COBBLESTONE, 3));
             checkReady(test, manager, owner, visitor);
         });
@@ -121,11 +121,11 @@ public final class ResupplyTest {
             test.assertValueEqual(visitor.literals.size(), other, "Leaked Ready prompt");
             test.assertTrue(visitor.text.endsWith("Ready"), "Expected Ready, got " + visitor.text);
             test.assertValueEqual(slot.outcome().state(), State.BLOCKED, "Auto-started");
-            test.assertValueEqual(AiCommand.dispatch(visitor.player, "MB-Pack {resume}"), 0, "Wrong owner");
+            test.assertValueEqual(MineBotCommand.dispatch(visitor.player, "command resume MB-Pack"), 0, "Wrong owner");
             inv.setItem(1, ItemStack.EMPTY);
-            test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Pack {resume}"), 0, "Stale Ready");
+            test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command resume MB-Pack"), 0, "Stale Ready");
             inv.setItem(1, new ItemStack(Items.COBBLESTONE, 3));
-            test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Pack {resume}"), 1, "Cannot resume");
+            test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command resume MB-Pack"), 1, "Cannot resume");
             test.assertValueEqual(slot.outcome().state(), State.AWAIT_CONFIRM, "Skipped bridge preview");
             var ticket = slot.begin(UUID.randomUUID());
             test.assertTrue(slot.accept(ticket, List.of(new Step("mine_iron", "ore", 3))), "Setup mining");
@@ -163,7 +163,7 @@ public final class ResupplyTest {
             test.assertValueEqual(owner.literals.size() - before, 3, "Repeated prompt during cooldown");
             test.assertValueEqual(visitor.literals.size(), other, "Leaked mining prompts");
             test.assertValueEqual(slot.outcome().state(), State.BLOCKED, "Mining auto-started");
-            test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Pack {resume}"), 1, "Stone pick refused");
+            test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command resume MB-Pack"), 1, "Stone pick refused");
             test.assertValueEqual(slot.outcome().completed(), 1, "Progress lost");
             test.assertValueEqual(slot.outcome().state(), State.RUNNING, "Did not resume");
             verifyCapacityAndDelivery(test, manager, owner);
@@ -177,21 +177,21 @@ public final class ResupplyTest {
         var mining = slot.active().orElseThrow();
         test.assertTrue(manager.pauseForSupplies(mining, 1, () -> true, () -> 0), "Mined into full inventory");
         inv.setItem(1, new ItemStack(Items.RAW_IRON, 63));
-        test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Pack {resume}"), 1, "Ignored merge space");
+        test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command resume MB-Pack"), 1, "Ignored merge space");
         var delivery = slot.begin(UUID.randomUUID());
         var earned = new AtomicInteger(1);
         test.assertTrue(slot.accept(delivery, List.of(new Step("deliver", "owner", 4))), "Setup delivery");
         test.assertTrue(manager.pauseForSupplies(delivery, 1, () -> true, earned::get), "Used old stock");
-        test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Pack {resume}"), 0, "Counted unearned iron");
+        test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command resume MB-Pack"), 0, "Counted unearned iron");
         earned.set(3);
         inv.setItem(1, new ItemStack(Items.RAW_IRON, 2));
-        test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Pack {resume}"), 0, "Counted absent iron");
+        test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command resume MB-Pack"), 0, "Counted absent iron");
         inv.setItem(1, new ItemStack(Items.RAW_IRON, 3));
         test.startSequence().thenExecuteAfter(6, () -> {
             test.assertValueEqual(manager.notice(ID), Needs.Notice.READY, "Delivery not ready");
             manager.stop(owner.player.getUUID(), ID);
             test.assertValueEqual(manager.notice(ID), Needs.Notice.NONE, "Stale notice after stop");
-            test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Pack {resume}"), 0, "Resumed after stop");
+            test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command resume MB-Pack"), 0, "Resumed after stop");
             var next = slot.begin(UUID.randomUUID());
             test.assertTrue(slot.accept(next, List.of(new Step("bridge", "original", 5))), "Setup second bridge");
             test.assertTrue(manager.pauseForSupplies(next, 1, () -> true, () -> 0), "Second bridge not paused");
@@ -200,7 +200,7 @@ public final class ResupplyTest {
             test.assertValueEqual(manager.notice(ID), Needs.Notice.READY, "Second bridge not ready");
             manager.onTransition(owner.player, "changed dimension");
             test.assertValueEqual(manager.notice(ID), Needs.Notice.NONE, "Stale transition notice");
-            test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Pack {resume}"), 0, "Stale session");
+            test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command resume MB-Pack"), 0, "Stale session");
             var fresh = manager.task(ID).orElseThrow();
             var ticket = fresh.begin(UUID.randomUUID());
             test.assertTrue(fresh.accept(ticket, List.of(new Step("bridge", "original", 5))), "Setup logout");

@@ -117,7 +117,6 @@ public final class HardcoreProbe implements ClientModInitializer {
     private void checks(String name) {
         requests.add(new Request("minebot bot status " + name, name + " is " + LOCK));
         requests.add(new Request("minebot bot join " + name, LOCK));
-        requests.add(new Request("ai " + name + " {join}", LOCK));
     }
 
     private void verify(Minecraft mc) {

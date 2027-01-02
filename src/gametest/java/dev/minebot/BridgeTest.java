@@ -3,7 +3,6 @@ package dev.minebot;
 import dev.minebot.OverheadTest.Viewer;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
-import dev.minebot.command.AiCommand;
 import dev.minebot.command.MineBotCommand;
 import dev.minebot.task.Outcome.State;
 import java.io.IOException;
@@ -77,7 +76,7 @@ public final class BridgeTest {
     }
 
     private static void command(GameTestHelper test, Viewer owner, String message, int expected) {
-        int actual = AiCommand.dispatch(owner.player, "MB-Span {" + message + "}");
+        int actual = MineBotCommand.dispatch(owner.player, message);
         test.assertValueEqual(actual, expected, message + " -> " + owner.message);
     }
 
@@ -107,22 +106,22 @@ public final class BridgeTest {
         });
         inventory.setItem(14, new ItemStack(Items.COBBLESTONE, 2));
         owner.player.snapTo(Vec3.atBottomCenterOf(lip.above()).add(-2.25, 0, 0), -90, 36);
-        command(test, owner, "bridge 5", 1);
+        command(test, owner, "command bridge MB-Span 5", 1);
         var sequence = test.startSequence();
         sequence.thenExecuteAfter(8, () -> {
             test.assertTrue(other.text.endsWith("Need 3 cobblestone"), other.text);
             inventory.setItem(15, new ItemStack(Items.COBBLESTONE, 2));
         }).thenExecuteAfter(8, () -> {
             test.assertTrue(other.text.endsWith("Need 1 cobblestone"), other.text);
-            command(test, owner, "resume", 0);
+            command(test, owner, "command resume MB-Span", 0);
             inventory.setItem(16, new ItemStack(Items.COBBLESTONE));
         }).thenExecuteAfter(8, () -> {
             test.assertTrue(other.text.endsWith("Ready"), other.text);
-            command(test, owner, "confirm", 0);
-            command(test, owner, "resume", 1);
+            command(test, owner, "command confirm MB-Span", 0);
+            command(test, owner, "command resume MB-Span", 1);
             test.assertTrue(owner.message.contains("5 cobblestone") && owner.message.contains("/minebot command confirm MB-Span")
                     && !owner.message.endsWith(".."), owner.message);
-            command(test, owner, "status", 1);
+            command(test, owner, "bot status MB-Span", 1);
             test.assertTrue(owner.message.contains("Awaiting confirmation") && owner.message.contains("Bridge 0/5"),
                     owner.message);
         }).thenExecuteAfter(10, () -> {
@@ -132,45 +131,45 @@ public final class BridgeTest {
             test.assertValueEqual(refill.orders().attempts(), 1L, "Refill created another order");
             test.assertValueEqual(refill.orders().pending(), 1L, "Preview ended the order");
             test.assertValueEqual(refill.firstActionNanos().total(), 0L, "Preview reported as an input");
-            command(test, owner, "stop", 1);
-            command(test, owner, "confirm", 0);
+            command(test, owner, "command stop MB-Span", 1);
+            command(test, owner, "command confirm MB-Span", 0);
             inventory.clearContent();
             var pending = slot.begin(UUID.randomUUID());
             refusedPreview(test, owner, 3);
             test.assertTrue(slot.pending().filter(pending::equals).isPresent(), "Discarded pending request");
             slot.reject(pending);
-            command(test, owner, "follow", 1);
+            command(test, owner, "command follow MB-Span", 1);
             var following = slot.active().orElseThrow();
             refusedPreview(test, owner, 3);
             test.assertTrue(slot.isCurrent(following), "Missing cobblestone displaced follow");
             inventory.setItem(14, new ItemStack(Items.COBBLESTONE, 3));
-            command(test, owner, "bridge 3", 1);
+            command(test, owner, "command bridge MB-Span 3", 1);
             var preview = slot.active().orElseThrow();
             refusedPreview(test, owner, 5);
             test.assertTrue(slot.active().filter(preview::equals).isPresent(), "Displaced a valid preview");
             test.assertValueEqual(slot.outcome().state(), State.AWAIT_CONFIRM, slot.status());
-            command(test, other, "confirm", 0);
+            command(test, other, "command confirm MB-Span", 0);
         }).thenExecuteAfter(30, () -> {
             test.assertValueEqual(inventory.countItem(Items.COBBLESTONE), 3, "Spent before confirmation");
             test.getLevel().setBlockAndUpdate(lip.east(3), Blocks.CHEST.defaultBlockState());
-            command(test, owner, "confirm", 0);
+            command(test, owner, "command confirm MB-Span", 0);
             test.getLevel().removeBlock(lip.east(3), false);
-            command(test, owner, "confirm", 0);
+            command(test, owner, "command confirm MB-Span", 0);
             test.assertValueEqual(inventory.countItem(Items.COBBLESTONE), 3, "Spent on rejection");
-            command(test, owner, "bridge 3", 1);
+            command(test, owner, "command bridge MB-Span 3", 1);
             test.getLevel().removeBlock(lip, false);
             test.getLevel().setBlockAndUpdate(lip, Blocks.STONE.defaultBlockState());
-            command(test, owner, "confirm", 0);
-            command(test, owner, "bridge 3", 1);
-            command(test, owner, "confirm", 1);
+            command(test, owner, "command confirm MB-Span", 0);
+            command(test, owner, "command bridge MB-Span 3", 1);
+            command(test, owner, "command confirm MB-Span", 1);
         }).thenWaitUntil(() -> test.assertTrue(bot.getX() > lip.getX() - 5, "Approach " + slot.status()))
-                .thenExecute(() -> command(test, owner, "stop", 1));
+                .thenExecute(() -> command(test, owner, "command stop MB-Span", 1));
         sequence.thenExecuteAfter(8, () -> {
             test.assertTrue(bot.zza == 0 && bot.getX() < lip.getX() && uses[0] == 0, "Continued approach");
-            command(test, owner, "bridge 3", 1);
+            command(test, owner, "command bridge MB-Span 3", 1);
             owner.player.setYRot(90);
-            command(test, owner, "confirm", 1);
-            command(test, owner, "confirm", 0);
+            command(test, owner, "command confirm MB-Span", 1);
+            command(test, owner, "command confirm MB-Span", 0);
         }).thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
                 .thenExecute(() -> {
                     test.assertValueEqual(slot.outcome().state(), State.DONE, slot.status() + " at " + bot.position());
@@ -185,7 +184,7 @@ public final class BridgeTest {
         course.abort();
         course.veto(() -> InteractionResult.FAIL);
         course.veto(() -> {
-            AiCommand.dispatch(owner.player, "MB-Span {stop}");
+            MineBotCommand.dispatch(owner.player, "command stop MB-Span");
             return InteractionResult.PASS;
         });
         course.veto(() -> {
@@ -221,7 +220,7 @@ public final class BridgeTest {
             inventory.setItem(0, new ItemStack(Items.COBBLESTONE, length));
             owner.player.setYRot(-90);
             for (int i = 1; i <= 5; i++) bot.level().removeBlock(lip.east(i), false);
-            command(test, owner, "bridge " + length, 1);
+            command(test, owner, "command bridge MB-Span " + length, 1);
         }
 
         private void check(int placed, int left) {
@@ -238,11 +237,11 @@ public final class BridgeTest {
             sequence.thenExecute(() -> {
                 setup(3);
                 manager.onDamage(bot);
-                command(test, owner, "confirm", 0);
+                command(test, owner, "command confirm MB-Span", 0);
             }).thenExecuteAfter(15, () -> {
                 check(0, 3);
                 setup(3);
-                command(test, owner, "confirm", 1);
+                command(test, owner, "command confirm MB-Span", 1);
                 var pos = lip.east(2).above(3);
                 test.assertTrue(bot.level().isPositionEntityTicking(pos), "Falling sand chunk is not ticking");
                 bot.level().setBlockAndUpdate(pos, Blocks.SAND.defaultBlockState());
@@ -251,19 +250,19 @@ public final class BridgeTest {
                 check(0, 3);
                 test.assertTrue(slot.active().isEmpty(), "Building into falling sand");
                 setup(3);
-                command(test, owner, "confirm", 1);
+                command(test, owner, "command confirm MB-Span", 1);
             }).thenWaitUntil(() -> test.assertTrue(bot.getX() > lip.getX() + 1, "Not at edge " + slot.status()))
-                    .thenExecute(() -> command(test, owner, "stop", 1))
+                    .thenExecute(() -> command(test, owner, "command stop MB-Span", 1))
                     .thenExecuteAfter(20, () -> {
                         check(0, 3);
                         setup(3);
-                        command(test, owner, "confirm", 1);
+                        command(test, owner, "command confirm MB-Span", 1);
                     }).thenWaitUntil(() -> test.assertValueEqual(slot.outcome().completed(), 2, slot.status()))
-                    .thenExecute(() -> command(test, owner, "stop", 1))
+                    .thenExecute(() -> command(test, owner, "command stop MB-Span", 1))
                     .thenExecuteAfter(30, () -> {
                         check(2, 1);
-                        command(test, owner, "resume", 0);
-                        command(test, owner, "confirm", 0);
+                        command(test, owner, "command resume MB-Span", 0);
+                        command(test, owner, "command confirm MB-Span", 0);
                     });
         }
 
@@ -272,7 +271,7 @@ public final class BridgeTest {
             sequence.thenExecute(() -> {
                 setup(2);
                 callback = effect;
-                command(test, owner, "confirm", 1);
+                command(test, owner, "command confirm MB-Span", 1);
             }).thenWaitUntil(() -> test.assertTrue(callback == null, slot.status()))
                     .thenExecuteAfter(1, () -> {
                         other.player.snapTo(Vec3.atBottomCenterOf(lip.above().west(6).north(2)), 0, 0);
@@ -301,16 +300,16 @@ public final class BridgeTest {
                 bot.setOnGround(true);
                 inventory.clearContent();
                 owner.player.setYRot(-90);
-                command(test, owner, "bridge 1", 1);
+                command(test, owner, "command bridge MB-Span 1", 1);
                 var slot = manager.task(ID).orElseThrow();
                 test.assertTrue(slot.pause().isPresent(), "No supply pause");
                 inventory.setItem(0, new ItemStack(Items.COBBLESTONE));
                 other.player.snapTo(Vec3.atBottomCenterOf(cell.below(2)), 0, 0);
-                command(test, owner, "resume", 0);
+                command(test, owner, "command resume MB-Span", 0);
                 other.player.snapTo(Vec3.atBottomCenterOf(lip.above().west(6).north(2)), 0, 0);
                 test.assertTrue(slot.pause().isEmpty() && slot.active().isEmpty(), "Retained a blocked bridge");
-                command(test, owner, "resume", 0);
-                command(test, owner, "confirm", 0);
+                command(test, owner, "command resume MB-Span", 0);
+                command(test, owner, "command confirm MB-Span", 0);
                 check(0, 1);
             });
             veto(() -> {
@@ -319,8 +318,8 @@ public final class BridgeTest {
                 return InteractionResult.PASS;
             });
             sequence.thenExecute(() -> {
-                command(test, owner, "confirm", 0);
-                command(test, owner, "resume", 0);
+                command(test, owner, "command confirm MB-Span", 0);
+                command(test, owner, "command resume MB-Span", 0);
                 level.setBlockAndUpdate(cell.below(), Blocks.STONE.defaultBlockState());
                 level.removeBlock(cell.below(3), false);
                 level.setBlockAndUpdate(cell.below(4), Blocks.STONE.defaultBlockState());
@@ -335,7 +334,7 @@ public final class BridgeTest {
             var slot = manager.task(ID).orElseThrow();
             sequence.thenExecute(() -> {
                 setup(5);
-                command(test, owner, "confirm", 1);
+                command(test, owner, "command confirm MB-Span", 1);
             }).thenWaitUntil(() -> test.assertValueEqual(slot.outcome().completed(), 2, slot.status()))
                     .thenExecute(() -> bot.getInventory().setSelectedItem(new ItemStack(Items.COBBLESTONE)))
                     .thenExecuteAfter(8, () -> {
@@ -354,8 +353,8 @@ public final class BridgeTest {
                         test.assertTrue(owner.literals.size() == 1 && owner.message.contains("Placed 2 of 5")
                                 && owner.message.contains("occupied"), "Passive bridge notice " + owner.literals);
                         test.assertFalse(other.literals.stream().anyMatch(text -> text.contains("Placed")), "Leaked progress");
-                        command(test, owner, "resume", 0);
-                        command(test, owner, "confirm", 0);
+                        command(test, owner, "command resume MB-Span", 0);
+                        command(test, owner, "command confirm MB-Span", 0);
                     });
         }
 
@@ -363,7 +362,7 @@ public final class BridgeTest {
             var slot = manager.task(ID).orElseThrow();
             sequence.thenExecute(() -> {
                 setup(5);
-                command(test, owner, "confirm", 1);
+                command(test, owner, "command confirm MB-Span", 1);
             }).thenWaitUntil(() -> test.assertValueEqual(slot.outcome().completed(), 2, slot.status()))
                     .thenExecute(() -> bot.getInventory().clearContent())
                     .thenExecuteAfter(12, () -> {
@@ -373,14 +372,14 @@ public final class BridgeTest {
                         bot.getInventory().setItem(13, new ItemStack(Items.COBBLESTONE, 3));
                     }).thenExecuteAfter(12, () -> {
                         check(2, 3);
-                        command(test, owner, "resume", 1);
+                        command(test, owner, "command resume MB-Span", 1);
                         test.assertTrue(owner.message.contains("3 cobblestone")
                                 && owner.message.contains(lip.east(3).toShortString())
                                 && owner.message.contains(lip.east(5).toShortString())
                                 && owner.message.contains("/minebot command confirm MB-Span"), owner.message);
                     }).thenExecuteAfter(15, () -> {
                         check(2, 3);
-                        command(test, owner, "confirm", 1);
+                        command(test, owner, "command confirm MB-Span", 1);
                     }).thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
                     .thenExecute(() -> check(5, 0));
         }
@@ -393,16 +392,16 @@ public final class BridgeTest {
                     bot.getInventory().clearContent();
                     return InteractionResult.PASS;
                 };
-                command(test, owner, "confirm", 1);
+                command(test, owner, "command confirm MB-Span", 1);
             }).thenWaitUntil(() -> test.assertTrue(callback == null, slot.status()))
                     .thenExecuteAfter(8, () -> {
                         check(0, 0);
                         test.assertTrue(slot.pause().isPresent(), "Lost stack did not pause");
                         bot.getInventory().setItem(9, new ItemStack(Items.COBBLESTONE));
-                        command(test, owner, "resume", 1);
+                        command(test, owner, "command resume MB-Span", 1);
                     }).thenExecuteAfter(10, () -> {
                         check(0, 1);
-                        command(test, owner, "confirm", 1);
+                        command(test, owner, "command confirm MB-Span", 1);
                     }).thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
                     .thenExecute(() -> {
                         test.assertValueEqual(slot.outcome().state(), State.DONE, slot.status());
@@ -420,7 +419,7 @@ public final class BridgeTest {
                     inv.setItem(11, new ItemStack(Items.COBBLESTONE, 2));
                     inv.setItem(8, new ItemStack(Items.COBBLESTONE));
                 }
-                command(test, owner, "confirm", 1);
+                command(test, owner, "command confirm MB-Span", 1);
             }).thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
                     .thenExecuteAfter(4, () -> {
                         test.assertValueEqual(slot.outcome().state(), State.DONE, slot.status());

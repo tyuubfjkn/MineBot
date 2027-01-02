@@ -3,12 +3,16 @@ package dev.minebot.preview;
 import com.mojang.brigadier.StringReader;
 import com.mojang.brigadier.suggestion.Suggestions;
 import java.util.concurrent.CompletableFuture;
+import net.minecraft.client.gui.screens.ChatScreen;
+import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.commands.ServerPlayerSuggestionContext;
 import net.minecraft.server.level.ServerPlayer;
 
 final class CommandProbeApi {
     private CommandProbeApi() {}
+
+    static void tab(ChatScreen chat) { chat.keyPressed(new KeyEvent(258, 0, 0, false)); }
 
     static CompletableFuture<Suggestions> client(ClientPacketListener connection, StringReader input) {
         return connection.commandSuggestions().parse(input, connection.getSuggestionsProvider())

@@ -1,7 +1,6 @@
 package dev.minebot.command;
 
 import com.mojang.brigadier.CommandDispatcher;
-import com.mojang.brigadier.tree.ArgumentCommandNode;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.BotRegistry;
 import dev.minebot.bot.ProfileStore;
@@ -87,14 +86,41 @@ class OrderTest {
         }
     }
 
-    @Test void firstLevelTabIsNotAnUnconditionalLiteralList() {
+    @Test void retiredRootAndOperationPlaceholderAreGone() {
         var dispatcher = new CommandDispatcher<CommandSourceStack>();
         MineBotCommand.register(dispatcher);
-        var root = dispatcher.getRoot().getChild("minebot");
-        assertNull(root.getChild("create"));
-        assertTrue(root.getChildren().stream().anyMatch(node ->
-                node instanceof ArgumentCommandNode<?, ?> arg
-                        && arg.getCustomSuggestions() != null));
+        assertNull(dispatcher.getRoot().getChild("ai"));
+        assertNull(dispatcher.getRoot().getChild("minebot").getChild("operation"));
+    }
+
+    @Test void localTreeCompletesEveryGroupAndActionWithoutAPlayer() {
+        var dispatcher = new CommandDispatcher<CommandSourceStack>();
+        MineBotCommand.register(dispatcher);
+        for (var prefix : List.of("minebot ", "minebot command ", "minebot bot ", "minebot config model ")) {
+            var expected = switch (prefix) {
+                case "minebot " -> List.of("talk", "command", "bot", "config", "admin", "help", "stop");
+                case "minebot command " -> List.of("follow", "wait", "return", "retreat", "mine", "deliver",
+                        "bridge", "confirm", "resume", "stop");
+                case "minebot bot " -> List.of("create", "join", "leave", "status", "rename", "resetname", "skin");
+                default -> List.of("setup", "status", "test", "interval", "limit", "off");
+            };
+            var suggestions = dispatcher.getCompletionSuggestions(dispatcher.parse(prefix, null)).join();
+            assertTrue(suggestions.getList().stream().map(item -> item.getText()).toList().containsAll(expected), prefix);
+        }
+    }
+
+    @Test void emptyRosterStillGetsCompleteChineseReference() {
+        var menu = new CommandMenu(List.of("status", "help"), false, false);
+        var help = menu.help("");
+        assertTrue(help.startsWith("/minebot stop all"));
+        for (var syntax : List.of("command mine", "command resume", "bot status all", "bot skin set",
+                "config model test", "config work confirm", "admin limit", "help", "talk")) {
+            assertTrue(help.contains("/minebot " + syntax), syntax);
+            assertTrue(menu.help(syntax.split(" ")[0]).contains("/minebot " + syntax), syntax);
+        }
+        assertTrue(menu.help("admin").contains("管理员"));
+        assertTrue(menu.help("command").contains("生存"));
+        assertTrue(menu.help("talk").contains("计费"));
     }
 
     private static CommandMenu menu(BotRegistry registry, UUID owner, boolean local, boolean pending,
@@ -120,7 +146,7 @@ class OrderTest {
                 var existing = menu(registry, owner, local, false, NO_MODEL, id -> false);
                 assertFalse(existing.help("").contains("/minebot bot join MineBot"), existing.help(""));
                 assertTrue(existing.help("").contains("/minebot bot status"));
-                assertTrue(existing.help("bot").contains("/minebot bot join <name"));
+                assertTrue(existing.help("bot").contains("/minebot bot join <target"));
                 assertFalse(existing.help("bot").contains("/minebot bot join MineBot"));
                 assertFalse(existing.syntaxError("join").contains("/minebot bot join MineBot"));
             }
@@ -130,13 +156,13 @@ class OrderTest {
     @Test void acceptingTheFirstJoinMayHideItFromTabButMustStillExplainItsReplacement() {
         var registering = menu(null, UUID.randomUUID(), true, true, NO_MODEL, id -> false);
         assertFalse(registering.children("bot").contains("join"));
-        assertFalse(registering.syntaxError("join").contains("/minebot bot join"));
-        assertTrue(registering.usage("join").contains("/minebot bot join MineBot"));
+        assertTrue(registering.syntaxError("join").contains("/minebot bot join"));
+        assertTrue(registering.usage("join").contains("/minebot bot join <target>"));
         assertTrue(registering.usage("create").contains("/minebot bot create"));
         for (String tail : List.of("stop all", "command stop all", "talk bot hello", "help bot", "bot status"))
-            assertEquals(Order.Syntax.CURRENT, Order.parse(tail).syntax("minebot", tail));
+            assertEquals(Order.Syntax.CURRENT, Order.parse(tail).syntax(tail));
         for (String tail : List.of("join MineBot", "help join", "stop Nova", "limit", "resume Nova"))
-            assertEquals(Order.Syntax.FLAT, Order.parse(tail).syntax("minebot", tail));
+            assertEquals(Order.Syntax.FLAT, Order.parse(tail).syntax(tail));
     }
 
     @Test void dedicatedSuggestionsRespectCreationRightsAndLiveLimits(@TempDir Path world) throws IOException {
@@ -154,10 +180,10 @@ class OrderTest {
             var ordinary = menu(registry, UUID.randomUUID(), false, false, NO_MODEL, id -> false);
             assertEquals(List.of("bot", "help"), ordinary.groups());
             assertEquals(List.of("status"), ordinary.children("bot"));
-            assertFalse(ordinary.help("").contains("admin"));
-            assertFalse(ordinary.help("bot").contains("create"));
+            assertTrue(ordinary.help("").contains("admin"));
+            assertTrue(ordinary.help("bot").contains("create"));
             for (var topic : List.of("command", "admin", "limit", "talk", "model", "config"))
-                assertThrows(IllegalArgumentException.class, () -> ordinary.help(topic), topic);
+                assertTrue(ordinary.help(topic).contains("当前不可用"), topic);
             var before = menu(registry, creator, false, false, NO_MODEL, id -> false).operations();
             assertTrue(before.contains("create"));
             assertFalse(before.contains("join"));
@@ -181,10 +207,10 @@ class OrderTest {
             var remote = CommandMenu.forPlayer(registry, owner, false, false, false,
                     new ModelAccess(true, false), bot::equals, id -> false);
             assertEquals(List.of("wait", "stop"), remote.children("command"));
-            assertFalse(remote.help("command").contains("follow"));
+            assertTrue(remote.help("command").contains("follow"));
             assertTrue(remote.help("config").contains("/minebot config model status"));
             for (String hidden : List.of("setup", "off", "test", "confirm", "preview"))
-                assertFalse(remote.help("config").contains(hidden), hidden);
+                assertTrue(remote.help("config").contains(hidden), hidden);
             var viewer = menu(registry, owner, false, false,
                     new ModelAccess(true, false), bot::equals).operations();
             assertTrue(viewer.containsAll(List.of("model", "follow")));
@@ -266,15 +292,9 @@ class OrderTest {
         }
     }
 
-    @Test void legacyFixedVerbsMigrateWhileSentencesOnlyProduceAnExample() {
-        assertEquals(Order.parse("follow stop"), Order.legacy("stop {follow}"));
-        assertEquals(Order.parse("mine Nova iron 2"), Order.legacy("Nova {mine iron 2}"));
-        assertEquals(Order.parse("skin set Nova Alex"), Order.legacy("Nova {skin set Alex}"));
-        for (String old : List.of("Nova {follow me}", "Nova {Please follow me.}", "Nova {talk buy supplies}",
-                "Nova {stop all}", "Nova {你好吗？}")) {
-            var advice = assertThrows(IllegalArgumentException.class, () -> Order.legacy(old));
-            assertTrue(advice.getMessage().contains("/minebot talk "), old);
-            assertFalse(advice.getMessage().contains("Nova"), old);
-        }
+    @Test void oldEnvelopesNeverBecomePaidTalk() {
+        for (String old : List.of("Nova {follow}", "Nova {mine iron 2}", "Nova {Please follow me.}",
+                "ai Nova {talk buy supplies}", "Nova {你好吗？}"))
+            assertThrows(IllegalArgumentException.class, () -> Order.parse(old));
     }
 }

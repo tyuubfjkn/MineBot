@@ -1,8 +1,6 @@
 package dev.minebot.command;
 
 import com.mojang.brigadier.CommandDispatcher;
-import com.mojang.brigadier.builder.LiteralArgumentBuilder;
-import com.mojang.brigadier.builder.RequiredArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.suggestion.Suggestions;
 import com.mojang.brigadier.suggestion.SuggestionsBuilder;
@@ -20,6 +18,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.network.Connection;
@@ -31,6 +30,7 @@ import net.minecraft.server.level.ServerPlayer;
 public final class MineBotCommand {
     private static final Set<String> OFFLINE_OK = Set.of("status", "stop", "leave", "join", "rename", "resetname", "skin");
     private static final int PAGE = 8;
+    private static final AtomicLong COMPLETIONS = new AtomicLong();
     // Respawn replaces the player, but the original connection keeps its single hint.
     private static final Set<Connection> HINTED =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
@@ -38,24 +38,31 @@ public final class MineBotCommand {
     private MineBotCommand() {}
 
     public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
-        var root = LiteralArgumentBuilder.<CommandSourceStack>literal("minebot").executes(ctx -> command(ctx, false));
-        // Literal children are cached at login. Recheck the caller and current roster on every Tab.
-        // Order.parse still owns the entire grammar, including the unknown-operation help path.
-        root.then(RequiredArgumentBuilder.<CommandSourceStack, String>argument("operation", CommandArguments.tail())
-                .suggests(CommandArguments.suggestions()).executes(ctx -> command(ctx, false)));
-        dispatcher.register(root);
-        AiCommand.register(dispatcher);
+        CommandCatalog.register(dispatcher);
     }
 
-    static int command(CommandContext<CommandSourceStack> ctx, boolean legacy) {
+    /** A vanilla syntax error includes a clickable copy of the original command, even for a pasted key.
+     * Reject malformed direct packets privately. This check never executes an order or grants authority. */
+    public static boolean rejectMalformed(ServerPlayer player, String raw) {
+        if (!raw.startsWith("minebot ")) return false;
+        try {
+            Order.parse(raw.substring(8));
+            return false;
+        } catch (IllegalArgumentException invalid) {
+            if (CommandAccess.eligible(player)) tell(player, invalid.getMessage());
+            return true;
+        }
+    }
+
+    static int command(CommandContext<CommandSourceStack> ctx) {
         var stack = ctx.getSource();
         String raw = ctx.getInput();
-        String root = legacy ? "ai" : "minebot";
+        String root = "minebot";
         if (!(raw.equals(root) || raw.startsWith(root + " "))) return 0;
         String tail = raw.length() == root.length() ? "" : raw.substring(root.length() + 1);
         var player = stack.getPlayer();
         if (player == null) {
-            if (legacy || !CommandAccess.directConsole(stack)) return 0;
+            if (!CommandAccess.directConsole(stack)) return 0;
             try {
                 var order = Order.parse(tail);
                 if (!order.operation().equals("limit") || order.selector().isEmpty())
@@ -71,21 +78,21 @@ public final class MineBotCommand {
             }
         }
         if (stack.withSource(player.commandSource()) != stack) return 0;
-        return dispatch(player, root, tail);
+        return dispatch(player, tail, raw);
     }
 
     public static int dispatch(ServerPlayer player, String tail) {
-        return dispatch(player, "minebot", tail);
+        return dispatch(player, tail, tail.isEmpty() ? "minebot" : "minebot " + tail);
     }
 
-    static int dispatch(ServerPlayer player, String root, String tail) {
+    private static int dispatch(ServerPlayer player, String tail, String raw) {
         if (!CommandAccess.eligible(player)) return 0;
         var server = player.level().getServer();
         boolean local = MineBot.integrated(server);
-        if (local && !LocalOrder.consume(player.getUUID(), tail.isEmpty() ? root : root + " " + tail)) return 0;
+        if (local && !LocalOrder.consume(player.getUUID(), raw)) return 0;
         try {
-            Order order = root.equals("ai") ? Order.legacy(tail) : Order.parse(tail);
-            var syntax = order.syntax(root, tail);
+            Order order = Order.parse(tail);
+            var syntax = order.syntax(tail);
             Consumer<String> accepted = message -> {
                 if (syntax != Syntax.CURRENT && HINTED.add(((ListenerConnection) player.connection).minebot$connection())) {
                     String op = order.operation().equals("limit") && order.selector().isEmpty() ? "status" : order.operation();
@@ -94,7 +101,8 @@ public final class MineBotCommand {
                 tell(player, message);
             };
             if (order.operation().equals("help")) {
-                accepted.accept(menu(player).help(order.value()));
+                var help = menu(player).help(order.value());
+                for (var line : help.split("\\n")) accepted.accept(line);
                 return 1;
             }
             if (local && MineBot.handleLocal(player, order, accepted,
@@ -102,7 +110,7 @@ public final class MineBotCommand {
             var manager = MineBot.sessions(server).orElseThrow(MineBotCommand::unavailable);
             return execute(player, manager, order, syntax, accepted);
         } catch (Order.Usage syntax) {
-            tell(player, root.equals("ai") ? syntax.getMessage() : menu(player).syntaxError(syntax.topic));
+            tell(player, menu(player).syntaxError(syntax.topic));
             return 0;
         } catch (IllegalArgumentException denied) {
             tell(player, denied.getMessage());
@@ -139,7 +147,7 @@ public final class MineBotCommand {
                     && generation == manager.generation() && CommandAccess.eligible(player)) tell(player, message);
         });
         try {
-            AiCommand.respond(feedback -> manager.stats().command(() ->
+            FixedActions.respond(feedback -> manager.stats().command(() ->
                     route(player, manager, order, syntax, feedback)), accepted, notify);
             return 1;
         } catch (IllegalArgumentException denied) {
@@ -169,7 +177,7 @@ public final class MineBotCommand {
             case "skin" -> {
                 if (order.setting().equals("list") && order.selector().isEmpty()) {
                     if (registry.roster(owner).isEmpty() && !registry.canCreate(owner)) throw unavailable();
-                    return AiCommand.skin(manager.skins(), null, new String[]{"skin", "list"}, feedback);
+                    return FixedActions.skin(manager.skins(), null, new String[]{"skin", "list"}, feedback);
                 }
             }
             case "rename", "resetname" -> {
@@ -180,7 +188,7 @@ public final class MineBotCommand {
                         var id = matches.getFirst().getKey();
                         if (registry.frozen(owner, id)) throw frozen();
                         var name = op.equals("rename") ? order.value() : null;
-                        return AiCommand.reportRename(registry.renameLocal(owner, id, name), name, feedback);
+                        return FixedActions.reportRename(registry.renameLocal(owner, id, name), name, feedback);
                     }
                 }
             }
@@ -198,9 +206,8 @@ public final class MineBotCommand {
             if (op.equals("join")) throw new IllegalArgumentException("No available registrations. Check /minebot bot status.");
             throw new IllegalArgumentException("No available companions. Use /minebot bot join <name>.");
         }
-        // A stalled AI run sends a fresh decision on resume. The old /ai root is fixed-actions only.
-        if (syntax == Syntax.AI && op.equals("resume") && manager.agents().assigned(ids.getFirst()))
-            throw new IllegalArgumentException(Order.help("resume"));
+        if (op.equals("follow") && !manager.canFollow(owner))
+            throw new IllegalArgumentException("持续跟随仅限生存模式。切回生存后可以重新下达跟随。");
         if (op.equals("talk")) return manager.agents().talk(owner, ids, order.value());
         if (op.equals("join")) {
             for (var id : ids) manager.queueJoin(owner, id);
@@ -208,7 +215,7 @@ public final class MineBotCommand {
                     + (manager.body(ids.getFirst()).isPresent() ? " is already online." : " is joining.")
                     : "Checked " + ids.size() + " companions. Pending joins run in registration order.";
         }
-        return AiCommand.fixed(manager, owner, order, ids, feedback);
+        return FixedActions.fixed(manager, owner, order, ids, feedback);
     }
 
     private static IllegalArgumentException frozen() {
@@ -269,7 +276,7 @@ public final class MineBotCommand {
         for (var id : ids.subList(from, to)) {
             try {
                 var name = registry.displayName(owner, id);
-                lines.add(name + " is " + AiCommand.session(manager, owner, id, AiCommand.SessionAction.STATUS));
+                lines.add(name + " is " + FixedActions.session(manager, owner, id, FixedActions.SessionAction.STATUS));
             } catch (IllegalArgumentException unavailable) {
                 String name = manager.local() ? registry.localRoster(owner).getOrDefault(id, "Companion") : "Companion";
                 lines.add(name + " · Unavailable. Check identity or saved data.");
@@ -376,52 +383,35 @@ public final class MineBotCommand {
     }
 
     static CompletableFuture<Suggestions> suggest(CommandSourceStack stack, SuggestionsBuilder original) {
+        String input = original.getInput();
+        int root = input.startsWith("/minebot ") ? 9 : input.startsWith("minebot ") ? 8 : -1;
+        if (root < 0 || stack == null || original.getStart() < root) return suggestions(original, "source");
         var server = stack.getServer();
-        if (!server.isSameThread()) return original.buildFuture();
+        if (!server.isSameThread()) return suggestions(original, "thread");
         var player = stack.getPlayer();
         boolean console = player == null && CommandAccess.directConsole(stack);
         if (!console && (player == null || stack.withSource(player.commandSource()) != stack
-                || !CommandAccess.eligible(player))) return original.buildFuture();
+                || !CommandAccess.eligible(player))) return suggestions(original, "authority");
         var manager = MineBot.sessions(server).orElse(null);
         var registry = manager == null ? null : manager.registry();
         boolean local = MineBot.integrated(server);
         var menu = console ? new CommandMenu(List.of("limit"), false, false) : menu(player);
-        String tail = original.getRemaining();
-        int split = tail.indexOf(' ');
-        if (split < 0) return complete(original, 0, menu.groups());
-        String op = tail.substring(0, split);
-        if (!menu.groups().contains(op)) return original.buildFuture();
-        int offset = skipSpaces(tail, split);
-        if (Order.CHILDREN.containsKey(op)) {
-            var children = menu.children(op);
-            split = tail.indexOf(' ', offset);
-            if (split < 0) return complete(original, offset, children);
-            op = tail.substring(offset, split);
-            if (!children.contains(op)) return original.buildFuture();
-            offset = skipSpaces(tail, split);
-        }
-        original = original.createOffset(original.getStart() + offset);
+        String[] words = input.substring(root, original.getStart()).strip().split(" +");
+        int start = Order.CHILDREN.containsKey(words[0]) ? 1 : 0;
+        if (words.length <= start) return suggestions(original, "syntax");
+        String op = words[start];
+        if (!menu.operations().contains(op)) return suggestions(original, "unavailable");
+        if (op.equals("follow") && (manager == null || !manager.canFollow(player.getUUID())))
+            return suggestions(original, "mode");
         String raw = original.getRemaining();
-        int cursor = raw.lastIndexOf(' ') + 1;
-        String[] args = raw.split(" +", 4);
-        int arg = args.length - 1;
+        int cursor = 0;
+        int arg = words.length - start - 1;
         var items = new ArrayList<String>();
         if (op.equals("limit")) {
             if (arg == 0) items.addAll(CommandAccess.names(server));
-            if (arg == 1) items.addAll(List.of("0", "1", "2", "255", "reset"));
-        } else if (op.equals("help") && arg == 0) {
-            items.addAll(menu.groups());
-        } else if (op.equals("model") || op.equals("work")) {
-            if (arg == 0) items.addAll(local ? op.equals("work") ? Order.WORK : Order.MODEL : List.of("status"));
-        } else if (op.equals("skin") && arg == 0) {
-            items.addAll(menu.hasUsableCompanions() ? Order.SKIN : List.of("list"));
-        } else if (op.equals("skin") && arg == 2 && args[0].equals("set") && manager != null) {
-            if (menu.hasUsableCompanions())
-                items.addAll(manager.skins().list());
-        } else if (op.equals("mine") && arg == 1) {
-            items.add("iron");
-        } else if (!op.equals("create") && !op.equals("help") && (op.equals("skin")
-                ? arg == 1 && Order.SKIN.contains(args[0]) && !args[0].equals("list") : arg == 0)) {
+        } else if (op.equals("skin") && arg == 2 && words[start + 1].equals("set") && manager != null) {
+            if (menu.hasUsableCompanions()) items.addAll(manager.skins().list());
+        } else if (!op.equals("create") && (op.equals("skin") ? arg == 1 : arg == 0)) {
             boolean single = Order.SINGLE.contains(op);
             if (!single) cursor = Math.max(cursor, raw.lastIndexOf(',') + 1);
             if (local && op.equals("join") && (registry == null || registry.roster(player.getUUID()).isEmpty()))
@@ -446,22 +436,21 @@ public final class MineBotCommand {
                 if (!single && !items.isEmpty() && !raw.contains(",")) items.add("all");
             }
         }
-        return complete(original, cursor, items);
+        var builder = original.createOffset(original.getStart() + cursor);
+        String prefix = BotRegistry.key(builder.getRemaining());
+        for (String value : items) if (BotRegistry.key(value).startsWith(prefix)) builder.suggest(value);
+        return suggestions(builder, "ok");
     }
 
     private static boolean requiresSameDimension(String op) {
         return !op.equals("talk") && !op.equals("wait");
     }
 
-    private static int skipSpaces(String text, int offset) {
-        while (offset < text.length() && text.charAt(offset) == ' ') offset++;
-        return offset;
-    }
-
-    static CompletableFuture<Suggestions> complete(SuggestionsBuilder original, int cursor, List<String> values) {
-        var builder = original.createOffset(original.getStart() + cursor);
-        String prefix = BotRegistry.key(builder.getRemaining());
-        for (String value : values) if (BotRegistry.key(value).startsWith(prefix)) builder.suggest(value);
-        return builder.buildFuture();
+    /** The vanilla packet request ID handles superseded completions. Never log input or identities. */
+    private static CompletableFuture<Suggestions> suggestions(SuggestionsBuilder builder, String result) {
+        var choices = builder.build();
+        org.slf4j.LoggerFactory.getLogger(MineBotCommand.class).debug("Completion #{} {} candidates={}",
+                COMPLETIONS.incrementAndGet(), result, choices.getList().size());
+        return CompletableFuture.completedFuture(choices);
     }
 }

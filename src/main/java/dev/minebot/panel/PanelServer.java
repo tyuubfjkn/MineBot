@@ -3,6 +3,7 @@ package dev.minebot.panel;
 import dev.minebot.MineBot;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.compat.FabricHooks;
+import dev.minebot.model.ModelClient;
 import dev.minebot.panel.PanelProtocol.Subscribe;
 import dev.minebot.panel.PanelProtocol.Update;
 import java.util.IdentityHashMap;
@@ -114,7 +115,8 @@ public final class PanelServer {
     public static final class Setup {
         private final AtomicBoolean pending = new AtomicBoolean(true);
         private final long created = System.nanoTime();
-        private Setup() {}
+        public final ModelClient.Settings settings;
+        private Setup(ModelClient.Settings settings) { this.settings = settings; }
     }
 
     public static void openSetup(ServerPlayer player) {
@@ -124,7 +126,7 @@ public final class PanelServer {
         publishLocal(server);
         var current = local;
         if (current == null || current.owner != player || current.manager == null) throw unavailable();
-        current.setup = new Setup();
+        current.setup = new Setup(current.manager.modelSettings(player));
     }
 
     private static IllegalArgumentException unavailable() {

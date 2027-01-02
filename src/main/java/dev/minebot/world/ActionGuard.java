@@ -263,7 +263,7 @@ public final class ActionGuard {
         var slot = sessions.task(id).orElse(null);
         if (owner == null || slot == null) return false;
         if (bot.distanceToSqr(owner) > 3.5 * 3.5 || !bot.onGround() || owner.isSpectator()
-                || !bot.gameMode.isSurvival() || bot.isPassenger() || bot.isSleeping()) return false;
+                || !dev.minebot.bot.CompanionModes.playable(bot.gameMode()) || bot.isPassenger() || bot.isSleeping()) return false;
         var corridor = bot.getBoundingBox().minmax(owner.getBoundingBox());
         var level = bot.level();
         if (!WorldWatch.loaded(level, corridor.inflate(2)) || !bot.hasLineOfSight(owner)
@@ -401,7 +401,8 @@ public final class ActionGuard {
         if (!WorldWatch.landing(bot, feet) || !reservations.enter(ticket, List.of(feet))) return false;
         try {
             if (!reservations.step(ticket, feet) || !WorldWatch.landing(bot, feet)
-                    || !WorldWatch.together(bot, owner) || bot.distanceToSqr(owner) < 144
+                    || !WorldWatch.together(bot, owner) || !sessions.canFollow(owner.getUUID())
+                    || bot.distanceToSqr(owner) < 144
                     || bot.isPassenger() || bot.isVehicle() || bot.isSleeping()
                     || owner.isPassenger() || owner.isVehicle()
                     || sessions.owner(ticket.bot()).orElse(null) != owner

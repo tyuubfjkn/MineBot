@@ -13,7 +13,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class LocalOrderTest {
     private final UUID owner = UUID.randomUUID();
-    private static final String TAIL = "MineBot {join}";
+    private static final String TAIL = "bot join MineBot";
 
     @Test void onlyTheExactOperationFirstOrderCanBeConsumedOnce() {
         String command = "minebot follow stop";
@@ -39,30 +39,30 @@ class LocalOrderTest {
     }
 
     @Test void onlyOneExactPlayerPacketCanStartTheOrder() {
-        assertFalse(LocalOrder.consume(owner, "ai " + TAIL));
-        LocalOrder.fromPacket(owner, "ai " + TAIL, () -> {
-            assertFalse(LocalOrder.consume(UUID.randomUUID(), "ai " + TAIL));
-            assertFalse(LocalOrder.consume(owner, "ai MineBot {leave}"));
-            assertTrue(LocalOrder.consume(owner, "ai " + TAIL));
-            assertFalse(LocalOrder.consume(owner, "ai " + TAIL));
+        assertFalse(LocalOrder.consume(owner, "minebot " + TAIL));
+        LocalOrder.fromPacket(owner, "minebot " + TAIL, () -> {
+            assertFalse(LocalOrder.consume(UUID.randomUUID(), "minebot " + TAIL));
+            assertFalse(LocalOrder.consume(owner, "minebot bot leave MineBot"));
+            assertTrue(LocalOrder.consume(owner, "minebot " + TAIL));
+            assertFalse(LocalOrder.consume(owner, "minebot " + TAIL));
         });
-        assertFalse(LocalOrder.consume(owner, "ai " + TAIL));
+        assertFalse(LocalOrder.consume(owner, "minebot " + TAIL));
     }
 
     @Test void commandsInvokedByOtherCommandsReceiveNoPermission() {
-        for (String text : List.of("function demo:test", "execute as @s run ai " + TAIL,
-                "say ai " + TAIL, "ai MineBot {follow}")) {
-            LocalOrder.fromPacket(owner, text, () -> assertFalse(LocalOrder.consume(owner, "ai " + TAIL)));
+        for (String text : List.of("function demo:test", "execute as @s run minebot " + TAIL,
+                "say minebot " + TAIL, "minebot command follow MineBot")) {
+            LocalOrder.fromPacket(owner, text, () -> assertFalse(LocalOrder.consume(owner, "minebot " + TAIL)));
         }
         assertThrows(IllegalArgumentException.class, () ->
-                LocalOrder.fromPacket(owner, "ai " + TAIL, () -> { throw new IllegalArgumentException(); }));
-        assertFalse(LocalOrder.consume(owner, "ai " + TAIL));
+                LocalOrder.fromPacket(owner, "minebot " + TAIL, () -> { throw new IllegalArgumentException(); }));
+        assertFalse(LocalOrder.consume(owner, "minebot " + TAIL));
     }
 
-    @Test void nestedNonAiPacketCannotConsumeAnOuterDirectOrder() {
-        LocalOrder.fromPacket(owner, "ai " + TAIL, () -> {
-            LocalOrder.fromPacket(owner, "function demo:test", () -> assertFalse(LocalOrder.consume(owner, "ai " + TAIL)));
-            assertTrue(LocalOrder.consume(owner, "ai " + TAIL));
+    @Test void nestedOtherPacketCannotConsumeAnOuterDirectOrder() {
+        LocalOrder.fromPacket(owner, "minebot " + TAIL, () -> {
+            LocalOrder.fromPacket(owner, "function demo:test", () -> assertFalse(LocalOrder.consume(owner, "minebot " + TAIL)));
+            assertTrue(LocalOrder.consume(owner, "minebot " + TAIL));
         });
     }
 
@@ -72,13 +72,13 @@ class LocalOrderTest {
         try (var profiles = ProfileStore.open(world)) {
             var registry = BotRegistry.load(file, world.getFileName().toString(), profiles,
                     (binding, name) -> BotRegistry.Verdict.VERIFIED);
-            for (String word : List.of("join", "follow", "wait", "stop", "status", "leave", "retreat",
-                    "return", "skin reset", "skin set Alex", "bridge 2", "mine iron 1", "deliver",
-                    "confirm", "resume")) {
-                var tail = "MineBot {" + word + "}";
-                LocalOrder.fromPacket(owner, "ai " + tail, () -> {
-                    assertTrue(LocalOrder.consume(owner, "ai " + tail));
-                    String receipt = LegacyRoute.route(registry, owner, tail, (id, action) -> "accepted",
+            for (String tail : List.of("bot join MineBot", "command follow MineBot", "wait MineBot",
+                    "stop MineBot", "status MineBot", "leave MineBot", "retreat MineBot", "return MineBot",
+                    "bot skin reset MineBot", "bot skin set MineBot Alex", "bridge MineBot 2",
+                    "mine MineBot iron 1", "deliver MineBot", "confirm MineBot", "resume MineBot")) {
+                LocalOrder.fromPacket(owner, "minebot " + tail, () -> {
+                    assertTrue(LocalOrder.consume(owner, "minebot " + tail));
+                    String receipt = FixedRoute.route(registry, owner, tail, (id, action) -> "accepted",
                             (ids, step) -> "accepted", (id, skin) -> "accepted");
                     assertTrue(receipt.contains("accepted"));
                 });

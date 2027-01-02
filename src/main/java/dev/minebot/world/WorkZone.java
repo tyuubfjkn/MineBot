@@ -96,14 +96,15 @@ public final class WorkZone {
             if (!localOwner(owner)) return false;
         } else if (!policy.contains(dimension, pos.getX(), pos.getY(), pos.getZ())) return false;
         return WorldWatch.loaded(level, new AABB(pos)) && allowed(owner, pos, local) && allowed(body, pos, false)
+                && (body.mayBuild() || body.gameMode() == GameType.ADVENTURE)
                 && !level.getBlockState(pos).hasBlockEntity()
                 && (!local || area.permits(owner, owner.getUUID(), dimension, bot, pos));
     }
 
     private static boolean allowed(ServerPlayer player, BlockPos pos, boolean verifiedLocalOwner) {
         var level = player.level();
-        return player.gameMode() == GameType.SURVIVAL && player.mayBuild()
-                && (verifiedLocalOwner || !level.getServer().getPlayerList().isOp(player.nameAndId()))
+        // The owner delegates. The acting body's own item/ability checks still run at the effect.
+        return (verifiedLocalOwner || !level.getServer().getPlayerList().isOp(player.nameAndId()))
                 && player.mayInteract(level, pos);
     }
 }

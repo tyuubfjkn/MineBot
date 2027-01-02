@@ -107,7 +107,7 @@ public final class RespawnCoordinator {
         this(world, initial, io, pending, new Access(b -> {
             var owner = server.getPlayerList().getPlayer(b.owner());
             return owner != null && !CarpetBody.fake(owner) && owner.isAlive() && !owner.isRemoved()
-                    && !owner.hasDisconnected() && !owner.isSpectator() && owner.connection != null
+                    && !owner.hasDisconnected() && CompanionModes.ownerAllowed(owner) && owner.connection != null
                     && owner.connection.player == owner && (!BotRegistry.local(b) || MineBot.localOwner(owner))
                     && (!server.isDedicatedServer() || CommandAccess.eligible(owner));
         }, usable, join, offline, (b, text) -> {

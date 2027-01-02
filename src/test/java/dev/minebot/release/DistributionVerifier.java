@@ -96,8 +96,8 @@ final class DistributionVerifier {
                   "mixins":["CachedProfiles","CachedIdentity","ListenerConnection","PlayerCommandGuard",
                             "PlayerSaveHook","PlayerRemovalHook","RespawnDisconnectHook","WorldSpawnHook","DigCancellationHook","HarvestHook","LootHook",
                             "PickupHook","MovementHook","EquipmentBlockHook","DisplaySettings","DisplayText","DisplayNameHook","TabNameHook",
-                            "BlockWriteHook","BlockUseHook","PlacementHook"],
-                  "client":["HostPacketHook","IntegratedServerHook"]
+                            "BlockWriteHook","BlockUseHook","PlacementHook", "CommandSpacing", "HostPacketHook"],
+                  "client":["IntegratedServerHook"]
                 }
                 """).getAsJsonObject();
         if (target.hasGlobalLanGrant()) {

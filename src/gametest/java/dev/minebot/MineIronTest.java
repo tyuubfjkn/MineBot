@@ -3,7 +3,7 @@ package dev.minebot;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.carpet.ActionDriver;
-import dev.minebot.command.AiCommand;
+import dev.minebot.command.MineBotCommand;
 import dev.minebot.survival.Needs;
 import dev.minebot.task.Outcome;
 import dev.minebot.task.TaskSlot;
@@ -109,7 +109,7 @@ public final class MineIronTest {
         owner.fixture.defer(() -> intercept = null);
         Runnable start = () -> {
             owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(root));
-            int accepted = AiCommand.dispatch(owner.player, "MB-Dig {mine iron 3}");
+            int accepted = MineBotCommand.dispatch(owner.player, "command mine MB-Dig iron 3");
             test.assertValueEqual(accepted, 1, owner.message);
             owner.player.setYRot(180);
         };
@@ -121,19 +121,19 @@ public final class MineIronTest {
             inventory.setItem(14, pick);
             start.run();
         }).thenWaitUntil(() -> test.assertTrue(GameTestApi.isSwinging(bot), slot.status()))
-                .thenExecute(() -> AiCommand.dispatch(owner.player, "MB-Dig {stop}"))
+                .thenExecute(() -> MineBotCommand.dispatch(owner.player, "command stop MB-Dig"))
                 .thenExecuteAfter(30, () -> {
                     test.assertValueEqual(breaks, 0, "Stopped dig completed later");
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Dig {resume}"), 0, "Resumed stop");
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command resume MB-Dig"), 0, "Resumed stop");
                     start.run();
                     level.setBlockAndUpdate(root.south(), Blocks.LAVA.defaultBlockState());
                 }).thenExecuteAfter(2, () -> {
                     test.assertTrue(slot.active().isEmpty(), "Mined beside lava");
                     level.setBlockAndUpdate(root.south(), Blocks.AIR.defaultBlockState());
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Dig {resume}"), 0, "Resumed danger");
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command resume MB-Dig"), 0, "Resumed danger");
                 });
         veto(test, sequence, start, slot, () -> {}, false);
-        veto(test, sequence, start, slot, () -> AiCommand.dispatch(owner.player, "MB-Dig {stop}"), true);
+        veto(test, sequence, start, slot, () -> MineBotCommand.dispatch(owner.player, "command stop MB-Dig"), true);
         veto(test, sequence, start, slot, () -> {
             level.removeBlock(root, false);
             level.setBlockAndUpdate(root, Blocks.IRON_ORE.defaultBlockState());
@@ -177,11 +177,11 @@ public final class MineIronTest {
                     inventory.setItem(0, pick);
                     test.assertTrue(slot.pause().orElseThrow().gaps().isEmpty(), "Missing pick");
                     other.player.snapTo(Vec3.atBottomCenterOf(root.above()), 0, 0);
-                    int resumed = AiCommand.dispatch(owner.player, "MB-Dig {resume}");
+                    int resumed = MineBotCommand.dispatch(owner.player, "command resume MB-Dig");
                     other.player.snapTo(Vec3.atBottomCenterOf(feet.east(4)), 0, 0);
                     test.assertValueEqual(resumed, 0, "Resumed underneath a player");
                     test.assertTrue(slot.pause().isEmpty() && slot.active().isEmpty(), "Kept a dangerous order");
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Dig {resume}"), 0, "Revived order");
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command resume MB-Dig"), 0, "Revived order");
                 }).thenExecuteAfter(25, () -> {
                     test.assertValueEqual(breaks, 0, "Resumed when the player left");
                     test.assertValueEqual(pick.getDamageValue(), 0, "Used the replacement pick");
@@ -214,7 +214,7 @@ public final class MineIronTest {
                 .thenExecuteAfter(2, () -> {
                     test.assertTrue(slot.pause().isPresent() && breaks == 0, "Tool lost just before effect");
                     inventory.setItem(14, pick);
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Dig {resume}"), 1, owner.message);
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command resume MB-Dig"), 1, owner.message);
                     intercept = (l, p, pos, state, be) -> {
                         for (int i = 0; i < inventory.getNonEquipmentItems().size(); i++)
                             if (inventory.getItem(i).isEmpty()) inventory.setItem(i, new ItemStack(Items.DIRT, 64));
@@ -225,7 +225,7 @@ public final class MineIronTest {
                 .thenExecuteAfter(2, () -> {
                     test.assertTrue(slot.pause().isPresent() && breaks == 0, "Bag filled just before effect");
                     inventory.setItem(15, ItemStack.EMPTY);
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Dig {resume}"), 1, owner.message);
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command resume MB-Dig"), 1, owner.message);
                 })
                 .thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
                 .thenExecute(() -> {
@@ -260,7 +260,7 @@ public final class MineIronTest {
         Runnable issue = () -> {
             owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore));
             other.literals.clear();
-            test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Dig {mine iron 1}"), 1, owner.message);
+            test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command mine MB-Dig iron 1"), 1, owner.message);
             owner.literals.clear();
         };
         BiConsumer<String, Boolean> check = (name, warn) -> {
@@ -432,7 +432,7 @@ public final class MineIronTest {
                     test.assertValueEqual(lock.positions(), List.of(ore, next), "Pending vein");
                     level.removeBlock(ore.below(), false); // Only the issue-time veto remains on the empty column.
                 } else {
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Dig {mine iron 2}"), 1, owner.message);
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command mine MB-Dig iron 2"), 1, owner.message);
                     if (!paused) hazards.run();
                 }
                 owner.literals.clear();
@@ -490,7 +490,7 @@ public final class MineIronTest {
                 level.setBlockAndUpdate(root.west(dx).above(), (capped ? Blocks.STONE : Blocks.AIR).defaultBlockState());
             owner.literals.clear();
             owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(root));
-            test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Dig {mine iron 2}"), 1, owner.message);
+            test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command mine MB-Dig iron 2"), 1, owner.message);
         }).thenWaitUntil(() -> test.assertTrue(breaks > previous, slot.status()))
                 .thenExecuteAfter(2, () -> {
                     var drops = level.getEntitiesOfClass(ItemEntity.class, new AABB(root).inflate(2));
@@ -505,10 +505,10 @@ public final class MineIronTest {
                     }
                     var pause = slot.pause().orElseThrow();
                     test.assertTrue(pause.gaps().containsKey(Needs.Kind.SPACE), "Missed drops did not reserve space");
-                    test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Dig {resume}"), 0, "Reused reserve");
+                    test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command resume MB-Dig"), 0, "Reused reserve");
                     inventory.setItem(2, ItemStack.EMPTY);
                     test.assertTrue(pause.gaps().isEmpty(), "Extra capacity not recognized");
-                    AiCommand.dispatch(owner.player, "MB-Dig {stop}");
+                    MineBotCommand.dispatch(owner.player, "command stop MB-Dig");
                 });
     }
 
@@ -531,7 +531,7 @@ public final class MineIronTest {
             test.assertTrue(bot.getEyePosition().distanceToSqr(Vec3.atCenterOf(far)) > reach * reach,
                     "Silk ore must start out of mining reach");
             owner.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(far));
-            test.assertValueEqual(AiCommand.dispatch(owner, "MB-Dig {mine iron 1}"), 1, "Distant mining");
+            test.assertValueEqual(MineBotCommand.dispatch(owner, "command mine MB-Dig iron 1"), 1, "Distant mining");
         }).thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
                 .thenExecute(() -> {
                     test.assertValueEqual(slot.outcome().state(), Outcome.State.DONE, slot.status());
@@ -583,7 +583,7 @@ public final class MineIronTest {
             inventory.setItem(0, fortune);
             inventory.setItem(1, new ItemStack(Items.RAW_IRON, 61));
             test.assertTrue(pause.gaps().containsKey(Needs.Kind.SPACE), "Fortune III needs four");
-            test.assertValueEqual(AiCommand.dispatch(owner, "MB-Dig {resume}"), 0, "Partial capacity");
+            test.assertValueEqual(MineBotCommand.dispatch(owner, "command resume MB-Dig"), 0, "Partial capacity");
             inventory.setItem(1, new ItemStack(Items.RAW_IRON, 60));
             test.assertTrue(pause.gaps().isEmpty(), "Four raw iron should fit");
             inventory.setItem(0, silk);
@@ -595,7 +595,7 @@ public final class MineIronTest {
             test.assertTrue(slot.pause().orElseThrow().gaps().isEmpty() && !GameTestApi.isSwinging(bot), "Ready dug early");
             bot.level().removeBlock(root.west(), false);
             bot.level().setBlockAndUpdate(root.west(), Blocks.IRON_ORE.defaultBlockState());
-            test.assertValueEqual(AiCommand.dispatch(owner, "MB-Dig {resume}"), 0, "Resumed with a stale vein");
+            test.assertValueEqual(MineBotCommand.dispatch(owner, "command resume MB-Dig"), 0, "Resumed with a stale vein");
         });
     }
 }

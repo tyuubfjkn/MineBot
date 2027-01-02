@@ -57,6 +57,15 @@ public final class WorldActions implements AgentRun.Access {
 
     public WorldActions(SessionManager sessions) { this.sessions = sessions; }
 
+    @Override public boolean canFollow(UUID owner) { return sessions.canFollow(owner); }
+
+    @Override public boolean hasOrder(BotId id) {
+        var slot = sessions.requireTask(id);
+        return slot.active().isPresent() || slot.pending().isPresent() || slot.followPending();
+    }
+
+    @Override public void stopFixed(UUID owner, BotId id) { sessions.stop(owner, id); }
+
     @Override public boolean valid(UUID owner, BotId id) {
         var host = sessions.owner(id).orElse(null);
         var bot = sessions.body(id).orElse(null);
@@ -167,6 +176,16 @@ public final class WorldActions implements AgentRun.Access {
         sessions.runner().suspend(id);
         if (ticket == null || groups.containsKey(ticket.requestId())) return null;
         return new AgentRun.FixedOrder() {
+            @Override public AgentRun.Progress progress() {
+                if (!ticket.equals(slot.active().orElse(null))) return AgentRun.Progress.idle();
+                var receipts = slot.receipts();
+                var phase = slot.pause().isPresent() ? AgentRun.Phase.SUPPLIES :
+                        slot.outcome().state() == Outcome.State.AWAIT_CONFIRM ? AgentRun.Phase.BLOCKED : AgentRun.Phase.RUNNING;
+                String action = slot.plan().getFirst().action();
+                return new AgentRun.Progress(slot.version(), phase, action, receipts.broken(), receipts.placed(),
+                        sessions.runner().collected(ticket.requestId(), id), receipts.delivered());
+            }
+
             @Override public boolean safeToResume() {
                 return sessions.task(id).orElse(null) == slot && slot.pending().isEmpty()
                         && ticket.equals(slot.active().orElse(null))

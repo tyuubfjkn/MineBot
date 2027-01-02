@@ -95,6 +95,196 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
     private void ticks(int n) { for (int i = 0; i < n; ++i) agent.tick(); }
     private void talk(String goal) { agent.talk(OWNER, List.of(A), goal); }
 
+    @Test void localStopBeatsBudgetAndCancelsOnlyTheNamedCompanion() {
+        for (String stop : List.of("停", "等一下！", "暂停", "打住", "停止", "别跟了", "STOP.")) {
+            agent.talk(OWNER, BOTH, "跟随我");
+            reply(plan(FOLLOW));
+            int before = sent.size();
+            exhausted = true;
+            assertThrows(IllegalArgumentException.class, () -> agent.talk(UUID.randomUUID(), List.of(A), stop));
+            assertEquals(Set.of(A, B), jobs.keySet());
+            talk(stop);
+            agent.tick();
+            assertEquals(before, sent.size());
+            assertEquals(Set.of(B), jobs.keySet());
+            exhausted = false;
+            agent.cancelAll();
+        }
+    }
+
+    @Test void localStopDiscardsPendingPlansAndClarificationsEvenWithoutAConnection() {
+        var offline = new AgentRun(this, () -> { throw new AssertionError("requested transport"); }, stats);
+        talk("跟随");
+        var old = pending.getLast();
+        talk("停下");
+        assertTrue(old.isCancelled());
+        talk("挖铁矿");
+        reply(ASK);
+        talk("暂停");
+        assertFalse(agent.assigned(A));
+        assertEquals(2, sent.size());
+        offline.talk(OWNER, List.of(A), "停");
+    }
+
+    @Test void replacementCannotResumeOldFollowOrAnswerAStaleQuestion() {
+        talk("跟随我");
+        reply(plan(FOLLOW));
+        talk("换成返回");
+        reply(REPLY);
+        assertTrue(jobs.isEmpty());
+        talk("挖铁矿");
+        reply(ASK);
+        talk("改成跟随");
+        assertEquals("改成跟随", sent.getLast().goal());
+        assertEquals("", sent.getLast().question());
+        assertEquals(0, sent.getLast().limits().iron());
+        reply(plan(FOLLOW));
+        exhausted = true;
+        assertThrows(IllegalArgumentException.class, () -> talk("换成返回"));
+        assertTrue(jobs.isEmpty());
+    }
+
+    @Test void questionsSeeLiveActionAndCannotReplaceItWithAnotherPlan() {
+        talk("跟着我");
+        reply(plan(FOLLOW));
+        var ticket = jobs.get(A);
+        for (String question : List.of("不要停", "如果我说停会怎样", "你在干什么？")) {
+            talk(question);
+            assertEquals("follow", sent.getLast().actors().get("b1").action());
+            assertEquals("running", sent.getLast().actors().get("b1").phase());
+            reply(REPLY);
+            assertEquals(ticket, jobs.get(A));
+        }
+        talk("你在做什么");
+        reply(plan(BACK));
+        assertEquals(1, installs.size());
+    }
+
+    @Test void ambiguousInterjectionFreezesAndAsksBeforeAnyNewAction() {
+        talk("跟我");
+        reply(plan(FOLLOW));
+        agent.talk(OWNER, List.of(A), "换一个吧");
+        assertTrue(agent.suspended(A));
+        assertTrue(agent.status(A).contains("clarification"));
+        assertEquals(1, sent.size());
+        talk("返回");
+        reply(REPLY);
+        assertTrue(jobs.isEmpty());
+    }
+
+    @Test void historyIncludesOnlySixAcceptedExchangesAndNeverCrossesScopesOrReset() {
+        for (int i = 0; i < 7; i++) {
+            talk("记住代号青杉" + i);
+            reply(REPLY);
+        }
+        agent.talk(OWNER, BOTH, "代号是什么？");
+        assertFalse(sent.getLast().json().contains("青杉"));
+        reply(REPLY);
+        talk("代号是什么？");
+        var json = sent.getLast().json();
+        assertFalse(json.contains("青杉0"));
+        assertTrue(json.contains("青杉1") && json.contains("青杉6") && json.contains("你好！"), json);
+        agent.cancelAll();
+        talk("代号是什么？");
+        assertFalse(sent.getLast().json().contains("青杉"));
+    }
+
+    @Test void survivalRoundTripCannotReviveFollowButAnUnrelatedMineCanStillStart() {
+        talk("跟随");
+        agent.disableFollow(A);
+        reply(plan(FOLLOW));
+        assertTrue(installs.isEmpty());
+        talk("挖两块铁矿");
+        agent.disableFollow(A);
+        reply(plan(mine(2)));
+        assertEquals("mine_iron", progress.get(A).action());
+        talk("请跟随");
+        reply(plan(FOLLOW));
+        talk("你在做什么");
+        agent.disableFollow(A);
+        assertTrue(pending.getLast().isCancelled());
+        assertTrue(jobs.isEmpty());
+        assertFalse(agent.assigned(A));
+    }
+
+    @Test void orderCannotResurrectAfterTimeoutEvenIfItWasWaitingForSupplies() {
+        talk("挖两块铁矿");
+        reply(plan(mine(2)));
+        progress.put(A, new Progress(1, Phase.SUPPLIES, "mine_iron", 1, 0, 1, 0));
+        agent.tick();
+        talk("改成跟随");
+        pending.getLast().completeExceptionally(new ModelClient.Failure(ModelClient.Kind.TIMEOUT));
+        ticks(500);
+        assertTrue(jobs.isEmpty());
+        assertEquals(2, sent.size());
+        assertFalse(agent.resume(OWNER, A));
+    }
+
+    @Test void conversationFiltersSensitiveDataAndInvalidatedGroupRepliesCannotRepopulateIt() {
+        agent.talk(OWNER, BOTH, "记住代号赤松");
+        reply(REPLY);
+        agent.talk(OWNER, List.of(B, A), "记住链接 https://example.org/secret");
+        assertTrue(sent.getLast().json().contains("赤松"));
+        reply(REPLY);
+        agent.talk(OWNER, BOTH, "记住代号白桦");
+        assertFalse(sent.getLast().json().contains("example.org"));
+        agent.forget(B);
+        reply(REPLY);
+        agent.talk(OWNER, BOTH, "代号是什么？");
+        assertFalse(sent.getLast().json().contains("赤松"));
+        assertFalse(sent.getLast().json().contains("白桦"));
+    }
+
+    @Test void noGroupGoalLeaksIntoPrivateQuestionAfterCompanionLeaves() {
+        agent.talk(OWNER, BOTH, "跟随我，暗号是海星");
+        reply(plan(FOLLOW));
+        agent.cancel(B);
+        talk("你现在在做什么？");
+        var privateQuestion = sent.getLast();
+        assertEquals("follow", privateQuestion.actors().get("b1").action());
+        assertFalse(privateQuestion.json().contains("海星"));
+    }
+
+    @Test void amountCorrectionKeepsItsSiteButChangingSkillsStartsANewGoal() {
+        talk("挖几块铁矿");
+        reply(ASK);
+        talk("改成两块");
+        assertEquals(1, captures);
+        assertEquals(2, sent.getLast().limits().iron());
+        reply(ASK);
+        talk("搭三格桥");
+        assertEquals(2, captures);
+        assertEquals("搭三格桥", sent.getLast().goal());
+        assertEquals(3, sent.getLast().limits().bridge());
+    }
+
+    @Test void aQuestionAboutFollowingOrContinuingDoesNotAuthorizeNewSteps() {
+        talk("跟随我");
+        reply(plan(FOLLOW));
+        var task = jobs.get(A);
+        for (String question : List.of("不要停，继续跟我", "你还在跟随我吗", "为什么不停止？", "Don't stop!")) {
+            talk(question);
+            assertEquals("follow", sent.getLast().actors().get("b1").action(), question);
+            reply(REPLY);
+            assertEquals(task, jobs.get(A), question);
+        }
+    }
+
+    @Test void explicitContinueMayOnlyReleaseASafeExistingTicket() {
+        talk("跟着我");
+        reply(plan(FOLLOW));
+        var ticket = jobs.get(A);
+        talk("不要停");
+        reply(CONTINUE);
+        assertEquals(ticket, jobs.get(A));
+        assertEquals(1, installs.size());
+        failResume = true;
+        talk("继续");
+        reply(CONTINUE);
+        assertTrue(jobs.isEmpty());
+        assertFalse(agent.assigned(A));
+    }
+
     @Test void sharedFollowAtZeroTenTwentyAndThirtySecondsNeverRestarts() {
         ticks(700);
         assertTrue(sent.isEmpty());
@@ -167,9 +357,10 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
         reply(plan(mine(3)));
         ticks(199);
         reply(ASK);
+        int before = sent.size();
         talk("不要再挖");
-        assertEquals(0, sent.getLast().limits().iron());
-        reply(CONTINUE);
+        assertEquals(before, sent.size());
+        assertFalse(agent.assigned(A));
         assertTrue(jobs.isEmpty());
         assertEquals(1, installs.size());
 
@@ -237,7 +428,7 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
         assertTrue(installs.isEmpty());
         talk("帮我挖点铁矿");
         reply(ASK);
-        talk("不要再挖");
+        talk("不要再挖，告诉我进度");
         reply(ASK);
         talk("2");
         reply(plan(mine(2)));
@@ -357,10 +548,9 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
     @Test void arbitraryWaitingDoesNotSatisfyAnUnresolvedRequest() {
         talk("挖两块还是三块铁矿？");
         reply(plan("{\"action\":\"hold\",\"target\":\"self\",\"count\":2}"));
-        progress.put(A, new Progress(2, Phase.DONE, "", 0, 0, 0, 0));
-        agent.tick();
-        reply(FINISH);
-        assertTrue(messages.getLast().contains("Verified blocks: 0"), messages.toString());
+        assertTrue(installs.isEmpty());
+        assertFalse(agent.assigned(A));
+        assertFalse(messages.contains("Task complete."));
     }
 
     @Test void followingActorDoesNotHideStalledMinerOrLoseItsPlan() {

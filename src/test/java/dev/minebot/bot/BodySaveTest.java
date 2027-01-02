@@ -62,6 +62,32 @@ class BodySaveTest {
     }
 
     @ParameterizedTest
+    @ValueSource(ints = {0, 1, 2})
+    void rejoinPreservesExactlyTheLastPlayableMode(int mode) throws IOException {
+        var session = new BodySave(world, binding);
+        session.claim();
+        var tag = player();
+        tag.putInt("playerGameType", mode);
+        session.stamp(tag, false);
+        NbtIo.writeCompressed(tag, data);
+        session.confirm(tag, false);
+        assertEquals(tag, new BodySave(world, binding).claim().tag());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {-1, 3, 4, 255})
+    void spectatorAndUnknownModesCannotMintLogoutReceipts(int mode) throws IOException {
+        var session = new BodySave(world, binding);
+        session.claim();
+        var tag = player();
+        tag.putInt("playerGameType", mode);
+        session.stamp(tag, false);
+        NbtIo.writeCompressed(tag, data);
+        assertThrows(IOException.class, () -> session.confirm(tag, false));
+        assertFalse(new BodySave(world, binding).available());
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"minecraft:the_nether", "minecraft:the_end", "pack:caves/deep"})
     void rejoinUsesTheVerifiedLogoutDimension(String dimension) throws IOException {
         var save = new BodySave(world, binding);

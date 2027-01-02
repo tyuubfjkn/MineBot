@@ -8,6 +8,7 @@ class HostControlsTest {
     @Test void noPlayerCannotObtainAHostSnapshotOrMutateAnything() {
         assertNull(HostControls.snapshot(null));
         assertDoesNotThrow(() -> HostControls.enable(null, "", "", "", 0));
+        assertDoesNotThrow(() -> HostControls.enable(null, "", "", "", 0, null));
     }
 
     @Test void offlineIsNotAnAlertButBlockedFrozenAndUnavailableAre() {

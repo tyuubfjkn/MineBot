@@ -488,7 +488,7 @@ public final class SurvivalProbe implements ClientModInitializer {
                 .getMethod("enable", ServerPlayer.class, String.class, String.class, String.class, int.class)
                 .invoke(null, host, "https://127.0.0.1/v1/chat/completions", "test", "dummy", 1));
         until("model ready", () -> replies.contains("Model enabled for this session."));
-        then("retire grants on same-tick mode change", () -> {
+        then("retain grants and companion, revoke stale follow on same-tick mode change", () -> {
             check(work().startsWith("Active · "), "expected active work area");
             // Hold a real ticket at the plan admission boundary without contacting a provider.
             Object manager = ((Optional<?>) Class.forName("dev.minebot.MineBot")
@@ -505,20 +505,16 @@ public final class SurvivalProbe implements ClientModInitializer {
             check(host.gameMode() == GameType.SURVIVAL, "survival restore rejected");
             Object panel = snapshot();
             String model = (String) panel.getClass().getMethod("model").invoke(panel);
-            check(work().equals("Off") && model.startsWith("Off"), "retained grants " + work() + " / " + model);
+            check(work().startsWith("Active · ") && !model.startsWith("Off"), "lost grants " + work() + " / " + model);
             Object follow = Class.forName("dev.minebot.task.Step").getConstructor(String.class, String.class, int.class)
                     .newInstance("follow", "owner", 0);
             check(!(boolean) slot.getClass().getMethod("accept", ticket.getClass(), List.class)
                     .invoke(slot, ticket, List.of(follow)), "late model plan accepted");
-            check(target.getPlayerList().getPlayer(original) == null, "old companion still present");
-            bot = null;
+            check(target.getPlayerList().getPlayer(original) == bot, "original companion replaced");
         });
-        until("no automatic return", () -> age >= 5 && bot == null);
-        command("bot join MineBot");
-        until("original companion rejoined", () -> bot != null && bot.tickCount >= 5 && bot.getUUID().equals(original));
+        until("original companion stays online", () -> age >= 5 && bot != null && bot.getUUID().equals(original));
+        command("config model off");
         aim(ore);
-        area("preview");
-        area("confirm");
         command("command resume MineBot", "No task is paused for supplies.");
     }
 

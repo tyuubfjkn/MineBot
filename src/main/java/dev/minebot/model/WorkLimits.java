@@ -64,6 +64,20 @@ public record WorkLimits(int iron, int bridge, boolean defaulted) {
         return MINE.matcher(body).find() || BRIDGE.matcher(body).find();
     }
 
+    /** A bare amount like 改成两块 narrows the existing order without sampling another target. */
+    public static boolean quantityAnswer(String text) {
+        String body = normalized(text);
+        var amount = QUANTITY.matcher(body);
+        return amount.find() && SHORT_PREFIX.matcher(body.substring(0, amount.start()).strip()).matches()
+                && SHORT_SUFFIX.matcher(body.substring(amount.end()).strip()).matches();
+    }
+
+    public static boolean changesSkill(String goal, String answer) {
+        String before = normalized(goal), after = normalized(answer);
+        return MINE.matcher(after).find() && !MINE.matcher(before).find()
+                || BRIDGE.matcher(after).find() && !BRIDGE.matcher(before).find();
+    }
+
     /** Bind a bare answer only to the original skill. An installed task may narrow but never grow. */
     public WorkLimits clarified(String goal, String answer, boolean installed) {
         String body = normalized(answer);
@@ -73,8 +87,7 @@ public record WorkLimits(int iron, int bridge, boolean defaulted) {
         boolean mining = MINE.matcher(normalized(goal)).find();
         if (mining == BRIDGE.matcher(normalized(goal)).find()) return NONE;
         WorkLimits next;
-        if (SHORT_PREFIX.matcher(body.substring(0, amount.start()).strip()).matches()
-                && SHORT_SUFFIX.matcher(body.substring(amount.end()).strip()).matches()) {
+        if (quantityAnswer(answer)) {
             next = parse((mining ? "mine " : "bridge ") + amount.group());
         } else next = parse(answer);
         int count = mining ? next.iron : next.bridge;

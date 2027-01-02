@@ -16,6 +16,25 @@ class TaskSlotTest {
     private final List<Step> bridge = List.of(new Step("bridge", "pointed", 3));
     private final TaskSlot slot = new TaskSlot(id, () -> {});
 
+    @Test void leavingSurvivalCancelsCurrentAndStaleFollowButNotIndependentWork() {
+        var direct = slot.prepare(UUID.randomUUID());
+        assertTrue(slot.promote(direct, follow, true));
+        assertTrue(slot.accept(direct, follow));
+        var late = slot.begin(UUID.randomUUID());
+        slot.revokeFollow();
+        assertTrue(slot.active().isEmpty());
+        assertFalse(slot.accept(late, follow));
+        var mining = slot.begin(UUID.randomUUID());
+        slot.revokeFollow();
+        assertTrue(slot.accept(mining, bridge));
+        slot.revokeFollow();
+        assertTrue(slot.isCurrent(mining));
+        assertTrue(slot.accept(slot.begin(UUID.randomUUID()), follow));
+        var replaced = slot.transition("death", true);
+        replaced.revokeFollow();
+        assertFalse(replaced.followPending());
+    }
+
     @Test void deathRetainsOnlyDirectFollowAndInvalidatesAnOverlappingModelReply() {
         var active = slot.prepare(UUID.randomUUID());
         assertTrue(slot.promote(active, follow, true));

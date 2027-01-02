@@ -12,5 +12,9 @@ final class CommandArguments {
         return (context, builder) -> MineBotCommand.suggest(context.getSource(), builder);
     }
 
+    static ArgumentType<Integer> number(int low, int high) {
+        return com.mojang.brigadier.arguments.IntegerArgumentType.integer(low, high);
+    }
+
     static ArgumentType<String> tail() { return StringArgumentType.greedyString(); }
 }

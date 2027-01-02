@@ -31,6 +31,7 @@ public final class TaskSlot {
     // Candidate allocation must never invalidate a pending model reply if validation later fails.
     private long revision;
     private long ticketNumber;
+    private long lastRevokedFollow;
     private long sampleNumber;
     private Receipts receipts = new Receipts(null, 0, 0, 0);
 
@@ -156,6 +157,19 @@ public final class TaskSlot {
         if (hasWork(plan)) retirePlan(State.CANCELLED, "work area closed");
     }
 
+    /** Retain unrelated work, but a late plan cannot revive an earlier permission to follow. */
+    public void revokeFollow() {
+        requireThread();
+        lastRevokedFollow = ticketNumber;
+        followPending = false;
+        if (plan.stream().anyMatch(s -> "follow".equals(s.action()) || "retreat".equals(s.action())))
+            retirePlan(State.CANCELLED, "owner left survival");
+    }
+
+    private boolean staleFollow(Ticket ticket, List<Step> steps) {
+        return ticket.revision() <= lastRevokedFollow && steps.stream().anyMatch(s -> "follow".equals(s.action()));
+    }
+
     private static boolean hasEffects(List<Step> steps) {
         return hasWork(steps) || steps.stream().anyMatch(step -> "deliver".equals(step.action()));
     }
@@ -271,7 +285,7 @@ public final class TaskSlot {
         requireThread();
         if (pending == null || !pending.equals(ticket) || steps == null || steps.isEmpty() || steps.size() > 3)
             return false;
-        if (!steps.stream().allMatch(LawPolicy::order)) {
+        if (!steps.stream().allMatch(LawPolicy::order) || staleFollow(ticket, steps)) {
             discardPending(Result.FAILED);
             return false;
         }
@@ -280,6 +294,10 @@ public final class TaskSlot {
             retirePlan(State.CANCELLED, "replaced");
             // Releasing inputs can invoke game callbacks, including a reentrant stop.
             if (!ticket.equals(pending)) return false;
+            if (staleFollow(ticket, accepted)) {
+                discardPending(Result.CANCELLED);
+                return false;
+            }
         }
         runningOrder = pendingOrder;
         pendingOrder = null;

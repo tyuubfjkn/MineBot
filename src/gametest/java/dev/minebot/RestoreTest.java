@@ -94,9 +94,16 @@ public final class RestoreTest {
             var bodyId = bot.getUUID();
             var server = owner.level().getServer();
             var marker = server.getWorldPath(LevelResource.ROOT).resolve("minebot").resolve(bodyId + ".state");
-            // A real removal and vanilla save, but the survival evidence must be rejected.
-            bot.setGameMode(GameType.ADVENTURE);
-            test.assertValueEqual(bot.gameMode(), GameType.ADVENTURE, "Game mode change");
+            // Force an invalid game-mode field, bypassing the normal before-write veto.
+            // Even a correctly stamped vanilla save cannot legitimize a spectator body.
+            try {
+                var field = net.minecraft.server.level.ServerPlayerGameMode.class.getDeclaredField("gameModeForPlayer");
+                field.setAccessible(true);
+                field.set(bot.gameMode, GameType.SPECTATOR);
+            } catch (ReflectiveOperationException failure) {
+                throw new AssertionError(failure);
+            }
+            test.assertTrue(bot.isSpectator(), "Could not simulate a corrupt body");
             manager.leave(owner.getUUID(), id);
             var settlement = pending(manager, id);
             fixture.await("Rejected logout", settlement.handle((ignored, error) -> null));
@@ -295,6 +302,27 @@ public final class RestoreTest {
         var away = Vec3.atBottomCenterOf(camp.east());
         var sequence = test.startSequence();
         var injured = manager.body(ID).orElseThrow();
+        for (var mode : GameType.values()) {
+            owner.setGameMode(mode);
+            for (var allowed : List.of(GameType.SURVIVAL, GameType.CREATIVE, GameType.ADVENTURE)) {
+                injured.setGameMode(allowed);
+                test.assertValueEqual(injured.gameMode(), allowed, "Companion mode");
+                test.assertFalse(injured.setGameMode(GameType.SPECTATOR), "Companion entered spectator");
+                test.assertValueEqual(injured.gameMode(), allowed, "Spectator attempt changed mode");
+                test.assertTrue(manager.body(ID).orElseThrow() == injured, "Mode change removed companion");
+                boolean accepted = false;
+                try {
+                    manager.runner().issueTogether(owner.getUUID(), List.of(ID), "follow");
+                    accepted = true;
+                } catch (IllegalArgumentException denied) {
+                    test.assertTrue(denied.getMessage().contains("survival"), "Unexpected refusal " + denied);
+                }
+                test.assertTrue(accepted == (mode == GameType.SURVIVAL), "Follow authority " + mode + "/" + allowed);
+                manager.stop(owner.getUUID(), ID);
+            }
+        }
+        owner.setGameMode(GameType.SURVIVAL);
+        injured.setGameMode(GameType.ADVENTURE);
         injured.snapTo(away, 0, 0);
         injured.setHealth(7);
         injured.getFoodData().setFoodLevel(9);
@@ -306,6 +334,7 @@ public final class RestoreTest {
         sequence.thenWaitUntil(() -> test.assertValueEqual(manager.state(ID), SessionManager.State.ONLINE, "Injured rejoin"))
                 .thenExecute(() -> {
                     var bot = manager.body(ID).orElseThrow();
+                    test.assertValueEqual(bot.gameMode(), GameType.ADVENTURE, "Adventure rejoin");
                     test.assertValueEqual(bot.getHealth(), 7F, "Health");
                     test.assertValueEqual(bot.getFoodData().getFoodLevel(), 9, "Food");
                     test.assertValueEqual(bot.position(), away, "Saved position");
@@ -321,6 +350,7 @@ public final class RestoreTest {
             sequence.thenExecute(() -> {
                 rules.set(GameRules.KEEP_INVENTORY, keep, level.getServer());
                 var bot = manager.body(ID).orElseThrow();
+                bot.setGameMode(keep ? GameType.CREATIVE : GameType.ADVENTURE);
                 test.assertTrue(check.drops().isEmpty(), "Unexpected pickaxe before death");
                 bot.setRespawnPosition(new ServerPlayer.RespawnConfig(
                         LevelData.RespawnData.of(level.dimension(), camp.east(), 0, 0), true), false);
@@ -346,7 +376,10 @@ public final class RestoreTest {
                         test.assertValueEqual(bot.totalExperience, keep ? 42 : 0, "Death experience");
                         test.assertValueEqual(bot.getHealth(), bot.getMaxHealth(), "Respawn health");
                         test.assertValueEqual(bot.getFoodData().getFoodLevel(), 20, "Respawn food");
+                        test.assertValueEqual(bot.gameMode(), keep ? GameType.CREATIVE : GameType.ADVENTURE,
+                                "Respawn changed companion mode");
                         check.assertInventory(bot);
+                        bot.setGameMode(GameType.SURVIVAL);
                     });
         }
         var server = level.getServer();

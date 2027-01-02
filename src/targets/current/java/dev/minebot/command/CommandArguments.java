@@ -12,9 +12,14 @@ final class CommandArguments {
 
     static SuggestionProvider<CommandSourceStack> suggestions() {
         return SuggestionProviders.serverOnly((server, ctx, builder) ->
-                ctx.getSource().entity() instanceof ServerPlayer player
+                ctx.getSource() instanceof net.minecraft.commands.ServerPlayerSuggestionContext source
+                        && source.server() == server && source.entity() instanceof ServerPlayer player
                         ? MineBotCommand.suggest(player.createCommandSourceStack(), builder)
                         : builder.buildFuture());
+    }
+
+    static ArgumentType<Integer> number(int low, int high) {
+        return net.minecraft.commands.arguments.IntegerArgument.integer(low, high);
     }
 
     static ArgumentType<String> tail() { return StringArgument.greedyString(); }

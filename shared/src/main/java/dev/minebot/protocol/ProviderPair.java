@@ -38,11 +38,32 @@ public final class ProviderPair {
             throw new IllegalArgumentException();
         }
         validateTarget(uri, model);
+        // These values are shown in plain text on subsequent setup screens.
+        if (model.contains(key) || endpoint.contains(key)) throw new IllegalArgumentException();
         return new ProviderPair(uri, key, model, false);
     }
 
     private static boolean validKey(String key) {
         return key != null && key.matches("[!-~]{1,4096}");
+    }
+
+    public URI endpoint() { return endpoint; }
+
+    /** Game and administrator probes choose the dialect once, before any paid dispatch. */
+    public static JsonObject chatBody(URI endpoint, String model, int tokens) {
+        var body = new JsonObject();
+        body.addProperty("model", model);
+        boolean luna = model.matches("gpt-6-luna(?:-\\d{4}-\\d{2}-\\d{2})?");
+        boolean modern = luna || "api.openai.com".equalsIgnoreCase(endpoint.getHost());
+        body.addProperty(modern ? "max_completion_tokens" : "max_tokens", tokens);
+        if (luna) body.addProperty("reasoning_effort", "none");
+        return body;
+    }
+
+    /** Never redirect an existing credential. Even an explicit default port is a change. */
+    public ProviderPair withModel(String target, String next) {
+        if (!endpoint.toString().equals(target)) throw new IllegalArgumentException();
+        return temporary(target, next, key);
     }
 
     public static ProviderPair load(Path directory) throws IOException {

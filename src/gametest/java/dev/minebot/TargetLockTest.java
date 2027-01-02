@@ -117,8 +117,11 @@ public final class TargetLockTest {
         test.assertTrue(zone.permits(ID, feet.west(2)) && !zone.permits(ID, feet.north()), "Area boundary");
         test.assertTrue(!zone.permits(ID, denied) && !zone.permits(ID, feet.west()), "Deny or chest ignored");
         test.assertTrue(!zone.permits(new BotId(UUID.randomUUID()), pointed), "Unknown body");
-        owner.setGameMode(GameType.ADVENTURE);
-        test.assertTrue(!zone.permits(ID, pointed), "Owner cannot build");
+        for (var mode : GameType.values()) {
+            owner.setGameMode(mode);
+            test.assertTrue(zone.permits(ID, pointed), "Owner mode blocked delegated work " + mode);
+            test.assertTrue(!zone.permits(ID, denied), "Owner mode bypassed work area " + mode);
+        }
         owner.setGameMode(GameType.SURVIVAL);
 
         var ticket = slot.begin(UUID.randomUUID());

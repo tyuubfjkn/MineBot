@@ -3,7 +3,6 @@ package dev.minebot;
 import dev.minebot.OverheadTest.Viewer;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
-import dev.minebot.command.AiCommand;
 import dev.minebot.command.MineBotCommand;
 import dev.minebot.model.AgentDecision;
 import dev.minebot.model.PlanCodec;
@@ -70,7 +69,7 @@ public final class AgentWorldTest {
         if (pending != null && !pending.isDone()) throw new AssertionError("Overlapping decisions");
         calls++;
         role = summary.actors().get("b1");
-        if (role.phase().equals("running"))
+        if (role.phase().equals("running") && summary.goal().equals(GOAL))
             return CompletableFuture.completedFuture(decode("{\"decision\":\"continue\"}"));
         pending = new CompletableFuture<>();
         return pending;
@@ -247,18 +246,17 @@ public final class AgentWorldTest {
             check(0);
             test.assertValueEqual(calls, initial, "Polled while awaiting clarification");
             test.assertTrue(manager.agents().status(ID).contains("clarification"), owner.message);
-            test.assertValueEqual(AiCommand.dispatch(owner.player, name + " {resume}"), 0, "Legacy AI resume");
-            test.assertTrue(owner.message.contains("/minebot command resume") && owner.message.contains("cost")
-                    && manager.agents().status(ID).contains("clarification"), owner.message);
-            test.assertValueEqual(calls, initial, "Legacy resume requested another decision");
-            command("command stop " + name);
+            test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command resume " + name), 0, "Pending AI question");
+            test.assertTrue(manager.agents().status(ID).contains("clarification"), owner.message);
+            test.assertValueEqual(calls, initial, "Resume requested another decision");
+            command("talk " + name + " 等一下");
             idle();
         });
     }
 
     private void refused(GameTestSequence seq) {
         seq.thenExecute(() -> begin(GOAL)).thenExecuteAfter(60, () -> {
-            command("command stop " + name);
+            command("talk " + name + " 停");
             test.assertTrue(pending.isCancelled() && !pending.complete(decode(BUILD)), "Stop left a live decision");
         }).thenExecuteAfter(30, this::idle);
         seq.thenExecute(() -> begin(GOAL)).thenExecuteAfter(160, () -> {
@@ -301,7 +299,9 @@ public final class AgentWorldTest {
             check(0);
             test.assertValueEqual(manager.stats().snapshot().orders().attempts(), 0L, "Unsafe plan installed");
             int before = calls;
-            for (var denied : new String[]{"help admin", "admin limit", "admin limit Surveyor 2", "limit Surveyor 2"}) {
+            test.assertValueEqual(MineBotCommand.dispatch(owner.player, "help admin"), 1, "Admin help missing");
+            test.assertTrue(owner.message.contains("admin limit"), "No syntax for restricted operations");
+            for (var denied : new String[]{"admin limit", "admin limit Surveyor 2", "limit Surveyor 2"}) {
                 test.assertValueEqual(MineBotCommand.dispatch(owner.player, denied), 0, "Non-admin used " + denied);
                 test.assertFalse(owner.message.contains("New syntax"), "Denied alias consumed the hint");
             }
@@ -320,9 +320,6 @@ public final class AgentWorldTest {
                 fixedOnce(prefix + "stop all");
                 test.assertTrue(slot.active().isEmpty() && manager.agents().status(ID).isEmpty(), slot.status());
             }
-            test.assertValueEqual(AiCommand.dispatch(owner.player, name + " {status}"), 1, "Legacy status");
-            for (String message : new String[]{GOAL, "talk " + GOAL, "follow typo"})
-                test.assertValueEqual(AiCommand.dispatch(owner.player, name + " {" + message + "}"), 0, message);
             for (String tail : new String[]{"command talk " + name + " " + GOAL, "bot follow " + name,
                     "command mine " + name + " iron 99", "talk " + name + " token=example"})
                 test.assertValueEqual(MineBotCommand.dispatch(owner.player, tail), 0, tail);
@@ -362,6 +359,10 @@ public final class AgentWorldTest {
                 level.setBlockAndUpdate(pos, Blocks.IRON_ORE.defaultBlockState());
             }
             mine();
+            command("talk " + name + " 打住");
+            test.assertTrue(slot.active().isEmpty() && !slot.isCurrent(mining), "Delayed mining ticket survived");
+            idle();
+            mine();
             interject("不要挖铁矿，告诉我附近的情况");
             test.assertTrue(pending.complete(decode(reply)), "Negated reply missing");
         }).thenExecuteAfter(6, () -> {
@@ -370,6 +371,7 @@ public final class AgentWorldTest {
                 test.assertTrue(level.getBlockState(ore.south(i)).is(Blocks.IRON_ORE), "Mined after negation");
             mine();
             interject("告诉我附近的情况");
+            test.assertTrue(role.action().equals("mine_iron") && role.phase().equals("running"), "Lost active mine");
             test.assertTrue(pending.complete(decode(reply)), "Harmless reply missing");
         }).thenExecuteAfter(2, () -> {
             test.assertTrue(manager.agents().status(ID).isEmpty() && slot.isCurrent(mining),
@@ -406,7 +408,11 @@ public final class AgentWorldTest {
         }).thenExecuteAfter(2, () -> {
             test.assertTrue(slot.active().isPresent() && slot.plan().getFirst().action().equals("follow"),
                     "Late response displaced a newer order: " + slot.status());
-            command("command stop " + name);
+            interject("你在做什么？");
+            test.assertTrue(role.action().equals("follow") && role.phase().equals("running"), "Lost fixed follow");
+            command("talk " + name + " 暂停");
+            test.assertTrue(pending.isCancelled(), "Late answer survived stop");
+            idle();
             bot.getInventory().clearContent();
             bot.getInventory().setItem(0, new ItemStack(Items.COBBLESTONE, 5));
             mine();
@@ -420,9 +426,8 @@ public final class AgentWorldTest {
         }).thenExecuteAfter(2, () -> {
             test.assertTrue(slot.pause().isPresent() && slot.active().filter(mining::equals).isPresent(),
                     "Chat restarted a supply pause");
-            interject("不要再挖");
+            command("talk " + name + " 不要再挖");
             test.assertTrue(slot.active().isEmpty() && slot.pause().isEmpty(), "Negation kept a paused order");
-            test.assertTrue(pending.complete(decode(reply)), "Missing reply after cancellation");
         }).thenExecuteAfter(2, () -> {
             idle();
             command("command stop " + name);
@@ -437,16 +442,21 @@ public final class AgentWorldTest {
             var request = slot.active().orElseThrow().requestId();
             bot.getInventory().setItem(0, new ItemStack(Items.COBBLESTONE, 5));
             var before = manager.stats().snapshot();
-            test.assertValueEqual(AiCommand.dispatch(owner.player, name + " {resume}"), 1, "Legacy supply resume");
+            fixedOnce("command resume " + name);
             test.assertTrue(slot.pause().isEmpty() && slot.outcome().state() == State.AWAIT_CONFIRM
                     && owner.message.contains("/minebot command confirm " + name), owner.message);
             fixedOnce("command confirm " + name);
             test.assertTrue(slot.outcome().state() == State.RUNNING
                     && slot.active().orElseThrow().requestId().equals(request), slot.status());
             var after = manager.stats().snapshot();
-            test.assertValueEqual(after.requests(), before.requests(), "Legacy supply resume requested a decision");
-            test.assertValueEqual(after.transports(), before.transports(), "Legacy supply resume contacted the model");
-            command("command stop " + name);
+            test.assertValueEqual(after.requests(), before.requests(), "Supply resume requested a decision");
+            test.assertValueEqual(after.transports(), before.transports(), "Supply resume contacted the model");
+            command("talk " + name + " 停止");
+            idle();
+            point(lip);
+            fixedOnce("command bridge " + name + " 3");
+            test.assertTrue(slot.outcome().state() == State.AWAIT_CONFIRM, slot.status());
+            command("talk " + name + " 停下");
             idle();
             priorOrders = manager.stats().snapshot().orders().attempts();
         });

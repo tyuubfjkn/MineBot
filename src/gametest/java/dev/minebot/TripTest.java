@@ -3,7 +3,7 @@ package dev.minebot;
 import dev.minebot.OverheadTest.Viewer;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
-import dev.minebot.command.AiCommand;
+import dev.minebot.command.MineBotCommand;
 import dev.minebot.nav.FollowTask;
 import dev.minebot.skill.Bridge;
 import dev.minebot.task.Outcome.State;
@@ -101,16 +101,16 @@ public final class TripTest {
     }
 
     private void command(String action, int expected) {
-        int actual = AiCommand.dispatch(owner.player, "MineBot {" + action + "}");
+        int actual = MineBotCommand.dispatch(owner.player, action);
         test.assertValueEqual(actual, expected, action + " -> " + owner.message);
     }
 
     private void exercise() {
         slot = manager.task(ID).orElseThrow();
         bot = manager.body(ID).orElseThrow();
-        test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Scout {rename MineBot}"), 1, owner.message);
+        test.assertValueEqual(MineBotCommand.dispatch(owner.player, "bot rename MB-Scout MineBot"), 1, owner.message);
         owner.fixture.awaitProfiles();
-        test.assertValueEqual(AiCommand.dispatch(visitor.player, "MineBot {stop}"), 0, "Visitor took control");
+        test.assertValueEqual(MineBotCommand.dispatch(visitor.player, "command stop MineBot"), 0, "Visitor took control");
         // Count and fail closed on HTTP(S) attempts for this exclusive headless test only.
         var apiCalls = new AtomicInteger();
         var original = ProxySelector.getDefault();
@@ -125,13 +125,13 @@ public final class TripTest {
             }
             @Override public void connectFailed(URI uri, SocketAddress address, IOException failure) {}
         });
-        command("status", 1);
+        command("bot status MineBot", 1);
         test.assertTrue(owner.message.contains("Not configured"), "Missing local model status for administrator");
-        test.assertValueEqual(AiCommand.dispatch(visitor.player, "MineBot {status}"), 0, "Visitor received status");
+        test.assertValueEqual(MineBotCommand.dispatch(visitor.player, "bot status MineBot"), 0, "Visitor received status");
         test.assertFalse(visitor.message.contains("Not configured"), "Visitor saw administrator-only details");
-        command("follow", 1);
-        command("wait", 1);
-        command("return", 1);
+        command("command follow MineBot", 1);
+        command("command wait MineBot", 1);
+        command("command return MineBot", 1);
         var seq = test.startSequence();
         seq.thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()));
         sealedStance(seq);
@@ -175,7 +175,7 @@ public final class TripTest {
             bot.snapTo(Vec3.atBottomCenterOf(ore.north(7)), 0, 0);
             owner.player.snapTo(Vec3.atBottomCenterOf(ore.east(3)), 0, 0);
             owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore));
-            command("mine iron 1", 1);
+            command("command mine MineBot iron 1", 1);
         }).thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
                 .thenExecute(() -> {
                     test.assertValueEqual(slot.outcome().state(), State.DONE, slot.status());
@@ -221,7 +221,7 @@ public final class TripTest {
         confirming.set(true);
         owner.literals.clear();
         visitor.literals.clear();
-        command("confirm", 0);
+        command("command confirm MineBot", 0);
         test.assertTrue(owner.literals.size() == 1 && owner.message.contains("MineBot stopped because")
                 && owner.message.contains("occupied") && owner.message.contains("Placed 0 of 3"),
                 "Expected one private bridge cancellation: " + owner.literals);
@@ -256,7 +256,7 @@ public final class TripTest {
                     if (mode == Veto.REPLACE)
                         manager.runner().issue(owner.player.getUUID(), ID, new Step("follow", "owner", 0));
                 });
-                command("mine iron 1", 1);
+                command("command mine MineBot iron 1", 1);
                 owner.literals.clear();
                 visitor.literals.clear();
             }).thenWaitUntil(() -> test.assertTrue(withdrawn.get() != null, "Waiting for veto: " + slot.status()));
@@ -274,7 +274,7 @@ public final class TripTest {
                         && bot.getInventory().isEmpty() && bot.level().getBlockState(ore).is(Blocks.IRON_ORE)
                         && bot.level().getBlockState(ore.above()).is(Blocks.SAND), "Vetoed dig changed stock or ore");
                 bot.level().removeBlock(ore.above(), false);
-                if (mode == Veto.REPLACE) command("stop", 1);
+                if (mode == Veto.REPLACE) command("command stop MineBot", 1);
             });
         }
     }
@@ -318,7 +318,7 @@ public final class TripTest {
                     visitor.player.snapTo(Vec3.atBottomCenterOf(ore.south(4).west(5)), 0, 0);
                 }).thenExecuteFor(199, () -> checkPickupCancellation(position.get())).thenExecute(() -> {
                     checkPickupCancellation(position.get());
-                    command("resume", 0);
+                    command("command resume MineBot", 0);
                 });
     }
 
@@ -398,7 +398,7 @@ public final class TripTest {
             prepare(3);
             var pick = bot.getMainHandItem();
             pick.setDamageValue(pick.getMaxDamage() - 1);
-            command("mine iron 3", 1);
+            command("command mine MineBot iron 3", 1);
         }).thenWaitUntil(() -> test.assertTrue(slot.pause().isPresent(), slot.status()))
                 .thenExecute(() -> {
                     test.assertValueEqual(slot.outcome().completed(), 1, "Broken tool");
@@ -431,7 +431,7 @@ public final class TripTest {
                     test.assertTrue(slot.active().isEmpty() && slot.pause().isEmpty()
                             && bot.getMainHandItem().getDamageValue() == 0 && bot.level().getBlockState(ore.east()).is(Blocks.IRON_ORE)
                             && bot.level().getBlockState(ore.west()).is(Blocks.IRON_ORE), "Resumed on clearance");
-                    command("resume", 0);
+                    command("command resume MineBot", 0);
                 });
     }
 
@@ -445,19 +445,19 @@ public final class TripTest {
         owner.fixture.defer(() -> tamper.set(false));
         seq.thenExecute(() -> {
             prepare(1);
-            command("mine iron 1", 1);
+            command("command mine MineBot iron 1", 1);
         }).thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
                 .thenExecute(() -> {
                     owner.player.snapTo(Vec3.atBottomCenterOf(ore.north(3)), 0, 0);
                     tamper.set(true);
-                    command("retreat", 1);
-                    command("deliver", 1);
+                    command("command retreat MineBot", 1);
+                    command("command deliver MineBot", 1);
                 }).thenExecuteAfter(3, () -> {
                     test.assertFalse(tamper.get(), "Did not intercept a real throw");
                     test.assertValueEqual(slot.outcome().state(), State.BLOCKED, slot.status());
                     test.assertTrue(owner.message.contains("unknown") && owner.message.contains("Verified 0 items"),
                             owner.message);
-                    command("deliver", 0);
+                    command("command deliver MineBot", 0);
                 });
     }
 
@@ -478,11 +478,11 @@ public final class TripTest {
         var finishedSteps = new AtomicInteger();
         seq.thenExecute(() -> {
             prepare(3);
-            command("mine iron 1", 1);
+            command("command mine MineBot iron 1", 1);
         }).thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
                 .thenExecute(() -> {
                     test.assertValueEqual(bot.getInventory().countItem(Items.RAW_IRON), 1, "Prior stock");
-                    command("follow", 1);
+                    command("command follow MineBot", 1);
                 }).thenExecuteAfter(3, () -> {
                     bot.snapTo(Vec3.atBottomCenterOf(ore.north(3)), 0, 0);
                     bot.setOnGround(true);
@@ -507,14 +507,14 @@ public final class TripTest {
                     finishedSteps.incrementAndGet();
                     test.assertValueEqual(finishedSteps.get(), 3, "Missing step");
                     test.assertTrue(slot.plan().isEmpty() && slot.pending().isEmpty() && bot.zza == 0, "Still active");
-                    command("deliver", 0);
+                    command("command deliver MineBot", 0);
                 });
     }
 
     private void failedSecondOre(GameTestSequence seq) {
         seq.thenExecute(() -> {
             prepare(2);
-            command("follow", 1);
+            command("command follow MineBot", 1);
             var follow = slot.active().orElseThrow();
             for (var bad : List.of(List.of(new Step("follow", "owner", 0), RETURN),
                     List.of(new Step("retreat", "owner", 0), RETURN),
@@ -545,7 +545,7 @@ public final class TripTest {
                     test.assertValueEqual(slot.outcome().state(), State.BLOCKED, slot.status());
                     test.assertValueEqual(bot.getInventory().countItem(Items.RAW_IRON), 1, "Unexpected delivery");
                     test.assertTrue(bot.level().getBlockState(ore.west()).is(Blocks.IRON_ORE), "Replaced ore broken");
-                    command("resume", 0);
+                    command("command resume MineBot", 0);
                 });
     }
 
@@ -562,7 +562,7 @@ public final class TripTest {
                     bot.getInventory().setItem(12, new ItemStack(Items.IRON_PICKAXE));
                 }).thenExecuteAfter(4, () -> {
                     var old = slot.active().orElseThrow();
-                    command("resume", 1);
+                    command("command resume MineBot", 1);
                     test.assertFalse(slot.isCurrent(old), "Replayed paused ticket");
                     owner.player.snapTo(Vec3.atBottomCenterOf(ore.north(7)), 0, 0);
                 }).thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
@@ -570,7 +570,7 @@ public final class TripTest {
                     test.assertValueEqual(slot.outcome().state(), State.DONE, slot.status());
                     test.assertValueEqual(slot.outcome().completed(), 3, "Original mining receipts lost");
                     test.assertValueEqual(bot.getInventory().countItem(Items.RAW_IRON), 0, "Did not toss all three");
-                    command("deliver", 0);
+                    command("command deliver MineBot", 0);
                 });
     }
 
@@ -589,13 +589,13 @@ public final class TripTest {
                 .thenExecuteAfter(5, () -> {
                     test.assertTrue(owner.message.contains("confirm"), owner.message);
                     test.assertValueEqual(bot.getInventory().countItem(Items.COBBLESTONE), 3, "Auto-confirmed");
-                    command("stop", 1);
-                    command("confirm", 0);
+                    command("command stop MineBot", 1);
+                    command("command confirm MineBot", 0);
                     test.assertTrue(slot.active().isEmpty() && slot.plan().isEmpty(), "Retained preview");
                     owner.player.snapTo(Vec3.atBottomCenterOf(lip).add(-2.25, 0, 0), -90, 36);
-                    command("bridge 3", 1);
+                    command("command bridge MineBot 3", 1);
                     test.assertValueEqual(bot.getInventory().countItem(Items.COBBLESTONE), 3, "Preview spent stock");
-                    command("confirm", 1);
+                    command("command confirm MineBot", 1);
                 }).thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
                 .thenExecute(() -> {
                     test.assertValueEqual(slot.outcome().state(), State.DONE, slot.status());

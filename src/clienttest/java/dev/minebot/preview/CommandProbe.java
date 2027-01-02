@@ -20,6 +20,7 @@ import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.AbstractClientPlayer;
@@ -38,11 +39,11 @@ import net.minecraft.world.level.storage.LevelResource;
 /** Opt-in chat completion and command packet checks on a private, disposable survival connection. */
 public final class CommandProbe implements ClientModInitializer {
     private static final String NAME = "MineBotTab";
-    private static final String[] EMPTY = {"help", "bot", "config", "admin"};
-    private static final String[] FULL = {"help", "bot", "config", "admin", "talk", "command"};
+    private static final String[] GROUPS = {"help", "bot", "config", "admin", "talk", "command"};
+    private static final String[] FULL = {"help", "bot", "config", "admin", "talk", "command", "stop"};
     private static final String[] ACTIONS = {"follow", "wait", "return", "retreat", "mine", "deliver",
             "bridge", "confirm", "resume", "stop"};
-    private static final String[] FULL_BOT = {"join", "leave", "status", "rename", "resetname", "skin"};
+    private static final String[] FULL_BOT = {"create", "join", "leave", "status", "rename", "resetname", "skin"};
     private record Inspection(Object manager, long commands) {}
     private record Step(String label, BooleanSupplier done) {}
     private final ArrayDeque<Step> steps = new ArrayDeque<>();
@@ -53,6 +54,14 @@ public final class CommandProbe implements ClientModInitializer {
     private String replies = "";
     private long started;
     private boolean sent, ended;
+    private InputProbe chat;
+    private int tabTicks;
+
+    private static final class InputProbe extends ChatScreen {
+        InputProbe() { super("", false); }
+        void type(String command) { input.setValue(command); }
+        String value() { return input.getValue(); }
+    }
     private static final String CANARY = "MBSyntheticProbeOnly";
     private boolean echoedCanary;
     private int migrationHints = -1; // Client thread only.
@@ -127,7 +136,7 @@ public final class CommandProbe implements ClientModInitializer {
                     create(mc);
                 return;
             }
-            if (mc.player == null || mc.player.tickCount < 15 || ProbeApi.screen(mc) != null) return;
+            if (mc.player == null || mc.player.tickCount < 15 || ProbeApi.screen(mc) != chat) return;
             var server = mc.getSingleplayerServer();
             check(marked() && server != null && !server.isPublished() && mc.getConnection() != null
                     && mc.getConnection().getConnection().isMemoryConnection()
@@ -160,22 +169,22 @@ public final class CommandProbe implements ClientModInitializer {
     private void suite(Minecraft mc, String host) {
         ownerName = host;
         server("host", () -> host());
-        tab(mc, "", EMPTY);
-        tab(mc, "ta");
+        tab(mc, "", FULL);
+        tab(mc, "ta", "talk");
         tab(mc, "cr");
-        tab(mc, "help ", EMPTY);
-        tab(mc, "bot ", "create", "join", "status", "skin");
+        tab(mc, "help ", GROUPS);
+        tab(mc, "bot ", FULL_BOT);
         tab(mc, "bot cr", "create");
         tab(mc, "config ", "model", "work");
         tab(mc, "admin ", "limit");
-        tab(mc, "command ");
+        tab(mc, "command ", ACTIONS);
         tab(mc, "talk ");
         tab(mc, "bot join ", "MineBot");
         tab(mc, "config model ", "setup", "status", "test", "interval", "limit", "off");
         tab(mc, "config work ", "preview", "confirm", "status", "off");
-        tab(mc, "bot skin ", "list");
+        tab(mc, "bot skin ", "list", "set", "status", "reset");
         tab(mc, "admin limit ", host);
-        tab(mc, "admin limit " + host + " ", "0", "1", "2", "255", "reset");
+        tab(mc, "admin limit " + host + " ", "reset");
         send(mc, "bot status", "Registered 0 / 1");
         send(mc, "admin limit", "Registered 0 / 1");
         server("empty queries", () -> check(target.getPlayerList().getPlayers().size() == 1
@@ -196,11 +205,11 @@ public final class CommandProbe implements ClientModInitializer {
         tab(mc, "ta", "talk");
         tab(mc, "cr");
         tab(mc, "fo");
-        tab(mc, "st");
-        tab(mc, "help ", FULL);
+        tab(mc, "st", "stop");
+        tab(mc, "help ", GROUPS);
         tab(mc, "command ", ACTIONS);
         tab(mc, "bot ", FULL_BOT);
-        tab(mc, "bot cr");
+        tab(mc, "bot cr", "create");
         tab(mc, "config ", "model", "work");
         tab(mc, "admin ", "limit");
         tab(mc, "bot skin ", "list", "set", "status", "reset");
@@ -213,13 +222,17 @@ public final class CommandProbe implements ClientModInitializer {
         tab(mc, "bot skin set ", "Atlas", "stop");
         tab(mc, "command confirm ", "Atlas", "stop");
         tab(mc, "admin limit ", host);
+        tab(mc, " command  fo", "follow");
+        tab(mc, " bot  status  A", "Atlas", "all");
         server("live permissions", this::permissions);
+        exerciseChat(mc);
         send(mc, "help command", "follow");
         server("command count before grouped and legacy inputs", () -> commandsBefore = inspect().commands());
         // Each leaf is valid in another group. A disabled model alone cannot prove that /ai skipped talk.
         send(mc, "bot follow Atlas", "/minebot ");
         send(mc, "command status Atlas", "/minebot ");
-        packet(mc, "legacy free text", "ai Atlas {Is this place safe?}", "/minebot talk");
+        packet(mc, "legacy root absent", "ai Atlas {Is this place safe?}", "");
+        send(mc, "help", "/minebot stop all", "/minebot command follow", "/minebot admin limit");
         packet(mc, "inline setup token", "minebot config model setup token=" + CANARY, "/minebot config model setup");
         server("rejected packets never entered routing", () -> check(inspect().commands() == commandsBefore,
                 "unexpected route for wrong group, /ai or inline setup"));
@@ -454,6 +467,40 @@ public final class CommandProbe implements ClientModInitializer {
         return reader;
     }
 
+    /** Render the real chat widget, supersede a pending name request, and use Minecraft's Tab handler. */
+    private void exerciseChat(Minecraft mc) {
+        steps.add(new Step("open chat", () -> {
+            chat = new InputProbe();
+            ProbeApi.show(mc, chat);
+            return true;
+        }));
+        for (int i = 0; i < 50; i++) {
+            String gap = i % 2 == 0 ? " " : "  ";
+            String prefix = "/minebot" + gap + "command" + gap;
+            String input = i % 4 < 2 ? prefix + "fo" : prefix + "follow" + gap + "At";
+            String expected = i % 4 < 2 ? prefix + "follow" : prefix + "follow" + gap + "Atlas";
+            steps.add(new Step("chat Tab " + (i + 1), () -> {
+                if (tabTicks++ == 0) {
+                    chat.type("/minebot talk s");
+                    chat.type("/minebot ");
+                    chat.type(input);
+                    return false;
+                }
+                CommandProbeApi.tab(chat);
+                if (chat.value().equals(input)) return false; // Waiting for the current request or first Tab.
+                check(chat.value().equals(expected), "stale or incorrect chat completion");
+                tabTicks = 0;
+                return true;
+            }));
+        }
+        steps.add(new Step("close chat", () -> {
+            chat.type("");
+            chat.onClose();
+            chat = null;
+            return true;
+        }));
+    }
+
     private void tab(Minecraft mc, String tail, String... values) {
         String input = "/minebot " + tail;
         String prefix = input.substring(0, 1 + Math.max(input.lastIndexOf(' '), input.lastIndexOf(',')));
@@ -502,11 +549,11 @@ public final class CommandProbe implements ClientModInitializer {
             for (String op : List.of("", "admin ", "admin limit ", "talk ")) {
                 var result = CommandProbeApi.server(actor, reader("/minebot " + op)).getNow(null);
                 check(result != null, "incomplete server suggestions");
-                var expected = actor != host ? Set.of() : switch (op) {
+                var expected = switch (op) {
                     case "" -> Set.of(FULL);
                     case "admin " -> Set.of("limit");
-                    case "admin limit " -> Set.of(host.nameAndId().name());
-                    default -> Set.of("Atlas", "stop", "all");
+                    case "admin limit " -> actor == host ? Set.of(host.nameAndId().name()) : Set.<String>of();
+                    default -> actor == host ? Set.of("Atlas", "stop", "all") : Set.<String>of();
                 };
                 var actual = new HashSet<String>();
                 for (var item : result.getList()) actual.add(item.getText());

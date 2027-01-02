@@ -7,6 +7,7 @@ import dev.minebot.command.CommandAccess;
 import dev.minebot.command.MineBotCommand;
 import dev.minebot.display.StatusText;
 import dev.minebot.mixin.ListenerConnection;
+import dev.minebot.model.ModelClient;
 import dev.minebot.survival.Vitals;
 import dev.minebot.task.Outcome;
 import dev.minebot.world.ActionGuard;
@@ -85,11 +86,16 @@ public final class HostControls {
     }
 
     public static void enable(ServerPlayer player, String endpoint, String model, String secret, int limit) {
+        enable(player, endpoint, model, secret, limit, null);
+    }
+
+    public static void enable(ServerPlayer player, String endpoint, String model, String secret, int limit,
+                              ModelClient.Settings reuse) {
         if (player == null || !MineBot.localOwner(player)) return;
         var manager = MineBot.sessions(player.level().getServer()).orElse(null);
         if (manager == null) return;
         try {
-            manager.enableModel(player, endpoint, model, secret, limit);
+            manager.enableModel(player, endpoint, model, secret, limit, reuse);
             player.sendSystemMessage(Component.literal("Preparing model for this session."));
         } catch (IllegalArgumentException invalid) {
             player.sendSystemMessage(Component.literal("Check the model settings and request limit."));

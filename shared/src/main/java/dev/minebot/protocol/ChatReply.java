@@ -14,18 +14,25 @@ public final class ChatReply {
 
     private ChatReply() {}
 
+    public static final class Empty extends IOException {}
+    public static final class Truncated extends IOException {}
+
     public static String content(byte[] body) throws IOException {
         if (body == null || body.length > MAX_BYTES) throw new IOException();
         var text = UTF_8.newDecoder().decode(ByteBuffer.wrap(body)).toString();
+        if (text.isBlank()) throw new Empty();
         var doc = StrictJson.readObject(new StringReader(text));
         if (doc.has("error") && !doc.get("error").isJsonNull()) throw new IOException();
-        if (!(doc.get("choices") instanceof JsonArray choices) || choices.isEmpty()
-                || !(choices.get(0) instanceof JsonObject first)) throw new IOException();
+        if (!(doc.get("choices") instanceof JsonArray choices)) throw new IOException();
+        if (choices.isEmpty()) throw new Empty();
+        if (!(choices.get(0) instanceof JsonObject first)) throw new IOException();
+        if (new JsonPrimitive("length").equals(first.get("finish_reason"))) throw new Truncated();
         if (first.has("finish_reason") && !new JsonPrimitive("stop").equals(first.get("finish_reason")))
             throw new IOException();
-        if (!(first.get("message") instanceof JsonObject message)
-                || !(message.get("content") instanceof JsonPrimitive value)
-                || !value.isString() || value.getAsString().isBlank()) throw new IOException();
+        if (!(first.get("message") instanceof JsonObject message)) throw new IOException();
+        if (!message.has("content") || message.get("content").isJsonNull()) throw new Empty();
+        if (!(message.get("content") instanceof JsonPrimitive value) || !value.isString()) throw new IOException();
+        if (value.getAsString().isBlank()) throw new Empty();
         return value.getAsString();
     }
 }

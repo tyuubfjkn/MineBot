@@ -8,19 +8,19 @@ import java.util.UUID;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 
-/** The old envelope must resolve to a fixed action without having a model callback available. */
-final class LegacyRoute {
+/** Resolve fixed actions with no model callback available. */
+final class FixedRoute {
     static String route(BotRegistry registry, UUID owner, String tail,
-                        BiFunction<BotId, AiCommand.SessionAction, String> session,
+                        BiFunction<BotId, FixedActions.SessionAction, String> session,
                         BiFunction<List<BotId>, Step, String> skill, BiFunction<BotId, String[], String> skin) {
         return route(registry, owner, tail, session, skill, skin, ignored -> {});
     }
 
     static String route(BotRegistry registry, UUID owner, String tail,
-                        BiFunction<BotId, AiCommand.SessionAction, String> session,
+                        BiFunction<BotId, FixedActions.SessionAction, String> session,
                         BiFunction<List<BotId>, Step, String> skill, BiFunction<BotId, String[], String> skin,
                         Consumer<String> errors) {
-        var order = Order.legacy(tail);
-        return AiCommand.apply(registry, owner, order, registry.resolve(owner, order.selector()), session, skill, skin, errors);
+        var order = Order.parse(tail);
+        return FixedActions.apply(registry, owner, order, registry.resolve(owner, order.selector()), session, skill, skin, errors);
     }
 }

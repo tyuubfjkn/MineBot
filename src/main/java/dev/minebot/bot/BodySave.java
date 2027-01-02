@@ -25,7 +25,6 @@ import net.minecraft.nbt.LongTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.NbtOps;
-import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.LoggerFactory;
@@ -284,7 +283,8 @@ final class BodySave {
                 || UUIDUtil.CODEC.parse(NbtOps.INSTANCE, id).result().filter(binding.body()::equals).isEmpty()
                 || tag.getIntOr("DataVersion", -1) != SharedConstants.getCurrentVersion().dataVersion().version()
                 || !tag.getStringOr("Dimension", "").matches("[a-z0-9_.-]+:[a-z0-9_./-]+")
-                || tag.getIntOr("playerGameType", -1) != GameType.SURVIVAL.getId()
+                || !(tag.get("playerGameType") instanceof net.minecraft.nbt.IntTag)
+                || !CompanionModes.playableId(tag.getIntOr("playerGameType", -1))
                 || position(tag).isEmpty() || tag.getList("Inventory").isEmpty()
                 || !(tag.getFloatOr("Health", 0) > 0) || tag.getIntOr("foodLevel", -1) < 0
                 || tag.contains("RootVehicle") || !tag.getListOrEmpty("ender_pearls").isEmpty())

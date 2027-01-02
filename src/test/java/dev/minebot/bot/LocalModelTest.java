@@ -33,6 +33,69 @@ class LocalModelTest {
         return ModelClient.local(owner, "https://127.0.0.1/v1/chat/completions", "test", "dummy", limit);
     }
 
+    @Test void changingAddressRequiresExplicitKeyEntryAndClearsThePreviousModel() {
+        var budget = new Budget(5);
+        var url = "https://one.invalid/v1/chat/completions";
+        var other = "https://two.invalid/v1/chat/completions";
+        model.configure(session, owner, url, "first", "dummy-canary", 5, null, budget, Runnable::run);
+        model.tick();
+        var first = model.client();
+        assertThrows(IllegalArgumentException.class, () -> model.configure(session, owner,
+                other, "second", "", 8, null, budget, Runnable::run));
+        assertSame(first, model.client());
+        model.configure(session, owner, other, "second", "dummy-canary", 8, null, budget, Runnable::run);
+        model.tick();
+        assertFalse(first.allowed(owner));
+        assertEquals(other, model.settings(session, owner, budget).endpoint());
+        assertEquals("", model.settings(session, owner, budget).previous());
+        model.disable();
+    }
+
+    @Test void setupReusesOnlyCurrentSessionAndExactEndpointWithoutSpending() {
+        var budget = new Budget(5);
+        var url = "https://example.invalid/v1/chat/completions";
+        var key = "dummy-canary";
+        model.configure(session, owner, url, "first", key, 5, null, budget, Runnable::run);
+        model.tick();
+        assertTrue(budget.tryAcquire(owner, UUID.randomUUID()));
+        var prefill = model.settings(session, owner, budget);
+        assertEquals(url, prefill.endpoint());
+        assertEquals("first", prefill.model());
+        assertEquals(1, prefill.used());
+        assertEquals(5, prefill.limit());
+        assertFalse(prefill.toString().contains(key));
+        for (var target : List.of(url.replace("example", "other"), url.replace(".invalid", ".invalid:443"),
+                url + "/", url + "?redirect", url.replace("https:", "http:"))) {
+            assertThrows(IllegalArgumentException.class, () ->
+                    model.configure(session, owner, target, "second", "", 8, prefill, budget, Runnable::run));
+        }
+        assertThrows(IllegalArgumentException.class, () ->
+                model.configure(session, owner, url, "second", "", 8, null, budget, Runnable::run));
+        assertThrows(IllegalArgumentException.class, () ->
+                model.configure(new Object(), owner, url, "second", "", 8, prefill, budget, Runnable::run));
+        assertEquals(5, budget.limit());
+        var before = model.client();
+        model.configure(session, owner, url, "second", "", 7, prefill, budget, Runnable::run);
+        assertEquals(5, budget.limit());
+        assertSame(before, model.client());
+        model.tick();
+        assertFalse(before.allowed(owner));
+        assertEquals(6, model.client().remaining());
+        var swapped = model.settings(session, owner, budget);
+        assertEquals("second", swapped.model());
+        assertEquals("first", swapped.previous());
+        assertThrows(IllegalArgumentException.class, () ->
+                model.configure(session, owner, url, "third", "", 8, prefill, budget, Runnable::run));
+        model.configure(session, owner, url, swapped.previous(), "", 7, swapped, budget, Runnable::run);
+        model.tick();
+        assertEquals("first", model.settings(session, owner, budget).model());
+        assertEquals(1, budget.used());
+        model.disable();
+        assertThrows(IllegalArgumentException.class, () ->
+                model.configure(session, owner, url, "third", "", 8, swapped, budget, Runnable::run));
+        assertEquals("", model.settings(session, owner, budget).endpoint());
+    }
+
     @Test void deathPausesAccessAndOldRepliesButKeepsTheOriginalBudget() {
         var budget = new Budget(3);
         try (var active = ModelClient.local(owner, "https://127.0.0.1/v1/chat/completions", "test", "dummy", budget)) {
@@ -156,9 +219,19 @@ class LocalModelTest {
             assertEquals(5, model.client().remaining());
             assertEquals(1, messages.size());
             var pending = slot.begin(UUID.randomUUID());
-            model.enable(session, new CompletableFuture<>());
+            var replacement = new CompletableFuture<ModelClient>();
+            model.enable(session, replacement);
+            assertTrue(fresh.allowed(owner));
+            assertSame(fresh, model.client());
+            assertTrue(slot.pending().isPresent());
+            replacement.completeExceptionally(new IllegalArgumentException("private config"));
+            model.tick();
+            assertSame(fresh, model.client());
+            assertFalse(messages.getLast().contains("private config"));
+            model.enable(session, CompletableFuture.completedFuture(client(4)));
+            model.tick();
             assertFalse(fresh.allowed(owner));
-            assertFalse(model.client().allowed(owner));
+            assertEquals(4, model.client().remaining());
             assertTrue(slot.pending().isEmpty());
             assertFalse(slot.accept(pending, List.of(new Step("follow", "owner", 0))));
             model.disable();

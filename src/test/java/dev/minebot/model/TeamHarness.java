@@ -15,7 +15,8 @@ import java.util.concurrent.CompletableFuture;
 /** Controlled provider and session lifetimes for server-thread dispatch tests. */
 public final class TeamHarness implements PendingRequests.Access {
     public record Attempt(UUID id, IntentInput input, CompletableFuture<String> reply) {
-        public void unavailable() { reply.completeExceptionally(new ModelClient.Failure(ModelClient.Kind.TEMPORARY)); }
+        // Simulate a refused connection. An HTTP 5xx may already have incurred a charge.
+        public void unavailable() { reply.completeExceptionally(new ModelClient.Failure(ModelClient.Kind.CONNECTION)); }
     }
     public final RunStats stats = new RunStats();
     public long now;

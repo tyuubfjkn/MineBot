@@ -139,7 +139,7 @@ class PendingRequestsTest implements PendingRequests.Access {
         assertEquals(0, afterStop);
 
         var retry = order();
-        sent.getLast().reply.completeExceptionally(new ModelClient.Failure(Kind.TEMPORARY));
+        sent.getLast().reply.completeExceptionally(new ModelClient.Failure(Kind.CONNECTION));
         requests.tick();
         assertEquals(retry.requestId(), sent.getLast().request);
         assertEquals(7, sent.size());
@@ -150,7 +150,7 @@ class PendingRequestsTest implements PendingRequests.Access {
         assertEquals(1, firstValidExecution);
     }
 
-    @Test void noResponseReleasesAfterOneRetryAndLeavesWorkingFollowAlone() {
+    @Test void noResponseReleasesWithoutResendingAndLeavesWorkingFollowAlone() {
         var follow = order();
         sent.getLast().reply.complete(FOLLOW);
         requests.tick();
@@ -159,12 +159,11 @@ class PendingRequestsTest implements PendingRequests.Access {
         assertTrue(slot.isCurrent(follow));
         assertEquals(2, sent.size());
         advance(1);
-        assertEquals(3, sent.size());
+        assertEquals(2, sent.size());
         assertEquals(next.requestId(), sent.getLast().request);
-        assertTrue(requests.status(slot).contains("60s"));
         advance(60_000);
         advance(60_000);
-        assertEquals(3, sent.size());
+        assertEquals(2, sent.size());
         assertTrue(slot.pending().isEmpty());
         assertTrue(slot.isCurrent(follow));
         assertEquals(1, notices.size());
@@ -208,7 +207,7 @@ class PendingRequestsTest implements PendingRequests.Access {
         lifetimeMs = 60_000;
         order();
         now += 2_000;
-        sent.getLast().reply.completeExceptionally(new ModelClient.Failure(Kind.TEMPORARY));
+        sent.getLast().reply.completeExceptionally(new ModelClient.Failure(Kind.CONNECTION));
         now += 120_000;
         requests.tick();
         assertEquals(1, sent.size());
@@ -220,7 +219,7 @@ class PendingRequestsTest implements PendingRequests.Access {
         lifetimeMs = 60_000;
         var retry = order();
         now += 50_000;
-        sent.getLast().reply.completeExceptionally(new ModelClient.Failure(Kind.TEMPORARY));
+        sent.getLast().reply.completeExceptionally(new ModelClient.Failure(Kind.CONNECTION));
         requests.tick();
         assertEquals(2, sent.size());
         now += 55_000;
@@ -267,7 +266,7 @@ class PendingRequestsTest implements PendingRequests.Access {
             order();
             now += 59_999;
             ownershipCheckMs = 1;
-            if (temporary) sent.getLast().reply.completeExceptionally(new ModelClient.Failure(Kind.TEMPORARY));
+            if (temporary) sent.getLast().reply.completeExceptionally(new ModelClient.Failure(Kind.CONNECTION));
             else sent.getLast().reply.complete(FOLLOW);
             requests.tick();
             assertTrue(slot.pending().isEmpty());
@@ -300,7 +299,7 @@ class PendingRequestsTest implements PendingRequests.Access {
         checkFailure(Kind.BUDGET, 1, "Request allowance unavailable.");
         checkFailure(Kind.RESPONSE, 1, "Unusable response.");
         checkFailure(Kind.CONNECTION, 2, "Request interrupted.");
-        checkFailure(Kind.TEMPORARY, 2, "Service temporarily unavailable.");
+        checkFailure(Kind.TEMPORARY, 1, "Service temporarily unavailable.");
         checkFailure(Kind.BUSY, 1, "Service busy.");
         checkFailure(Kind.AUTHENTICATION, 1, "Request failed.");
         checkFailure(Kind.RATE_LIMITED, 1, "Request failed.");
@@ -328,7 +327,7 @@ class PendingRequestsTest implements PendingRequests.Access {
 
     @Test void noRetryForAuthBudgetBadDataOrObsoleteOrders() {
         for (var kind : Kind.values()) {
-            if (kind == Kind.TIMEOUT || kind == Kind.TEMPORARY || kind == Kind.CONNECTION) continue;
+            if (kind == Kind.CONNECTION) continue;
             int previous = sent.size();
             order();
             sent.getLast().reply.completeExceptionally(new ModelClient.Failure(kind));
