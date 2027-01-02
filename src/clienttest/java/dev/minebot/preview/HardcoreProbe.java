@@ -123,7 +123,7 @@ public final class HardcoreProbe implements ClientModInitializer {
     private void verify(Minecraft mc) {
         if (previous == null) {
             checks("Atlas");
-            requests.add(new Request("minebot bot rename Atlas Orion", "Companion name updated"));
+            requests.add(new Request("minebot bot rename Atlas Orion", "Companion name set to Orion."));
         }
         checks("Orion");
         requests.add(new Request("minebot bot join all", "No available registrations"));
