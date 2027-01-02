@@ -4,7 +4,7 @@
 
 ## 构建与验包
 
-0.4.0 在本地核验 **模组 JAR 和管理 ZIP 两种产物**。公开的 [v0.4.0-rc.1 预发布](https://github.com/tyuubfjkn/MineBot/releases/tag/v0.4.0-rc.1) 只上传六个 Fabric JAR 及一份 `SHA256SUMS.txt`。管理工具从[源码自行构建](setup.md#构建和安装)，保留在游戏实例外。0.2.0 继续作为稳定版。
+0.5.0 在本地核验 **模组 JAR 和管理 ZIP 两种产物**。公开的 [v0.5.0-rc.1 预发布](https://github.com/tyuubfjkn/MineBot/releases/tag/v0.5.0-rc.1) 只上传六个 Fabric JAR 及一份 `SHA256SUMS.txt`。管理工具从[源码自行构建](setup.md#构建和安装)，保留在游戏实例外。0.2.0 继续作为稳定版。
 
 在源码根目录用仓库自带的 Gradle Wrapper 和 JDK 25 构建、运行 JUnit 并验包。26.x 游戏和 GameTest 使用 Java 25。1.21.11 游戏和 GameTest 使用 Java 21，无需预览参数，Gradle 还需能找到 Java 21 工具链。具体设置见[构建基线](../testing/baseline.md)。首次构建需下载公开依赖，缓存齐全后可加 `--offline`。测试只用新世界、模拟服务和假输入。不要在项目里放真实配置、密钥、日志或游戏存档。
 
@@ -50,29 +50,30 @@ MINEBOT_SCALE_TEST=1 ./gradlew --max-workers=4 --console=plain "-Ptarget=$target
 | 本轮证据 | 核对办法 |
 | --- | --- |
 | 主项目与管理工具测试 | 查看 `$output/test-results/test/` 和 `admin/build/test-results/test/` 的 XML。确认测试确实执行，无失败、错误或跳过 |
-| Fabric GameTest | 查看本轮 `$output/test-results/gameTest/results.xml`。对照[验收表](../testing/survival-0.4.md#构建与文件校验)核对 `minebot-gametest:` 用例数量，检查无缺项、重复、跳过、失败或错误。必须包含 `minebot-gametest:boot_test_server_only_boot`，它检查独立服环境及游戏、Loader、Fabric API、Carpet 和 MineBot 版本。原版 `minecraft:always_pass` 单独统计。缺少新报告或有异常时暂停发布 |
+| Fabric GameTest | 查看本轮 `$output/test-results/gameTest/results.xml`。对照[验收表](../testing/interaction-0.5.md#构建与游戏测试)核对 `minebot-gametest:` 用例数量，检查无缺项、重复、跳过、失败或错误。必须包含 `minebot-gametest:boot_test_server_only_boot`，它检查独立服环境及游戏、Loader、Fabric API、Carpet 和 MineBot 版本。原版 `minecraft:always_pass` 单独统计。缺少新报告或有异常时暂停发布 |
 | 两端通用 `$output/libs/minebot.jar` | 对照[目标锁文件](../../gradle/targets/)核对 `fabric.mod.json` 的游戏和依赖版本、公共入口 `dev.minebot.MineBot` 和客户端入口 `dev.minebot.client.MineBotClient`。核对 Mixin 清单与注入签名、生产类、共享协议、资源、未启用的样例和 MIT 许可 `LICENSE-minebot`。禁止夹带管理工具、Gson 副本、测试入口与私有文件 |
 | 命名空间 | 26.x 用 `official`。1.21.11 先核对开发包与原始生产类、资源，再对照独立重映射的参考包逐项核对最终字节。只取 `remapJar` 生成的 `intermediary` 成品 |
-| 管理工具 `admin/build/distributions/minebot-admin.zip` | 顶层为 `minebot-admin/`，内有 `bin/minebot`、`lib/admin-0.4.0.jar` 和 Gson 2.15.0、两份许可。检查嵌套 JAR、启动脚本和 [Gson 校验值](../../THIRD_PARTY_NOTICES.md) |
+| 管理工具 `admin/build/distributions/minebot-admin.zip` | 顶层为 `minebot-admin/`，内有 `bin/minebot`、`lib/admin-0.5.0.jar` 和 Gson 2.15.0、两份许可。检查嵌套 JAR、启动脚本和 [Gson 校验值](../../THIRD_PARTY_NOTICES.md) |
 | 两次独立构建 | 按目标逐一比较两份源码各自构建的 JAR 和管理 ZIP 的字节数、SHA-256，并核对 `verifyDistribution` 输出的两行完整摘要。任一值不同就暂停发布，查明原因。复制到测试机后再验一次。下载包另与可信发布记录核对 |
 
-0.4.0 的放行核对按[生存设计第 6 节](../superpowers/specs/2027-01-01-minebot-survival-design.md#6复测与交付条件)执行。
+0.5.0 需复核旧版生存行为，以及以下[交互与模式变化](../testing/interaction-0.5.md)。
 
-1. 用 0.3.0 生成隔离双伙伴样本。退出后备份完整世界，在**打开副本前**核对主人、登记顺序、登记 UUID、身体 UUID、内部名和退出记录。加载后、伙伴下线后和世界关闭后再与原记录比对。检查名额、昵称、冻结顺序、背包槽位和标记方块。重启 0.4.0 复核新状态，按[完整回退](rollback.md)另取一份升级前备份验证回退。另在临时世界[反复降额和解冻](../testing/survival-0.4.md#12111-调整名额时的存档冲突)，确认保存成功后才报告冻结，失败时保留旧上限。现役世界不参加。
-2. 复现主人受伤、死亡和同连接重生。检查身体、背包、跟随、待命与急停，以及旧施工授权、交货记录与迟到回复。核对拒绝越权、兼容旧指令、伤害分流和死亡画面期间访客看到的名牌。分别测试双方先后死亡、同时争用重生锚、记录缺失和极限死亡。
+1. 用 0.4.0 生成隔离双伙伴样本。退出后备份完整世界，在**打开副本前**核对主人、登记顺序、登记 UUID、身体 UUID、内部名和退出记录。加载后、伙伴下线后和世界关闭后再与原记录比对。检查名额、昵称、冻结顺序、背包槽位和标记方块。重启 0.5.0 复核新状态，按[完整回退](rollback.md)另取一份升级前备份验证回退。另在临时世界[反复降额和解冻](../testing/survival-0.4.md#12111-调整名额时的存档冲突)，确认保存成功后才报告冻结，失败时保留旧上限。现役世界不参加。
+2. 复现主人受伤、死亡和同连接重生。检查身体、背包、跟随、待命与急停，以及旧施工授权、交货记录与迟到回复。核对拒绝越权、移除 `/ai` 后保留急停和扁平 `/minebot` 别名、伤害分流和死亡画面期间访客看到的名牌。分别测试双方先后死亡、同时争用重生锚、记录缺失和极限死亡。
 3. 检查 `MINEBOT_SCALE_TEST=1` 已传给实际运行的进程，核对 `MBScale` 的决策数、移动人数和复活记录。每版在安全且已加载的出生点至少测 20 次，全部自动复活，至少 95% 在 1 秒内，另列 p95 和最大用时。正常游戏速度的单人世界与加速 GameTest 分列。常规 GameTest 即使跳过规模场景也可能显示通过。
 4. 分开记录单人房主、模拟局域网访客、回环空服和没有 MineBot 的远端世界。反复切换两个临时世界，核对断线后旧动作停止、任务隔离、退出记录和再次召回。仿真模型的回复耗时不能作为付费服务的速度承诺。把双正版观察和真实模型质量列为独立验收项。
 5. 核对发布清单恰好包含六个逐版命名的 JAR 摘要。记录制品对应源码提交，文档后续提交另列。比较源码、依赖和构建输入，若有变动必须重建并复测受影响项目。
+6. 检查换模型时复用和清除密钥的边界、完整帮助和快速补全。验证中文停令不请求模型，迟到的改派不会激活旧动作。覆盖四种主人模式、三种伙伴模式、冒险物品权限、创造消耗和旁观拦截。对比平地追赶、冰面和转角。
 
 `clientProbeJar` 只生成隔离测试用的探针。用同一份目标成品分别检查主菜单、新单人世界、切档、挖掘搭桥、面板、模拟模型、局域网权限、访客加入、本机独立空服和基础性能。记录启动时的模组组合、版本不匹配时的提示、存档和回退结果。模拟连接、真人联机和[双端画面](../testing/vanilla-clients.md)分开记录。
 
-以 26.4 为例，`build/libs/minebot.jar` 改名为 `minebot-0.4.0+mc26.4-fabric.jar` 后摘要应一致。按最终源码重建各目标，与相应游戏验收记录比对。若成品变化，重测受影响场景。
+以 26.4 为例，`build/libs/minebot.jar` 改名为 `minebot-0.5.0+mc26.4-fabric.jar` 后摘要应一致。按最终源码重建各目标，与相应游戏验收记录比对。若成品变化，重测受影响场景。
 
 [发行包测试](../../src/test/java/dev/minebot/release/DistributionTest.java)会在临时副本中加入假密钥、测试入口、世界、日志或被替换的文件。把私人配置误写进源码里的 `examples` 也会导致校验失败。若有意修改默认样例，先核对没有私人数据、模型关闭、未登记角色且未授权施工，再更新[校验程序](../../src/test/java/dev/minebot/release/DistributionVerifier.java)中的样例摘要。发布前仍需人工审查源码及变更。
 
 ## 哪些证据已经具备
 
-用 [0.4.0 生存验收](../testing/survival-0.4.md)中的源码提交、目标和 SHA-256 识别本轮成品。旧版记录见 [A0–A6](../testing/agent-0.3.md)和 [26.4 客户端记录](../testing/client-26.4.md)。以下历史结果仅适用于各自的提交和文件。
+用 [0.5.0 交互与模式验收](../testing/interaction-0.5.md)中的源码提交、目标和 SHA-256 识别本轮成品。旧版记录见 [0.4.0 生存验收](../testing/survival-0.4.md)、[A0–A6](../testing/agent-0.3.md)和 [26.4 客户端记录](../testing/client-26.4.md)。以下历史结果仅适用于各自的提交和文件。
 
 ### 历史记录 · 0.1.0 独立服
 

@@ -2,11 +2,11 @@
 
 MineBot 是 Minecraft Java 版的 **Fabric 生存伙伴模组**。伙伴会饿、会受伤，用自己的工具和背包采铁、交货、搭短桥。世界端负责执行动作，想用自然语言下达任务时再接入模型。
 
-**[MineBot 0.4.0](https://github.com/tyuubfjkn/MineBot/releases/tag/v0.4.0-rc.1) 是预发布版，标签为 `v0.4.0-rc.1`。** 稳定版仍是 [0.2.0](https://github.com/tyuubfjkn/MineBot/releases/tag/v0.2.0)。本页指令适用于 0.4.0。从 0.3.0 升级前先退出游戏，备份同一时点的完整世界、配置和原模组。[更新记录](CHANGELOG.md) · [回退方法](docs/ops/rollback.md)
+**[MineBot 0.5.0](https://github.com/tyuubfjkn/MineBot/releases/tag/v0.5.0-rc.1) 是预发布版，标签为 `v0.5.0-rc.1`。** 稳定版仍是 [0.2.0](https://github.com/tyuubfjkn/MineBot/releases/tag/v0.2.0)。本页指令适用于 0.5.0。从 0.4.0 升级前先退出游戏，备份同一时点的完整世界、配置和原模组。[更新记录](CHANGELOG.md) · [回退方法](docs/ops/rollback.md)
 
 目标游戏版本包括 **26.4、26.4.1、26.3、26.2、26.1.2 和 1.21.11**。每版单独构建，同版单人、局域网房主和独立服共用一份 JAR。按[兼容表](docs/testing/fabric-versions.md)选匹配的 Fabric Loader、Fabric API 和 Carpet。单机无需另开服务器或安装服主管理工具。
 
-预发布附件为 **6 个 Fabric JAR 和一份 `SHA256SUMS.txt`**。只选与游戏完整版本匹配的一个，例如 26.4 用 `minebot-0.4.0+mc26.4-fabric.jar`。按[核验步骤](docs/testing/fabric-versions.md#我该选哪个包)检查[文件摘要](docs/testing/survival-0.4.md#040-发行包校验值)，再把旧版移出所选实例的 `mods`。26.4 和 26.4.1 不能混用。
+预发布附件为 **6 个 Fabric JAR 和一份 `SHA256SUMS.txt`**。只选与游戏完整版本匹配的一个，例如 26.4 用 `minebot-0.5.0+mc26.4-fabric.jar`。按[核验步骤](docs/testing/fabric-versions.md#我该选哪个包)检查[文件摘要](docs/testing/interaction-0.5.md#发行包校验值)，再把旧版移出所选实例的 `mods`。26.4 和 26.4.1 不能混用。
 
 ## 单人快速上手
 
@@ -22,6 +22,15 @@ MineBot 是 Minecraft Java 版的 **Fabric 生存伙伴模组**。伙伴会饿�
 - **先选分组，再写操作和对象。** 按 Tab 看当前可用选项，`/minebot help command` 查固定动作。急停请用 **`/minebot stop all`** 或在 Esc → MineBot 里点「全部急停」。
 - **已有伙伴**先用 `/minebot bot status` 看名单，再按当前名字 `join`。已登记却没出现时，先看[失败原因](docs/testing/singleplayer.md#遇到问题)，无需再创建。用 `/minebot bot rename MineBot Atlas` 改名后就用 Atlas 下令。伙伴离线时保留名字、背包和登记顺序。
 - **想用两位伙伴**，单机原房主用 `/minebot admin limit Alex 2`，把 Alex 换成自己的游戏名。等名额保存后用 `/minebot bot create Nova` 登记并排队上线。以后用 `/minebot bot join Nova` 叫回。每位玩家默认可登记 1 位，含离线成员。管理员可设置 0–255。调低时最早登记的优先，超额者停工冻结。调高后手动重新上线，旧任务不会自动重启。
+
+## 这一版怎样用
+
+- **改模型。** 输入 `/minebot config model setup`。在同一世界会话中，地址和密钥不变时只改模型名，确认后继续使用剩余额度。退出世界后密钥清除。
+- **换任务。** `/minebot talk MineBot 停一停` 在本地叫停，不消耗模型额度。要换任务可说“改成把铁送回来”。遇到含糊的改派，伙伴暂停等你说清楚。对话按主人和伙伴名单分别保留最近六轮。
+- **切模式。** 主人可以在生存、创造、冒险和普通旁观模式下指挥。离开生存会停止跟随，切回来后请重新下令。非生存时 `return` 和 `retreat` 只走到下令时附近的安全位置。
+- **改伙伴模式。** 有原版权限时可用 `/gamemode adventure MineBot`，也可以选 `survival` 或 `creative`。伙伴不能进入旁观模式。遇到重名按提示用 UUID 选择。冒险模式看工具和方块的使用权限，创造模式挖矿不产出矿物，搭桥仍扣取圆石。
+
+`/minebot help` 可查完整用法。旧的 `/ai` 入口已经移除。详见[指令表](docs/commands.md)和[本轮验收](docs/testing/interaction-0.5.md)。
 
 ## 生存与分工
 
@@ -43,7 +52,7 @@ MineBot 是 Minecraft Java 版的 **Fabric 生存伙伴模组**。伙伴会饿�
 | 装有 MineBot 的独立服 | 按[独立服安装说明](docs/ops/install.md)绑定主人或授予创建权。名额、伙伴指挥、施工和模型权限分别检查。服务器允许时可用原版客户端下令 |
 | 未装 MineBot 的服务器 | 仅客户端装模组时可以照常游玩，无法创建或操作世界中的伙伴 |
 
-[指令速查](docs/commands.md)列有分组示例和旧写法兼容范围。本轮测试条件、复活用时和待验项见 [0.4.0 生存验收](docs/testing/survival-0.4.md)。
+[指令速查](docs/commands.md)列有分组示例和旧写法兼容范围。测试范围和待验项见 [0.5.0 交互与模式验收](docs/testing/interaction-0.5.md)。
 
 ## 26.4 独立服历史验收记录
 
@@ -55,9 +64,9 @@ MineBot 是 Minecraft Java 版的 **Fabric 生存伙伴模组**。伙伴会饿�
 | P1 指挥 | 已验证点名、权限、中英文昵称、重启后恢复、私密查询、急停、危险预警、有限让路、头顶状态发包和物资求助 | [第一次上线](docs/testing/first-join.md) · [急停](docs/testing/stopping.md) · [三大定律](docs/testing/laws.md) · [头顶状态](docs/testing/overhead.md) · [补给](docs/testing/supplies.md) |
 | P1 行走 | 跟随、等待、返回、撤离、行走中改名和急停。已在主世界实测门洞、打开的木门、整格台阶、断崖和临时封路 | [路线与实测](docs/testing/navigation.md) |
 | P2 施工权限 | 允许区、禁区、准星选矿、原位换矿和区块重载。默认关闭方块改动 | [划定施工区](docs/testing/work-zone.md) |
-| P2 采铁 | 指向原矿后用 `/ai MineBot {mine iron 3}` 采铁。已验证生存挖掘、镐的消耗、补给、急停、物品容量和危险拦截 | [采矿说明与实测](docs/testing/mining.md) |
-| P2 交货 | 用 `/ai MineBot {deliver}` 交出最近一次采矿捡到的物品。已验证赠物分离、部分拾取、混堆、断线和重复交货 | [交货说明与实测](docs/testing/delivery.md) |
-| P2 搭桥 | 准星指向岸边最后一块实心方块，用 `/ai MineBot {bridge 3}` 看预览，30 秒内输入 `/ai MineBot {confirm}`。已验证补料、权限、急停和施工进度 | [搭桥站位与实测](docs/testing/bridge.md) |
+| P2 采铁 | 指向原矿后用 `/minebot command mine MineBot iron 3` 采铁。已验证生存挖掘、镐的消耗、补给、急停、物品容量和危险拦截 | [采矿说明与实测](docs/testing/mining.md) |
+| P2 交货 | 用 `/minebot command deliver MineBot` 交出最近一次采矿捡到的物品。已验证赠物分离、部分拾取、混堆、断线和重复交货 | [交货说明与实测](docs/testing/delivery.md) |
+| P2 搭桥 | 准星指向岸边最后一块实心方块，用 `/minebot command bridge MineBot 3` 看预览，30 秒内输入 `/minebot command confirm MineBot`。已验证补料、权限、急停和施工进度 | [搭桥站位与实测](docs/testing/bridge.md) |
 | P2 全程试玩 | 关闭模型，用固定口令从下矿走到交货，再搭桥。另用测试入口核实采矿、返回、交付三步能依次完成，中断会报告实收数量 | [从上线到交货](docs/testing/offline-trip.md) |
 | P3 英文请求 | 本地核对模型回复中的角色、顺序、指向和数量。已测试英文表达、否定句、歧义和错误回复 | [怎样核对英文请求](docs/testing/intent.md) |
 | P3 密钥设置 | 独立 Linux 工具支持隐藏输入、可选连接测试和轮换。已在临时环境验证文件权限及失败时保留旧配置 | [怎样添加 API Key](docs/api-key.md) · [向导实测](docs/testing/setup.md) |
@@ -74,7 +83,7 @@ MineBot 是 Minecraft Java 版的 **Fabric 生存伙伴模组**。伙伴会饿�
 
 | 想了解什么 | 从这里开始 |
 | --- | --- |
-| 自己玩单人生存 | [指令与回退](docs/testing/singleplayer.md) · [生存验收](docs/testing/survival-0.4.md) · [各版成品与限制](docs/testing/fabric-versions.md) |
+| 自己玩单人生存 | [指令与回退](docs/testing/singleplayer.md) · [0.5.0 验收](docs/testing/interaction-0.5.md) · [各版成品与限制](docs/testing/fabric-versions.md) |
 | 准备测试服或撤回安装 | [安装步骤](docs/ops/install.md) · [依赖和校验值](THIRD_PARTY_NOTICES.md) · [停用和回退](docs/ops/rollback.md) |
 | 第一次带伙伴下矿 | [入门讲解](docs/MineBot-入门讲解.md) · [英文指令](docs/commands.md) |
 | 伙伴何时停手、提醒或求助 | [生存状态和三大定律](docs/survival-status.md) |

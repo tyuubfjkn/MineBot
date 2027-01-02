@@ -1,10 +1,10 @@
-# MineBot 0.4.0 · Fabric 版本和验收范围
+# MineBot 0.5.0 · Fabric 版本和验收范围
 
-[单机上手](singleplayer.md) · [指令表](../commands.md) · [独立服安装](../ops/install.md) · [0.4.0 实测与文件摘要](survival-0.4.md)
+[单机上手](singleplayer.md) · [指令表](../commands.md) · [独立服安装](../ops/install.md) · [0.5.0 实测与文件摘要](interaction-0.5.md)
 
 ## 我该选哪个包
 
-在启动器里确认 **Minecraft Java 版的完整版本号**，选下表中对应的一行。[v0.4.0-rc.1 预发布](https://github.com/tyuubfjkn/MineBot/releases/tag/v0.4.0-rc.1) 对应包内版本 0.4.0，附件为六个 Fabric JAR 和 `SHA256SUMS.txt`。每个实例只放一个 MineBot。文件名是 `minebot-0.4.0+mc<游戏版本>-fabric.jar`，例如 26.4 就用 `minebot-0.4.0+mc26.4-fabric.jar`。六个目标都用 **Fabric Loader 0.20.1**，在启动器里选择。Fabric API、Carpet 和 MineBot 放进该实例的 `mods` 目录。表内链接指向依赖发布位置。右侧锁文件列出完整版本、Carpet 文件名和校验值。
+在启动器里确认 **Minecraft Java 版的完整版本号**，选下表中对应的一行。[v0.5.0-rc.1 预发布](https://github.com/tyuubfjkn/MineBot/releases/tag/v0.5.0-rc.1) 对应包内版本 0.5.0，附件为六个 Fabric JAR 和 `SHA256SUMS.txt`。每个实例只放一个 MineBot。文件名是 `minebot-0.5.0+mc<游戏版本>-fabric.jar`，例如 26.4 就用 `minebot-0.5.0+mc26.4-fabric.jar`。六个目标都用 **Fabric Loader 0.20.1**，在启动器里选择。Fabric API、Carpet 和 MineBot 放进该实例的 `mods` 目录。表内链接指向依赖发布位置。右侧锁文件列出完整版本、Carpet 文件名和校验值。
 
 | Minecraft | 运行 Java | Fabric API | Carpet | 依赖锁 |
 | --- | ---: | --- | --- | --- |
@@ -17,14 +17,18 @@
 
 单人世界和局域网房主使用同一套依赖，原房主可以在关闭作弊时指挥伙伴。访问已安装 MineBot 的独立服时，[服主](../ops/install.md)负责配置绑定与自助创建权限，玩家客户端选装。在未安装模组的服务器上不会生成本地伙伴。
 
-在下载目录打开 PowerShell，按实际文件名执行下面两行。第一行是本机计算结果，第二行查同名文件的发布摘要。核对完整 64 位十六进制值，也可对照[0.4.0 发行包校验值](survival-0.4.md#040-发行包校验值)。Linux 可在同一目录用 `sha256sum` 核对所选文件。摘要不符或找不到对应行，先不要安装。
+在下载目录打开 PowerShell，按实际文件名执行下面两行。第一行是本机计算结果，第二行查同名文件的发布摘要。核对完整 64 位十六进制值，也可对照[0.5.0 发行包校验值](interaction-0.5.md#发行包校验值)。Linux 可在同一目录用 `sha256sum` 核对所选文件。摘要不符或找不到对应行，先不要安装。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath '.\minebot-0.4.0+mc26.4-fabric.jar' | Select-Object -ExpandProperty Hash
-Select-String -LiteralPath '.\SHA256SUMS.txt' -SimpleMatch 'minebot-0.4.0+mc26.4-fabric.jar'
+Get-FileHash -Algorithm SHA256 -LiteralPath '.\minebot-0.5.0+mc26.4-fabric.jar' | Select-Object -ExpandProperty Hash
+Select-String -LiteralPath '.\SHA256SUMS.txt' -SimpleMatch 'minebot-0.5.0+mc26.4-fabric.jar'
 ```
 
-**不要混用相邻版本。** 进入旧存档前，退出游戏并备份整个世界、伙伴数据、配置和原模组。把旧包移出 `mods` 再安装新包。退回 0.3.0 要[恢复同一时间点的完整备份](../ops/rollback.md)。不要用不同游戏版本交替打开同一个原始存档。
+**不要混用相邻版本。** 进入旧存档前，退出游戏并备份整个世界、伙伴数据、配置和原模组。把旧包移出 `mods` 再安装新包。退回 0.4.0 要[恢复同一时间点的完整备份](../ops/rollback.md)。不要用不同游戏版本交替打开同一个原始存档。
+
+## 0.5.0 验收范围
+
+[交互与模式验收](interaction-0.5.md)列出各版成品、测试结果和未测项。下方历史记录只适用于对应版本。
 
 ## 0.4.0 验收范围
 

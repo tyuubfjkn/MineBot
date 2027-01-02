@@ -1,4 +1,4 @@
-# MineBot 0.4.0 · Linux 服主设置向导
+# MineBot 0.5.0 · Linux 服主设置向导
 
 独立服需要 `/minebot talk` 时，才在受信任的 Linux 管理终端使用这个工具。向导只保存服务商参数和密钥。游戏内权限、请求预算和施工区由服主另行设置。单机和局域网原房主请用 `/minebot config model setup` 打开[本机窗口](../api-key.md#单机和局域网房主)。来访玩家无需输入密钥。
 
@@ -6,9 +6,9 @@
 
 管理员向导使用系统目录 `/etc/minebot`。同一系统上使用该目录的实例共用服务地址和密钥。即使在另一个游戏目录下运行，轮换也会影响这些实例。练习时请跳到本页的[无特权演练](#无特权演练)，使用假密钥并跳过连接测试。
 
-0.4.0 的管理工具 ZIP 只从源码在本地构建，不随预发布的七个附件分发。
+0.5.0 的管理工具 ZIP 只从源码在本地构建，不随预发布的七个附件分发。
 
-项目根目录使用 JDK 25 执行 `./gradlew :admin:test :admin:distZip`。Windows 用 `.\gradlew.bat :admin:test :admin:distZip`。产物是 `admin/build/distributions/minebot-admin.zip`。**本地 0.4.0 候选包**的入口是 `minebot-admin/bin/minebot`，主程序为 `minebot-admin/lib/admin-0.4.0.jar`。ZIP 文件名不带版本号，核对本轮 SHA-256 及解压清单，勿套用 0.2.0 下载记录或把不同版本解压到同一目录。整个工具留在游戏实例之外，任何组件都不要放入 `mods`。随包提供 Google 开发的 Gson 2.15.0，采用 [Apache License 2.0](https://github.com/google/gson/blob/gson-parent-2.15.0/LICENSE)，许可文件为 `licenses/gson-LICENSE.txt`。
+项目根目录使用 JDK 25 执行 `./gradlew :admin:test :admin:distZip`。Windows 用 `.\gradlew.bat :admin:test :admin:distZip`。产物是 `admin/build/distributions/minebot-admin.zip`。**本地 0.5.0 候选包**的入口是 `minebot-admin/bin/minebot`，主程序为 `minebot-admin/lib/admin-0.5.0.jar`。ZIP 文件名不带版本号，核对本轮 SHA-256 及解压清单，勿套用 0.2.0 下载记录或把不同版本解压到同一目录。整个工具留在游戏实例之外，任何组件都不要放入 `mods`。随包提供 Google 开发的 Gson 2.15.0，采用 [Apache License 2.0](https://github.com/google/gson/blob/gson-parent-2.15.0/LICENSE)，许可文件为 `licenses/gson-LICENSE.txt`。
 
 下面是隔离测试机上的首次安装示例，请从源码根目录执行。若使用单独保存的本轮 ZIP，在 ZIP 所在目录执行，把下方解压命令换成 `sudo unzip minebot-admin.zip -d /opt`。先确认 `/usr/bin/java` 为 Java 25，专用服务组 `minebot` 已存在，只有运行游戏的低权限服务账号属于该组，服务进程已获得组权限。使用可信构建，先确认安装目标和链接名均未被占用，安装目录及上级目录只允许管理员修改。
 
@@ -27,7 +27,7 @@ sudo minebot setup
 
 1. 输入完整的 HTTPS Chat Completions 地址，包括服务商要求的路径。只接受最长 2048 个可见 ASCII 字符，不能带用户信息、查询参数或片段。模型名为 1–256 个英文字母、数字、点、下划线、冒号、斜杠或连字符。
 2. 核对 `Target` 显示的地址，尤其是域名和端口。只在 `API key (hidden)` 提示下粘贴密钥，使用 1–4096 个非空格的可见 ASCII 字符。不要把密钥写进参数、网址、聊天、日志或脚本。禁用终端录制和 HTTP 调试。向导要求交互终端，每次重设都要输入密钥，换端点还会拒绝当前使用的旧密钥。
-3. 看到 `Send one paid test request? [y/N]` 时，回车、`n` 或 `no` 会直接**保存并替换**配置，零请求，显示 `Configured, unverified`。输入 `y` 或 `yes` 才会向刚确认的地址发一条可能计费的请求，独立于游戏的每日额度。其他回答（例如 `cancel`）会取消设置。测试只使用固定短句 `Reply OK.`，`max_tokens` 为 8，不发送游戏数据，不跟随重定向，不自动补试。
+3. 看到 `Send one paid test request? [y/N]` 时，回车、`n` 或 `no` 会直接**保存并替换**配置，零请求，显示 `Configured, unverified`。输入 `y` 或 `yes` 才会向刚确认的地址发一条可能计费的请求，独立于游戏的每日额度。其他回答（例如 `cancel`）会取消设置。测试只使用固定短句 `Reply OK.`，输出上限为 8 个 token，不发送游戏数据，不跟随重定向，不自动补试。
 4. 连接上限 5 秒，完整回复等待上限 60 秒，正文最多 64 KiB。测试通过才保存并显示 `Last request succeeded`。401/403 显示 `Authentication failed`，429 显示 `Rate limited`，其他失败显示 `Connection failed`。测试失败保留原文件。没有文件时初始提示为 `Not configured`。
 5. 再次运行同一命令即可轮换。向导不会重载游戏服务或撤销密钥。逐个重启共用配置的实例，确认使用新配置后，在服务商处撤销旧密钥。若怀疑泄露，先在服务商处撤销。
 
@@ -64,7 +64,7 @@ sudo stat -c '%a %U:%G %h %n' /etc/minebot /etc/minebot/provider.json /etc/mineb
 
 设置向导和游戏都要求 HTTP 200，正文是一个完整的 UTF-8 JSON 对象，各层都不能有重复字段。顶层的 `error` 必须省略或为 `null`。只看 `choices` 的第一项，`message.content` 必须是非空白字符串，`finish_reason` 可以省略，提供时必须是字符串 `"stop"`。截断、结束原因是数组或 `null`、正文同时包含错误信息，都会被拒绝。
 
-**两种测试的通过条件不同。** Linux 向导只检查上述回复结构，未要求文字恰好等于 `OK`。原房主的 `/minebot config model test` 则请求 `{"decision":"reply","message":"OK"}`，`max_tokens` 为 32，还要能解析成合法的 `reply` 决策。游戏内测试发出后占一次本机会话额度。两种测试都可能收费，都无法验证实际任务中的动作、材料、权限和现场条件。
+**两种测试的通过条件不同。** Linux 向导只检查上述回复结构，未要求文字恰好等于 `OK`。原房主的 `/minebot config model test` 则请求 `{"decision":"reply","message":"OK"}`，输出上限为 32 个 token，还要能解析成合法的 `reply` 决策。游戏内测试发出后占一次本机会话额度。两种测试都可能收费，都无法验证实际任务中的动作、材料、权限和现场条件。
 
 ## 配对、回滚和异常中断
 

@@ -1,15 +1,15 @@
-# MineBot 0.4.0 指令速查
+# MineBot 0.5.0 指令速查
 
-在聊天框输入 `/minebot ` 后按 Tab。**先选分组，再选操作和对象**。帮助和补全会按权限、名单及在线情况筛选。输入 `/minebot help` 看当前入口。如果还没有在线伙伴，先用 `bot`，等上线后再试 `/minebot help command`。紧急时用 **`/minebot stop all`** 或 Esc → MineBot → 全部急停。
+在聊天框输入 `/minebot ` 后按 Tab。**先选分组，再选操作和对象**。`/minebot help` 列出全部用法，空名单也能查。用 `/minebot help command` 单看固定指令。Tab 补全目标时会核对权限、名单和在线情况。紧急时用 **`/minebot stop all`** 或 Esc → MineBot → 全部急停。
 
 | 分组 | 示例 | 用途 |
 | --- | --- | --- |
 | `bot` | `/minebot bot status` | 看名单和名额、召唤、改名、换肤、下线 |
 | `command` | `/minebot command follow Atlas` | 直接执行固定动作，恢复已有 AI 任务可能计费 |
-| `talk` | `/minebot talk Atlas 附近安全吗？` | 把正文交给模型，可能行动并计费 |
+| `talk` | `/minebot talk Atlas Is it safe here?` | 提问或委托任务可能计费。单独说 `Stop` 在本地处理 |
 | `config` | `/minebot config work status` | 模型和施工区。设置权限取决于世界和身份 |
 | `admin` | `/minebot admin limit Alex 2` | 由有权调额的人为玩家设置登记上限 |
-| `help` | `/minebot help bot` | 查当前可用操作和参数 |
+| `help` | `/minebot help bot` | 查语法、权限、范围和费用提示 |
 
 ## 第一次召唤
 
@@ -23,7 +23,7 @@
 /minebot command stop Atlas
 ```
 
-只有原房主的空名单可以用 `/minebot bot join MineBot` 首次登记。想直接用别的名字，可从 `/minebot bot create Atlas` 开始。已有伙伴用当前名字 `join`。独立服由服主安排绑定或开放创建权限，`join` 只召回已有伙伴。 登记回执表示身份已保存。若没出现，用 `/minebot bot status` 查原因。首次找不到安全位置就移到平地，身份冲突或存档核验失败时先[核对原记录](testing/singleplayer.md#遇到问题)，别重复创建。
+只有原房主的空名单可以用 `/minebot bot join MineBot` 首次登记。想直接用别的名字，可从 `/minebot bot create Atlas` 开始。已有伙伴用当前名字 `join`。独立服由服主安排绑定或开放创建权限，`join` 只召回已有伙伴。登记回执表示身份已保存。若没出现，用 `/minebot bot status` 查原因。首次找不到安全位置就移到平地，身份冲突或存档核验失败时先[核对原记录](testing/singleplayer.md#遇到问题)，别重复创建。
 
 ## 上线、状态和急停
 
@@ -34,10 +34,10 @@
 | `/minebot bot status Atlas` | 查看这位伙伴的状态。在线时含生命、饥饿、维度、装备和任务进度 |
 | `/minebot bot create Nova` | 登记并排队上线。若已登记但未能上线，处理原因后改用 `join` |
 | `/minebot bot join Atlas,Nova` | 叫回两位已登记的伙伴 |
-| `/minebot command follow Atlas` | 近处走路跟随。同维度相距至少 12 格才尝试安全传送。你在同一连接重生后，活着的跟随伙伴不用重新召唤 |
+| `/minebot command follow Atlas` | 仅主人处于生存模式时可用。近处步行，落后且直路宽敞安全时可冲刺追赶。同维度相距至少 12 格才尝试安全传送 |
 | `/minebot command wait Atlas` | 中止行动，留在原地待命 |
-| `/minebot command return Atlas` | 走回你身边，到达后待命 |
-| `/minebot command retreat Atlas` | 放弃当前工作，跟着你撤离 |
+| `/minebot command return Atlas` | 生存模式下走回你身边，其他模式下走向下令时附近的安全点。到达后待命 |
+| `/minebot command retreat Atlas` | 放弃当前工作。主人处于生存模式时跟随撤离，其他模式下只撤到下令时附近的安全点 |
 | `/minebot command stop Atlas` | 急停并作废旧任务、搭桥预览和迟到的回复。已发生的挖放与交货保留 |
 | `/minebot stop all` | 叫停本人全部伙伴，也取消排队召唤。普通死亡仍会尝试复活 |
 | `/minebot bot leave Atlas` | 停工并保存下线。等待复活时取消自动上线，保留登记 |
@@ -56,6 +56,7 @@
 | 指令 | 作用 |
 | --- | --- |
 | `/minebot bot status` | 查本人已登记、上限、冻结和可新建数量 |
+| `/minebot admin limit` | 有名额管理权限的玩家查询自己的上限 |
 | `/minebot admin limit Alex` | 管理员查玩家 Alex 的名额。可换成能核实的玩家 UUID |
 | `/minebot admin limit Alex 2` | 修改玩家 Alex 的上限，接受 0–255 的整数。单机和局域网原房主把 Alex 换成自己的游戏名，等保存成功再创建第二位 |
 | `/minebot admin limit Alex 0` | 冻结这名玩家的全部伙伴，禁止新增和自动上线 |
@@ -65,9 +66,19 @@
 
 **等保存完成再看名额。** 调低上限时优先保留最早登记的伙伴，超额者立即停工下线，保存成功后通知冻结。若收到 `Limit not saved`，原上限仍有效。已下线的伙伴不会自动回来。用 `/minebot bot status` 核对名单，再用 `/minebot bot join Nova` 叫回可用的伙伴，把 Nova 换成当前名字。调高上限解冻后也需手动召回，重新安排任务和施工授权。
 
-255 是登记上限，同时在线人数还受机器性能、服务器容量和安全落脚点限制。独立服由控制台、有玩家管理权限的管理员或指定名额管理员调整。调额不会授予指挥权。控制台去掉斜杠，例如 `minebot admin limit Alex 2`，必须写玩家名或 UUID。旁观者不能指挥。
+255 是登记上限，同时在线人数还受机器性能、服务器容量和安全落脚点限制。独立服由控制台、有玩家管理权限的管理员或指定名额管理员调整。调额不会授予指挥权。控制台去掉斜杠，例如 `minebot admin limit Alex 2`，必须写玩家名或 UUID。
 
-独立服须开启正版验证和白名单。服主可在 `config/minebot/bots.json` 中用 `creators` 指定可创建伙伴的玩家 UUID，用 `limitAdministrators` 指定可管理名额的玩家 UUID。省略 `creators` 时，已有静态绑定的主人可以创建。施工时主人和伙伴均需处于生存模式且没有 OP 权限。
+独立服须开启正版验证和白名单。服主可在 `config/minebot/bots.json` 中用 `creators` 指定可创建伙伴的玩家 UUID，用 `limitAdministrators` 指定可管理名额的玩家 UUID。省略 `creators` 时，已有静态绑定的主人可以创建。独立服施工时主人和伙伴都不能是 OP。
+
+## 主人与伙伴的游戏模式
+
+主人在生存、创造、冒险和普通旁观模式下都能指挥自己的伙伴。极限模式下的旁观者除外。**持续跟随要求主人处于生存模式**，固定指令和 AI 委托都一样。离开生存模式会停止跟随，切回后重新发 `/minebot command follow Atlas`。只需走回来一次可用 `/minebot command return Atlas`。
+
+有原版 `/gamemode` 权限的人可以用 `/gamemode creative Atlas` 切换在线伙伴的模式。拥有伙伴不会授予这项权限。
+
+- 可填写当前显示名或唯一 UUID。重名时核对提示中的身份，点选目标填入带 UUID 的命令，确认后再发送。
+- 原版玩家选择器仍按原版规则解析，可能选中真人。给多人切换旁观时会跳过伙伴，单独指定伙伴切旁观会被拒绝。
+- 伙伴可用生存、创造和冒险模式。施工仍要通过区域授权、现场保护和伙伴自身的物品使用检查。 创造伙伴仍要带镐和圆石，挖矿不生成可交付矿物，成功搭桥每格消耗一块圆石。冒险伙伴会优先选择获准的工具和材料，缺少对应权限时会说明原因。
 
 ## 采铁、交货与搭桥
 
@@ -88,18 +99,29 @@
 
 ## 对话和模型
 
-**只想查询就用 `status`。** `talk` 会让模型判断你是提问还是在派活。例如「这里能挖两块吗？」可能触发采矿。数量上限和现场检查仍然生效。单机原房主想禁止改动方块时，先输入 `/minebot config work off`，有正在执行的任务再用 `/minebot stop all`。
+**只查进度用 `/minebot bot status Atlas`，无需模型。** 使用 `talk` 时，游戏先判断你在询问、叫停还是改派任务。常见中英文表达可以识别，问号本身不能保证只提问。例如 `Could you mine 2 iron ore?` 可能被当作委托。
 
-**工作中插话。** 例如先下令 `/minebot command mine Atlas iron 3`，再用 `talk` 问附近情况，等待回复时 Atlas 暂停动作。若模型只回复消息，原任务仍有效且现场安全时可以接着做。识别到“不要挖”这样的否定后会结束旧任务。需要立即停手时直接用 `/minebot command stop Atlas`，不依赖模型理解。
+| 工作中插话 | 结果 |
+| --- | --- |
+| `/minebot talk Atlas Stop` | 整句是明确停令（如「停」「停止跟随我」）时，核对在线目标后直接急停，无需模型或余额。不能用「继续」找回已停的任务 |
+| `/minebot talk Atlas What are you doing?` | 识别为提问时暂停动作，回复不能新增步骤。原任务还有效、没有待澄清事项且现场安全时才可继续 |
+| `/minebot talk Atlas Something else` | 意思不明确时暂停等你说清楚。再问进度不会解除暂停。要继续原任务可明确说 `/minebot talk Atlas Continue`，仍会复核，也可能计费 |
+| `/minebot talk Atlas Come back` | 识别为改派时先撤销旧任务，再请求新安排。即使额度不足或服务失败，旧任务也不会自己恢复 |
 
-只有 `talk` 会发起新的 AI 对话或任务。普通聊天、固定跟随、查询与急停均不调用模型。模型测试和恢复已有 AI 任务可能另发请求。通过检查的 `talk` 正文会发往已配置的服务，**同一条委托可产生多次计费请求**。不要填写个人信息或密钥。
+紧急时直接用 `/minebot stop all`，也能取消排队召唤。不要把停令和新任务混在一句里。
+
+中文也可用 `/minebot talk Atlas 停一停` 本地停手、用 `/minebot talk Atlas 你挖了多少铁` 询问进度。“不挖了”会叫停，“不挖了？”按提问处理。提问可能消耗请求额度。有紧急危险时，`/minebot stop all` 不依赖自然语言判断。
+
+**短期记忆按主人和完整伙伴名单分开。** 同一会话中，Atlas 单独对话与 Atlas、Nova 两人的对话各保留最多 6 条近期记录，交换点名顺序不影响分组。记录可能截短，不写入世界存档，也不能代替施工授权或确认。
+
+只有 `talk` 会发起新的 AI 对话或任务。普通聊天、固定跟随、查询与急停均不调用模型。模型测试和恢复已有 AI 任务可能另发请求。需要模型处理的 `talk` 正文会发往已配置的服务，**同一条委托可产生多次计费请求**。不要填写个人信息或密钥。
 
 | 指令 | 作用 |
 | --- | --- |
-| `/minebot talk Atlas 你有镐吗？` | 问当前情况。收到追问时，用相同名单再发一句 `talk` |
-| `/minebot talk Atlas 挖三块铁矿，把捡到的矿物带给我。` | 先授权并对准矿脉。模型可分步安排采集、返回和交货 |
+| `/minebot talk Atlas Do you have a pickaxe?` | 问当前情况。收到追问时，用相同名单再发一句 `talk` |
+| `/minebot talk Atlas Mine 3 iron ore and bring me the drops.` | 先授权并对准矿脉。模型可分步安排采集、返回和交货 |
 | `/minebot talk Atlas,Nova Follow me.` | 两人共享一轮决策。只想让两人跟随可直接用 `/minebot command follow Atlas,Nova` |
-| `/minebot config model setup` | 原房主打开本机设置窗。只在遮罩输入框填写密钥 |
+| `/minebot config model setup` | 原房主打开本机设置窗。地址和密钥都在窗口中填写，勿发到聊天框 |
 | `/minebot config model status` | 本地查启用状态、请求用量和摘要间隔。独立服仅模型管理员可查看连接状态、UTC 当日用量、余额与间隔。首次核算前或用量失效时显示不可用 |
 | `/minebot config model test` | 原房主发起一次可能计费的协议测试 |
 | `/minebot config model interval 10` | 活跃 AI 任务的定时摘要间隔，5–60 秒，默认 10 秒。事件和后续步骤可提前触发请求 |
@@ -115,5 +137,4 @@
 ## 旧版指令
 
 - 0.3.0 的扁平写法仍可用。例如 `/minebot follow Atlas` 等同于 `/minebot command follow Atlas`。旧 `/minebot limit` 仍查本人，推荐用 `/minebot bot status`。同一连接首次成功使用旧写法时提示新语法。Tab 以新分组为准，`/minebot stop all` 继续作为急停捷径。
-- 旧 `/ai Atlas {follow}` 只按固定口令处理。拼错操作或把自然语言放进旧入口，只会得到提示，不会自动改成付费对话。要发给模型请明确写 `/minebot talk Atlas …`。
-- 旧 `/ai Atlas {resume}` 可在补给后恢复固定任务，不请求模型。若要恢复的是 AI 任务，这条旧口令会被拒绝并提示费用。接受可能继续计费后，用 `/minebot command resume Atlas`。旧 `/minebot resume Atlas` 也保留这个可能计费的行为。
+- **0.5.0 已移除 `/ai`**，不再提供别名、迁移提示或自动转发。跟随改用 `/minebot command follow Atlas`，恢复用 `/minebot command resume Atlas`（恢复 AI 任务可能计费）。对话请明确使用 `/minebot talk Atlas …`。

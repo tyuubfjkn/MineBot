@@ -1,6 +1,6 @@
-# 在本机空白测试服安装 MineBot 0.4.0
+# 在本机空白测试服安装 MineBot 0.5.0
 
-[v0.4.0-rc.1 预发布](https://github.com/tyuubfjkn/MineBot/releases/tag/v0.4.0-rc.1) 提供六个游戏版本各自的 JAR 和 `SHA256SUMS.txt`。按[版本表](../testing/fabric-versions.md#我该选哪个包)选一份，先核对文件名和完整摘要。自行构建请用[发布检查表](release-checklist.md)。0.2.0 仍为稳定版，旧版校验值只适用于对应旧包。
+[v0.5.0-rc.1 预发布](https://github.com/tyuubfjkn/MineBot/releases/tag/v0.5.0-rc.1) 提供六个游戏版本各自的 JAR 和 `SHA256SUMS.txt`。按[版本表](../testing/fabric-versions.md#我该选哪个包)选一份，先核对文件名和完整摘要。自行构建请用[发布检查表](release-checklist.md)。0.2.0 仍为稳定版，旧版校验值只适用于对应旧包。
 
 独立服从一个全新的 Fabric 测试目录、一名正版玩家 A 和一名伙伴开始。首次只试跟随和急停，无需密钥、管理工具或施工区。勿连接正式服或打开在玩的存档。单人或局域网请看[房主指南](../testing/singleplayer.md)。三种环境使用同一游戏版本对应的 JAR，只有原房主能在单人和局域网中指挥伙伴。
 
@@ -19,9 +19,9 @@
 
 1. 在空目录放入匹配游戏和 Loader 的 [Fabric 专用服务端启动器](https://fabricmc.net/use/server/)，命名为 `fabric-server-launch.jar`。下文称它为测试服目录。在 `mods` 中各放一份对应的 [Fabric API 和 Carpet](../../THIRD_PARTY_NOTICES.md)。按锁文件核对版本和摘要。
 2. **安装 MineBot 前先留底。** 记录启动器、模组、配置、版本和 SHA-256。全新目录记下尚未生成世界和配置。要演练恢复，先按第 2 节只带基础依赖开服、正常停服，另存完整副本。
-3. 使用预发布包时直接取匹配的 JAR。若从源码构建，26.4 取 `build/libs/minebot.jar`，其他版本取 `targets/<游戏版本>/build/libs/minebot.jar`。复制到 `mods` 时可按 `minebot-0.4.0+mc<游戏版本>-fabric.jar` 命名，例如 `minebot-0.4.0+mc26.4-fabric.jar`，核对复制前后 SHA-256 一致。不要复制开发包、探针、测试世界或 Linux 服主工具 `minebot-admin.zip`。
+3. 使用预发布包时直接取匹配的 JAR。若从源码构建，26.4 取 `build/libs/minebot.jar`，其他版本取 `targets/<游戏版本>/build/libs/minebot.jar`。复制到 `mods` 时可按 `minebot-0.5.0+mc<游戏版本>-fabric.jar` 命名，例如 `minebot-0.5.0+mc26.4-fabric.jar`，核对复制前后 SHA-256 一致。不要复制开发包、探针、测试世界或 Linux 服主工具 `minebot-admin.zip`。
 
-**每个实例只放一份匹配的 MineBot。** 更新前先正常停服或退出客户端，将旧包连同清单备份到实例外。替换后核对其他模组的摘要未变。改名无法转版，26.4 和 26.4.1 也需分别选包。换游戏版本另建空世界。升级演练仅用专门生成的 0.3.0 测试副本，先看[迁移和回退](rollback.md)。
+**每个实例只放一份匹配的 MineBot。** 更新前先正常停服或退出客户端，将旧包连同清单备份到实例外。替换后核对其他模组的摘要未变。改名无法转版，26.4 和 26.4.1 也需分别选包。换游戏版本另建空世界。升级演练仅用专门生成的 0.4.0 测试副本，先看[迁移和回退](rollback.md)。
 
 玩家从同版 Java 客户端进入“多人游戏”。服务器允许时可用同版原版客户端发令，画面按[原版客户端检查表](../testing/vanilla-clients.md)另验。需用 Esc 面板时，客户端也要安装匹配的 Fabric、Fabric API、Carpet 和 MineBot，服务端须支持该功能。只给客户端装模组无法在外部服务器生成伙伴。
 
@@ -88,9 +88,9 @@ java -jar fabric-server-launch.jar nogui
 /minebot bot status MB-Scout
 ```
 
-等登记保存并上线。自助创建时首次在主人附近寻找安全落脚点。若已登记但未上线，检查位置后用 `/minebot bot join MB-Scout` 重试。确认在线后输入 `/minebot command follow MB-Scout`，沿平地走几格。它跟来时输入 `/minebot command stop MB-Scout`，再走几格，确认不再跟随。最后用 `/minebot bot leave MB-Scout` 保存下线，输入 `/minebot bot status` 检查。
+等登记保存并上线。自助创建时首次在主人附近寻找安全落脚点。若已登记但未上线，检查位置后用 `/minebot bot join MB-Scout` 重试。确认在线后，主人在生存模式下输入 `/minebot command follow MB-Scout`，沿平地走几格。它跟来时输入 `/minebot command stop MB-Scout`，再走几格，确认不再跟随。最后用 `/minebot bot leave MB-Scout` 保存下线，输入 `/minebot bot status` 检查。
 
-紧急时用 **`/minebot stop all`** 停止自己所有伙伴的任务。普通死亡仍会尝试复活，等待复活时用 `/minebot bot leave all` 可取消自动上线。极限死亡不会复活。更多操作见[指令速查](../commands.md)。 主人死亡时存活伙伴留在原地，同一连接重生且权限有效时无需重新召唤。真断线、撤权或旁观会使伙伴保存下线。
+紧急时用 **`/minebot stop all`** 停止自己所有伙伴的任务。普通死亡仍会尝试复活，等待复活时用 `/minebot bot leave all` 可取消自动上线。极限死亡不会复活。更多操作见[指令速查](../commands.md)。主人死亡时存活伙伴留在原地，同一连接重生且权限有效时无需重新召唤。普通旁观模式仍可指挥，离开生存会停止跟随。真正断线、撤权或极限模式转旁观时，伙伴会保存下线。
 
 ## 5. 管理名额
 
@@ -114,6 +114,6 @@ java -jar fabric-server-launch.jar nogui
 | 拒绝创建或找不到伙伴 | 核对正版验证、白名单、封禁、UUID、创建权限和名额。改名后按当前昵称发令 |
 | `Limit not saved` | 原上限仍有效。查存储空间、目录写权限和文件占用，保留异常文件供排查。管理员用 `minebot admin limit Alex` 确认名额。降额时已下线的伙伴，由主人用 `/minebot bot join Nova` 按当前昵称手动召回 |
 | 拒绝上线 | 靠近营地或上次离线位置加载区块，移开占位者。若身份冲突、存档异常或保存失败，按[回退步骤](rollback.md)保留现场 |
-| 可以跟随，无法施工 | 用 `/minebot config work status` 检查脚下位置。按[施工区说明](../testing/work-zone.md)由服主配置小块空地。空施工区拒绝改方块，主人和伙伴均须为无 OP 的生存玩家 |
+| 可以跟随，无法施工 | 用 `/minebot config work status` 检查脚下位置。按[施工区说明](../testing/work-zone.md)由服主配置小块空地。空施工区拒绝改方块，独立服中主人和伙伴都须为非 OP。冒险伙伴还需要能用于该方块的工具或材料 |
 
 需要 `/minebot talk` 时再读[设置工具](setup.md)和[模型费用](../api-key.md)。同一 Linux 系统上的实例可能共用 `/etc/minebot`。即使显示 `Configured, unverified`，策略放行后也可能产生费用。练习向导时保持 `enableAI=false`，只用[普通用户临时目录](setup.md#无特权演练)和假输入，跳过联网测试。
