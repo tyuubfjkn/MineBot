@@ -1,6 +1,6 @@
-# 在本机空白测试服安装 MineBot 0.5.0
+# 在本机空白测试服安装 MineBot 0.6.0
 
-[v0.5.0-rc.1 预发布](https://github.com/tyuubfjkn/MineBot/releases/tag/v0.5.0-rc.1) 提供六个游戏版本各自的 JAR 和 `SHA256SUMS.txt`。按[版本表](../testing/fabric-versions.md#我该选哪个包)选一份，先核对文件名和完整摘要。自行构建请用[发布检查表](release-checklist.md)。0.2.0 仍为稳定版，旧版校验值只适用于对应旧包。
+[v0.6.0-rc.1 预发布](https://github.com/tyuubfjkn/MineBot/releases/tag/v0.6.0-rc.1) 提供六个游戏版本各自的 JAR 和 `SHA256SUMS.txt`。按[版本表](../testing/fabric-versions.md#我该选哪个包)选一份，先核对文件名和完整摘要。自行构建请用[发布检查表](release-checklist.md)。0.2.0 仍为稳定版，旧版校验值只适用于对应旧包。
 
 独立服从一个全新的 Fabric 测试目录、一名正版玩家 A 和一名伙伴开始。首次只试跟随和急停，无需密钥、管理工具或施工区。勿连接正式服或打开在玩的存档。单人或局域网请看[房主指南](../testing/singleplayer.md)。三种环境使用同一游戏版本对应的 JAR，只有原房主能在单人和局域网中指挥伙伴。
 
@@ -19,9 +19,9 @@
 
 1. 在空目录放入匹配游戏和 Loader 的 [Fabric 专用服务端启动器](https://fabricmc.net/use/server/)，命名为 `fabric-server-launch.jar`。下文称它为测试服目录。在 `mods` 中各放一份对应的 [Fabric API 和 Carpet](../../THIRD_PARTY_NOTICES.md)。按锁文件核对版本和摘要。
 2. **安装 MineBot 前先留底。** 记录启动器、模组、配置、版本和 SHA-256。全新目录记下尚未生成世界和配置。要演练恢复，先按第 2 节只带基础依赖开服、正常停服，另存完整副本。
-3. 使用预发布包时直接取匹配的 JAR。若从源码构建，26.4 取 `build/libs/minebot.jar`，其他版本取 `targets/<游戏版本>/build/libs/minebot.jar`。复制到 `mods` 时可按 `minebot-0.5.0+mc<游戏版本>-fabric.jar` 命名，例如 `minebot-0.5.0+mc26.4-fabric.jar`，核对复制前后 SHA-256 一致。不要复制开发包、探针、测试世界或 Linux 服主工具 `minebot-admin.zip`。
+3. 使用预发布包时直接取匹配的 JAR。若从源码构建，26.4 取 `build/libs/minebot.jar`，其他版本取 `targets/<游戏版本>/build/libs/minebot.jar`。复制到 `mods` 时可按 `minebot-0.6.0+mc<游戏版本>-fabric.jar` 命名，例如 `minebot-0.6.0+mc26.4-fabric.jar`，核对复制前后 SHA-256 一致。不要复制开发包、探针、测试世界或 Linux 服主工具 `minebot-admin.zip`。
 
-**每个实例只放一份匹配的 MineBot。** 更新前先正常停服或退出客户端，将旧包连同清单备份到实例外。替换后核对其他模组的摘要未变。改名无法转版，26.4 和 26.4.1 也需分别选包。换游戏版本另建空世界。升级演练仅用专门生成的 0.4.0 测试副本，先看[迁移和回退](rollback.md)。
+**每个实例只放一份匹配的 MineBot。** 更新前先正常停服或退出客户端，将旧包连同清单备份到实例外。替换后核对其他模组的摘要未变。改名无法转版，26.4 和 26.4.1 也需分别选包。换游戏版本另建空世界。升级演练仅用专门生成的 0.5.0 测试副本，先看[迁移和回退](rollback.md)。
 
 玩家从同版 Java 客户端进入“多人游戏”。服务器允许时可用同版原版客户端发令，画面按[原版客户端检查表](../testing/vanilla-clients.md)另验。需用 Esc 面板时，客户端也要安装匹配的 Fabric、Fabric API、Carpet 和 MineBot，服务端须支持该功能。只给客户端装模组无法在外部服务器生成伙伴。
 

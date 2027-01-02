@@ -1,4 +1,4 @@
-# MineBot 0.5.0 · Linux 服主设置向导
+# MineBot 0.6.0 · Linux 服主设置向导
 
 独立服需要 `/minebot talk` 时，才在受信任的 Linux 管理终端使用这个工具。向导只保存服务商参数和密钥。游戏内权限、请求预算和施工区由服主另行设置。单机和局域网原房主请用 `/minebot config model setup` 打开[本机窗口](../api-key.md#单机和局域网房主)。来访玩家无需输入密钥。
 
@@ -6,9 +6,9 @@
 
 管理员向导使用系统目录 `/etc/minebot`。同一系统上使用该目录的实例共用服务地址和密钥。即使在另一个游戏目录下运行，轮换也会影响这些实例。练习时请跳到本页的[无特权演练](#无特权演练)，使用假密钥并跳过连接测试。
 
-0.5.0 的管理工具 ZIP 只从源码在本地构建，不随预发布的七个附件分发。
+0.6.0 的管理工具 ZIP 只从源码在本地构建，不随预发布的七个附件分发。
 
-项目根目录使用 JDK 25 执行 `./gradlew :admin:test :admin:distZip`。Windows 用 `.\gradlew.bat :admin:test :admin:distZip`。产物是 `admin/build/distributions/minebot-admin.zip`。**本地 0.5.0 候选包**的入口是 `minebot-admin/bin/minebot`，主程序为 `minebot-admin/lib/admin-0.5.0.jar`。ZIP 文件名不带版本号，核对本轮 SHA-256 及解压清单，勿套用 0.2.0 下载记录或把不同版本解压到同一目录。整个工具留在游戏实例之外，任何组件都不要放入 `mods`。随包提供 Google 开发的 Gson 2.15.0，采用 [Apache License 2.0](https://github.com/google/gson/blob/gson-parent-2.15.0/LICENSE)，许可文件为 `licenses/gson-LICENSE.txt`。
+项目根目录使用 JDK 25 执行 `./gradlew :admin:test :admin:distZip`。Windows 用 `.\gradlew.bat :admin:test :admin:distZip`。产物是 `admin/build/distributions/minebot-admin.zip`。**本地 0.6.0 候选包**的入口是 `minebot-admin/bin/minebot`，主程序为 `minebot-admin/lib/admin-0.6.0.jar`。ZIP 文件名不带版本号，核对本轮 SHA-256 及解压清单，勿套用 0.2.0 下载记录或把不同版本解压到同一目录。整个工具留在游戏实例之外，任何组件都不要放入 `mods`。随包提供 Google 开发的 Gson 2.15.0，采用 [Apache License 2.0](https://github.com/google/gson/blob/gson-parent-2.15.0/LICENSE)，许可文件为 `licenses/gson-LICENSE.txt`。
 
 下面是隔离测试机上的首次安装示例，请从源码根目录执行。若使用单独保存的本轮 ZIP，在 ZIP 所在目录执行，把下方解压命令换成 `sudo unzip minebot-admin.zip -d /opt`。先确认 `/usr/bin/java` 为 Java 25，专用服务组 `minebot` 已存在，只有运行游戏的低权限服务账号属于该组，服务进程已获得组权限。使用可信构建，先确认安装目标和链接名均未被占用，安装目录及上级目录只允许管理员修改。
 

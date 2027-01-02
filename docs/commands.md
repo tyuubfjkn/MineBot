@@ -1,4 +1,4 @@
-# MineBot 0.5.0 指令速查
+# MineBot 0.6.0 指令速查
 
 在聊天框输入 `/minebot ` 后按 Tab。**先选分组，再选操作和对象**。`/minebot help` 列出全部用法，空名单也能查。用 `/minebot help command` 单看固定指令。Tab 补全目标时会核对权限、名单和在线情况。紧急时用 **`/minebot stop all`** 或 Esc → MineBot → 全部急停。
 
@@ -7,6 +7,7 @@
 | `bot` | `/minebot bot status` | 看名单和名额、召唤、改名、换肤、下线 |
 | `command` | `/minebot command follow Atlas` | 直接执行固定动作，恢复已有 AI 任务可能计费 |
 | `talk` | `/minebot talk Atlas Is it safe here?` | 提问或委托任务可能计费。单独说 `Stop` 在本地处理 |
+| `context` | `/minebot context status Atlas` | 管理自己的对话和容量，全部在游戏端处理，不调用模型 |
 | `config` | `/minebot config work status` | 模型和施工区。设置权限取决于世界和身份 |
 | `admin` | `/minebot admin limit Alex 2` | 由有权调额的人为玩家设置登记上限 |
 | `help` | `/minebot help bot` | 查语法、权限、范围和费用提示 |
@@ -112,9 +113,9 @@
 
 中文也可用 `/minebot talk Atlas 停一停` 本地停手、用 `/minebot talk Atlas 你挖了多少铁` 询问进度。“不挖了”会叫停，“不挖了？”按提问处理。提问可能消耗请求额度。有紧急危险时，`/minebot stop all` 不依赖自然语言判断。
 
-问“请问铁矿在哪里？”不会给出采矿许可。“不要停止跟随我”可以接续匹配的安全任务，不能凭空开始跟随。已知限制是“别停 ，继续跟我”在逗号前有空格时可能被理解为撤销。建议直接说“不要停止跟随我”。如果已经停下，用 `/minebot command follow Atlas` 重新下令。
+问“请问铁矿在哪里？”不会给出采矿许可。“不要停止跟随我”和“别停 ，继续跟我”只能接续匹配的安全任务。如果已经停下，用 `/minebot command follow Atlas` 重新下令。
 
-**短期记忆按主人和完整伙伴名单分开。** 同一会话中，Atlas 单独对话与 Atlas、Nova 两人的对话各保留最多 6 条近期记录，交换点名顺序不影响分组。记录可能截短，不写入世界存档，也不能代替施工授权或确认。
+**做一半想少挖一些**，就对同一队伍明确说总数。例如 Atlas 原定挖 8 块铁、游戏已确认挖了 3 块，这时用 `/minebot talk Atlas 总共5块就够了` 或 `/minebot talk Atlas 5 blocks total`，本次最多再挖 2 块。已经达到新上限时会停下。只有仍有效的同一工作才能调低总数，不能用这句话增加工作量、扩大施工区或从记忆重开任务。需要重新安排剩余步骤时仍可能调用模型。
 
 只有 `talk` 会发起新的 AI 对话或任务。普通聊天、固定跟随、查询与急停均不调用模型。模型测试和恢复已有 AI 任务可能另发请求。需要模型处理的 `talk` 正文会发往已配置的服务，**同一条委托可产生多次计费请求**。不要填写个人信息或密钥。
 
@@ -131,6 +132,26 @@
 | `/minebot config model off` | 原房主停用模型，取消相关任务并清除会话连接，已发送的请求仍可能收费 |
 
 独立服的连接、限额和使用权由服主配置。详见[模型设置与费用](api-key.md)。
+
+## 管理上下文
+
+**全部 `context` 指令都不调用模型，不占请求次数，结果只回给下令的玩家。** 用 `/minebot help context` 查语法。只能选择本人在线且未冻结的伙伴，控制台不能代查。模型关闭时仍可调上限、清空记录，但看不到先前接口的对话和摘要。
+
+| 指令 | 作用 |
+| --- | --- |
+| `/minebot context status Atlas` | 查设置上限、当前有效上限、近期对话估算用量、轮数和摘要条数 |
+| `/minebot context show Atlas` | 看近期摘要和对话节选。只显示一部分，过滤过的文字可能显示为 `[redacted]` |
+| `/minebot context limit Atlas 16384` | 设上下文上限，填 8192–65536 的整数，默认 65536。本人这份名单在各接口共用设置上限。要改请求次数请用 `config model limit` |
+| `/minebot context compact Atlas` | 在本地把较早的对话缩成话题摘录。原话可能丢失，摘录也只保留到本次会话结束 |
+| `/minebot context transfer Atlas` | 换接口后申请复制上一接口的简短记录。先核对当前接口和伙伴名单 |
+| `/minebot context confirm Atlas` | 在申请后 30 秒内确认，到时即失效。主人、名单和前后两个接口须保持一致。只复制摘要，不复制原话或施工权限 |
+| `/minebot context clear Atlas` | 清空这份名单在所有接口的对话和摘要，容量设置恢复默认，取消匹配的 AI 任务并丢弃迟到的回复 |
+
+**想让伙伴全部停手，请先用 `/minebot stop all`。** 清空个人提问后，此前被提问暂停的固定指令或另一份名单的任务，仍可能在安全检查通过后继续。继续执行的 AI 任务可能产生新的请求。
+
+**名单必须完全相同。** 对话按世界、主人、伙伴身份组合和完整接口地址分开。`Atlas,Nova` 与 `Nova,Atlas` 共用一份，`Atlas` 单独一份。`all` 取当下可用的在线名单。要清除双人会话，请等两人都在线再用 `/minebot context clear Atlas,Nova`。只清 Atlas 不会清双人会话，清双人会话也保留各自的单独记录。
+
+可在伙伴空闲时发 `/minebot talk Atlas 记住我喜欢石砖` 或 `/minebot talk Atlas Remember I prefer stone bricks`。这两条属于 `talk`，**可能计费**。明确要求记住且通过过滤的偏好可随世界保存。用 `show` 查近期记录。模型口头说“记住了”不能证明保存成功，历史也不能替代现场核验或授权。遇到“存档记忆不可用”时，清空等修改仅在本次会话生效，参见[存档与隐私](api-key.md#上下文存在哪里)。
 
 ## 皮肤
 
