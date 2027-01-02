@@ -374,6 +374,7 @@ public final class DeliveryTest {
                     test.assertValueEqual(AiCommand.dispatch(current, "MB-Give {deliver}"), 0, "Death replay");
                     test.assertTrue(owner.message.contains("No verified mining drops"), owner.message);
                     test.assertValueEqual(AiCommand.dispatch(current, "MB-Give {follow}"), 1, owner.message);
+                    replayRespawn(test, manager, current, bot, owner.player, current);
                     manager.onLeave(owner.player);
                     manager.onTransition(owner.player, "death");
                     test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Give {stop}"), 0, "Stale command");
@@ -434,14 +435,48 @@ public final class DeliveryTest {
                 else test.assertTrue(resumed.held() && resumed.status().equals("waiting"), "Lost wait after two deaths");
             });
         }
+        var previous = new ServerPlayer[1];
         seq.thenExecute(() -> {
             var current = owner.player.connection.player;
+            previous[0] = current;
             die(test, current);
             respawn(test, current);
             // Vanilla applies hardcore spectator mode after the respawn event, before the next tick.
             current.connection.player.setGameMode(GameType.SPECTATOR);
             test.assertFalse(CommandAccess.eligible(current.connection.player), "Spectator gained control");
         }).thenExecuteAfter(3, () -> test.assertFalse(manager.isOnlineBody(bot), "Spectator retained the body"));
+        seq.thenWaitUntil(() -> test.assertValueEqual(manager.state(ID), SessionManager.State.OFFLINE, "Logout"))
+                .thenExecute(() -> {
+                    var old = owner.player.connection.player;
+                    old.connection.onDisconnect(new DisconnectionDetails(Component.literal("Reconnect")));
+                    try {
+                        new OverheadTest.Viewer(test, root.west(2).south(), old.getGameProfile());
+                    } catch (ReflectiveOperationException error) {
+                        throw new AssertionError(error);
+                    }
+                    owner.fixture.joinActive(ID);
+                }).thenWaitUntil(() -> test.assertTrue(manager.body(ID).isPresent(), "Joining after reconnect"))
+                .thenExecuteAfter(3, () -> {
+                    var current = manager.owner(ID).orElseThrow();
+                    var restored = manager.body(ID).orElseThrow();
+                    var old = owner.player.connection.player;
+                    test.assertTrue(current.connection != old.connection && current.getUUID().equals(old.getUUID()),
+                            "Expected a fresh connection for the same owner");
+                    test.assertTrue(restored != bot && restored.getUUID().equals(bot.getUUID()), "Wrong restored body");
+                    test.assertValueEqual(AiCommand.dispatch(current, "MB-Give {follow}"), 1, "Reconnect follow");
+                    replayRespawn(test, manager, current, restored, previous[0], old);
+                    replayRespawn(test, manager, current, restored, old, current);
+                });
+    }
+
+    private static void replayRespawn(GameTestHelper test, SessionManager manager, ServerPlayer owner,
+                                      ServerPlayer bot, ServerPlayer previous, ServerPlayer replacement) {
+        var slot = manager.task(ID).orElseThrow();
+        var ticket = slot.active().orElseThrow();
+        manager.onOwnerRespawn(previous, replacement);
+        test.assertTrue(manager.owner(ID).orElse(null) == owner && manager.body(ID).orElse(null) == bot
+                && manager.task(ID).orElse(null) == slot && slot.isCurrent(ticket) && slot.continuousFollow(),
+                "Stale respawn changed the owner, body or active follow");
     }
 
     private static void die(GameTestHelper test, ServerPlayer player) {

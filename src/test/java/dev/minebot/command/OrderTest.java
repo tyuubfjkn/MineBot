@@ -103,6 +103,30 @@ class OrderTest {
                 pending, model, online, id -> true);
     }
 
+    @Test void helpOnlySuggestsTheDefaultJoinForAnEligibleEmptyLocalRoster(@TempDir Path world) throws IOException {
+        var owner = UUID.randomUUID();
+        var file = Files.writeString(world.resolve("bots.json"), """
+                {"bots":[],"creators":["%s"]}
+                """.formatted(owner));
+        try (var store = ProfileStore.open(world)) {
+            var registry = BotRegistry.load(file, "fixture", store, (b, name) -> BotRegistry.Verdict.VERIFIED);
+            var first = menu(registry, owner, true, false, NO_MODEL, id -> false);
+            assertTrue(first.help("").contains("/minebot bot join MineBot"));
+            assertTrue(first.help("bot").contains("/minebot bot join MineBot"));
+            assertTrue(menu(registry, owner, true, true, NO_MODEL, id -> false)
+                    .help("").contains("/minebot bot status"));
+            registry.create(owner, "Atlas").toCompletableFuture().join();
+            for (boolean local : List.of(true, false)) {
+                var existing = menu(registry, owner, local, false, NO_MODEL, id -> false);
+                assertFalse(existing.help("").contains("/minebot bot join MineBot"), existing.help(""));
+                assertTrue(existing.help("").contains("/minebot bot status"));
+                assertTrue(existing.help("bot").contains("/minebot bot join <name"));
+                assertFalse(existing.help("bot").contains("/minebot bot join MineBot"));
+                assertFalse(existing.syntaxError("join").contains("/minebot bot join MineBot"));
+            }
+        }
+    }
+
     @Test void acceptingTheFirstJoinMayHideItFromTabButMustStillExplainItsReplacement() {
         var registering = menu(null, UUID.randomUUID(), true, true, NO_MODEL, id -> false);
         assertFalse(registering.children("bot").contains("join"));

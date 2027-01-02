@@ -430,6 +430,24 @@ public final class AgentWorldTest {
             bot.snapTo(Vec3.atBottomCenterOf(lip.above()), 0, 0);
             bot.setOnGround(true);
             bot.setDeltaMovement(Vec3.ZERO);
+            point(lip);
+            bot.getInventory().setItem(0, new ItemStack(Items.COBBLESTONE, 2));
+            fixedOnce("command bridge " + name + " 3");
+            test.assertTrue(slot.pause().isPresent(), "Expected a supply pause: " + owner.message);
+            var request = slot.active().orElseThrow().requestId();
+            bot.getInventory().setItem(0, new ItemStack(Items.COBBLESTONE, 5));
+            var before = manager.stats().snapshot();
+            test.assertValueEqual(AiCommand.dispatch(owner.player, name + " {resume}"), 1, "Legacy supply resume");
+            test.assertTrue(slot.pause().isEmpty() && slot.outcome().state() == State.AWAIT_CONFIRM
+                    && owner.message.contains("/minebot command confirm " + name), owner.message);
+            fixedOnce("command confirm " + name);
+            test.assertTrue(slot.outcome().state() == State.RUNNING
+                    && slot.active().orElseThrow().requestId().equals(request), slot.status());
+            var after = manager.stats().snapshot();
+            test.assertValueEqual(after.requests(), before.requests(), "Legacy supply resume requested a decision");
+            test.assertValueEqual(after.transports(), before.transports(), "Legacy supply resume contacted the model");
+            command("command stop " + name);
+            idle();
             priorOrders = manager.stats().snapshot().orders().attempts();
         });
     }

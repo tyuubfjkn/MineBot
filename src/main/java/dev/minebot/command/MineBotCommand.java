@@ -412,9 +412,9 @@ public final class MineBotCommand {
         } else if (op.equals("model") || op.equals("work")) {
             if (arg == 0) items.addAll(local ? op.equals("work") ? Order.WORK : Order.MODEL : List.of("status"));
         } else if (op.equals("skin") && arg == 0) {
-            items.addAll(menu.skinTargets() ? Order.SKIN : List.of("list"));
+            items.addAll(menu.hasUsableCompanions() ? Order.SKIN : List.of("list"));
         } else if (op.equals("skin") && arg == 2 && args[0].equals("set") && manager != null) {
-            if (menu.skinTargets())
+            if (menu.hasUsableCompanions())
                 items.addAll(manager.skins().list());
         } else if (op.equals("mine") && arg == 1) {
             items.add("iron");

@@ -742,6 +742,10 @@ public final class PreviewProbe implements ClientModInitializer {
             }
             case FOLLOW, ACTIVE_TASK -> {
                 if (b == null || !visible(mc, b, "Following")) return;
+                if (phase == Phase.FOLLOW) {
+                    mc.player.setDeltaMovement(new Vec3(-0.055, 0, -0.046));
+                    log("induced pre-existing horizontal velocity " + mc.player.getDeltaMovement());
+                }
                 request.set(phase == Phase.FOLLOW ? Fixture.FAR_HOST : Fixture.NETHER);
                 advance(phase == Phase.FOLLOW ? Phase.CATCH_UP : Phase.NETHER);
             }
@@ -1123,9 +1127,13 @@ public final class PreviewProbe implements ClientModInitializer {
                     originalConnection = bot.connection;
                     expectCatchUp(host, bot, farClearing(host, bot));
                     host.setDeltaMovement(Vec3.ZERO);
-                    host.teleportTo(catchUpTarget.x(), catchUpTarget.y(), catchUpTarget.z());
+                    // Clear the client's velocity too, so the precise landing check also holds mid-stride.
+                    host.connection.teleport(catchUpTarget.x(), catchUpTarget.y(), catchUpTarget.z(),
+                            host.getYRot(), host.getXRot());
                     host.resetFallDistance();
                 } else if (action == Fixture.VOLLEY) {
+                    check(host.position().subtract(catchUpTarget).horizontalDistanceSqr() < 1e-8,
+                            "unexpected host landing " + host.position());
                     check(bot == originalBody && host.level() == server.overworld() && hits == 0
                             && !cheats && catches == 1 && host.getHealth() == 20, "unexpected volley setup");
                     target = host;

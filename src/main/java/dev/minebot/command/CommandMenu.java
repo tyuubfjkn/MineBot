@@ -9,7 +9,7 @@ import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /** A fresh view for help and completion. Execution always checks the live session again. */
-record CommandMenu(List<String> operations, boolean local, boolean skinTargets) {
+record CommandMenu(List<String> operations, boolean local, boolean hasUsableCompanions) {
     record ModelAccess(boolean viewStatus, boolean use) {}
 
     static CommandMenu forPlayer(BotRegistry registry, UUID owner, boolean local, boolean admin, boolean pending,
@@ -61,7 +61,8 @@ record CommandMenu(List<String> operations, boolean local, boolean skinTargets) 
 
     String help(String topic) {
         if (topic.isEmpty()) {
-            String example = operations.contains("join") ? "/minebot bot join MineBot" : "/minebot bot status";
+            String example = operations.contains("join") && local && !hasUsableCompanions
+                    ? "/minebot bot join MineBot" : "/minebot bot status";
             return "Use /minebot help <group> · " + String.join(", ", groups()) + "\nTry " + example;
         }
         if (operations.contains(topic)) return usage(topic);
@@ -77,7 +78,8 @@ record CommandMenu(List<String> operations, boolean local, boolean skinTargets) 
     // Successful actions can change their own visibility, e.g. the last free slot has just been taken.
     String usage(String op) {
         if (!local && (op.equals("model") || op.equals("work"))) return "Use /minebot config " + op + " status";
-        if (op.equals("skin") && !skinTargets) return "Use /minebot bot skin list";
+        if (op.equals("skin") && !hasUsableCompanions) return "Use /minebot bot skin list";
+        if (op.equals("join") && local && !hasUsableCompanions) return "Use /minebot bot join MineBot";
         return Order.help(op);
     }
 }

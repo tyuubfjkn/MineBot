@@ -213,7 +213,6 @@ public record Order(String operation, String selector, String setting, String va
             case "rename" -> " <name> <newName>";
             case "mine" -> " <name> iron <1..8>";
             case "bridge" -> " <name> <1..5>";
-            case "join" -> " MineBot or /minebot bot join <name[,name…]|all>";
             case "resume" -> " <name>. Resuming an AI task may cost money.";
             default -> SINGLE.contains(op) ? " <name>" : " <name[,name…]|all>";
         };

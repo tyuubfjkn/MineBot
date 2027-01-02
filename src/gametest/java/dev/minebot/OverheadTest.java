@@ -69,11 +69,14 @@ public final class OverheadTest {
         int watched = -1, watchedPackets;
 
         Viewer(GameTestHelper test, BlockPos at, String name) throws ReflectiveOperationException {
+            this(test, at, new GameProfile(UUID.randomUUID(), name));
+        }
+
+        Viewer(GameTestHelper test, BlockPos at, GameProfile profile) throws ReflectiveOperationException {
             super(PacketFlow.SERVERBOUND);
             var channel = new EmbeddedChannel();
             ((ClientConnectionInterface) (Connection) this).setChannel(channel);
             var server = test.getLevel().getServer();
-            var profile = new GameProfile(UUID.randomUUID(), name);
             player = new ServerPlayer(server, test.getLevel(), profile, ClientInformation.createDefault());
             fixture = new SessionFixture(test, player);
             player.snapTo(Vec3.atBottomCenterOf(at), 0, 0);

@@ -445,11 +445,21 @@ public final class ReservationTest {
                     var mine = first.active().orElseThrow();
                     var other = second.active().orElseThrow();
                     var claims = sessions.reservations();
+                    var origin = lead.position();
                     test.assertTrue(claims.enter(other, List.of(target)), "Reserve passage");
                     test.assertFalse(sessions.guard().catchUp(mine, lead, owner.player, target), "Occupied passage");
                     claims.leavePassage(other);
                     test.assertTrue(claims.step(other, target), "Reserve step");
                     test.assertFalse(sessions.guard().catchUp(mine, lead, owner.player, target), "Occupied step");
+                    test.assertValueEqual(lead.position(), origin, "Moved despite reservation");
+                    claims.release(other);
+                    test.assertTrue(sessions.guard().catchUp(mine, lead, owner.player, target), "Released landing");
+                    test.assertValueEqual(lead.position(), Vec3.atBottomCenterOf(target), "Wrong landing");
+                    test.assertFalse(claims.step(other, target), "Lost landing claim in the same tick");
+                    // Restore both contenders and the original step reservation for the runner check.
+                    lead.snapTo(origin, 0, 0);
+                    claims.release(mine);
+                    test.assertTrue(claims.step(other, target), "Restore step");
                     sessions.runner().tick(MINER);
                     sessions.runner().tick(NOVA);
                     test.assertTrue(lead.distanceToSqr(owner.player) <= 16 && mate.distanceToSqr(owner.player) <= 16

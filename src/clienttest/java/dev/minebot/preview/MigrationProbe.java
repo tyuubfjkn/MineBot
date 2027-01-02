@@ -23,6 +23,7 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameType;
@@ -37,18 +38,25 @@ import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 public final class MigrationProbe implements ClientModInitializer {
     private static final String NAME = "MineBotMigration";
     private static final UUID HOST = UUID.fromString("00000000-0000-4000-8000-000000000971");
-    private enum Step { TITLE, LOAD, FIRST, RENAME, MENU, ADD, LIMIT, DENIED, THAW, SECOND, CHANGE, STATUS, LEAVE }
+    private enum Step {
+        TITLE, LOAD, FIRST, RENAME, MENU, ADD, SEED_DEFAULT, SEED_RAISED,
+        QUOTA, REDUCED, DENIED, THAW, SECOND, CHANGE, STATUS, LEAVE
+    }
     private record Frame(MinecraftServer server, int tick, int online, boolean verified) {}
+    private record SavedBinding(UUID registration, UUID body, UUID owner, String account) {}
 
     private final String phase = System.getProperty("minebot.migration.phase", "");
     private final boolean seed = phase.equals("seed"), upgrade = phase.equals("upgrade"), restart = phase.equals("restart");
-    private final boolean legacy = seed || phase.equals("rollback");
+    private final boolean sourcePhase = seed || phase.equals("rollback");
+    private final String sourceVersion = System.getProperty("minebot.migration.sourceVersion", "0.3.0");
+    private final boolean historical = sourceVersion.equals("0.2.0");
     private volatile Step step = Step.TITLE;
     private volatile Frame frame;
     private volatile String fault;
     private volatile boolean ended;
     private Path root, world, marker;
     private UUID first, second;
+    private SavedBinding originalFirst, originalSecond;
     private BlockPos point;
     private boolean verified;
     private long started;
@@ -59,7 +67,7 @@ public final class MigrationProbe implements ClientModInitializer {
     public void onInitializeClient() {
         if (!"migrate".equals(System.getProperty("minebot.probe"))) return;
         root = FabricLoader.getInstance().getGameDir().toAbsolutePath().normalize();
-        if (!marked() || !(legacy || upgrade || restart)) return;
+        if (!marked() || !(sourcePhase || upgrade || restart)) return;
         started = System.nanoTime();
         ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
             if (world != null && !overlay) replies += "\n" + message.getString();
@@ -79,7 +87,8 @@ public final class MigrationProbe implements ClientModInitializer {
     private void open(Minecraft mc) throws IOException {
         var version = FabricLoader.getInstance().getModContainer("minebot").orElseThrow()
                 .getMetadata().getVersion().getFriendlyString();
-        check(version.equals(legacy ? "0.2.0" : "0.3.0"), "unexpected MineBot version " + version);
+        check(historical || sourceVersion.equals("0.3.0"), "unexpected source version " + sourceVersion);
+        check(version.equals(sourcePhase ? sourceVersion : "0.4.0"), "unexpected MineBot version " + version);
         Path saves = mc.getLevelSource().getBaseDir().toAbsolutePath().normalize();
         check(marked() && mc.gameDirectory.toPath().toAbsolutePath().normalize().equals(root)
                 && mc.level == null && !mc.hasSingleplayerServer() && saves.equals(root.resolve("saves"))
@@ -127,6 +136,12 @@ public final class MigrationProbe implements ClientModInitializer {
         mc.getConnection().sendCommand(command);
     }
 
+    private String bot(String action, String name) {
+        if (!sourcePhase) return "minebot bot " + action + " " + name;
+        if (historical) return "ai " + name + " {" + action + "}";
+        return "minebot " + action + " " + name;
+    }
+
     private void client(Minecraft mc) {
         if (ended) return;
         try {
@@ -158,51 +173,85 @@ public final class MigrationProbe implements ClientModInitializer {
             if (ProbeApi.screen(mc) != null) return;
             int age = f.tick - since;
             switch (step) {
-                case LOAD -> send(mc, Step.FIRST, seed ? "ai MineBot {join}" : legacy ? "ai Atlas {join}"
-                        : "minebot join " + (restart ? "Orion" : "Atlas"));
+                case LOAD -> {
+                    if (!seed) {
+                        originalFirst = savedBinding(f.server, first);
+                        originalSecond = savedBinding(f.server, second);
+                        check(originalFirst != null && originalSecond != null, "incomplete copied logout");
+                    }
+                    send(mc, Step.FIRST, bot("join", seed ? "MineBot" : restart ? "Orion" : "Atlas"));
+                }
                 case FIRST -> {
                     if (f.online != 1 || age < 10) return;
-                    if (seed) send(mc, Step.RENAME, "ai MineBot {rename Atlas}");
-                    else if (legacy) send(mc, Step.SECOND, "ai Nova {join}");
-                    else send(mc, Step.LIMIT, "minebot limit");
+                    if (seed) send(mc, Step.RENAME, historical ? "ai MineBot {rename Atlas}" : "minebot rename MineBot Atlas");
+                    else if (sourcePhase && historical) send(mc, Step.SECOND, bot("join", "Nova"));
+                    else send(mc, Step.QUOTA, sourcePhase ? "minebot limit" : "minebot bot status");
                 }
                 case RENAME -> {
                     if (!replies.contains("Companion name set to Atlas") || age < 12) return;
-                    advance(Step.MENU);
-                    ProbeApi.show(mc, new PauseScreen(true));
+                    if (historical) {
+                        advance(Step.MENU);
+                        ProbeApi.show(mc, new PauseScreen(true));
+                    } else {
+                        send(mc, Step.SEED_DEFAULT, "minebot limit");
+                    }
+                }
+                case SEED_DEFAULT -> {
+                    if (replies.contains("Registered 1 / 1 · Frozen 0"))
+                        send(mc, Step.SEED_RAISED, "minebot limit " + HOST + " 2");
+                }
+                case SEED_RAISED -> {
+                    // 0.3.0 queues the new companion as part of successful registration.
+                    if (replies.contains("Registered 1 / 2 · Frozen 0"))
+                        send(mc, Step.SECOND, "minebot create Nova");
                 }
                 case ADD -> {
-                    if (replies.contains("Nova registered")) send(mc, Step.SECOND, "ai Nova {join}");
+                    if (replies.contains("Nova registered")) send(mc, Step.SECOND, bot("join", "Nova"));
                 }
-                case LIMIT -> {
-                    if (upgrade && replies.contains("Registered 2 / 1 · Frozen 1"))
-                        send(mc, Step.DENIED, "minebot join Nova");
-                    if (restart && replies.contains("Registered 2 / 2 · Frozen 0"))
-                        send(mc, Step.SECOND, "minebot join Nova");
+                case QUOTA -> {
+                    if (upgrade && historical) {
+                        if (replies.contains("Registered 2 / 1 · Frozen 1"))
+                            send(mc, Step.DENIED, bot("join", "Nova"));
+                    } else if (replies.contains("Registered 2 / 2 · Frozen 0")) {
+                        if (upgrade) send(mc, Step.REDUCED, "minebot admin limit " + HOST + " 1");
+                        else send(mc, Step.SECOND, bot("join", "Nova"));
+                    }
+                }
+                case REDUCED -> {
+                    if (replies.contains("Registered 2 / 1 · Frozen 1"))
+                        send(mc, Step.DENIED, bot("join", "Nova"));
                 }
                 case DENIED -> {
-                    if (age >= 10 && replies.contains("Companion frozen"))
-                        send(mc, Step.THAW, "minebot limit " + HOST + " 2");
+                    if (age >= 10 && f.online == 1 && replies.contains("Companion frozen"))
+                        send(mc, Step.THAW, "minebot admin limit " + HOST + " 2");
                 }
                 case THAW -> {
                     if (age >= 15 && replies.contains("Registered 2 / 2 · Frozen 0"))
-                        send(mc, Step.SECOND, "minebot join Nova");
+                        send(mc, Step.SECOND, bot("join", "Nova"));
                 }
                 case SECOND -> {
                     if (!f.verified) return;
-                    if (upgrade) send(mc, Step.CHANGE, "minebot rename Atlas Orion");
-                    else send(mc, Step.STATUS, legacy ? "ai all {status}" : "minebot status all");
+                    if (seed && !historical && !replies.contains("Nova registered and queued to join")) return;
+                    if (upgrade) send(mc, Step.CHANGE, "minebot bot rename Atlas Orion");
+                    else send(mc, Step.STATUS, bot("status", "all"));
                 }
                 case CHANGE -> {
-                    if (replies.contains("Companion name set to Orion")) send(mc, Step.STATUS, "minebot status all");
+                    if (replies.contains("Companion name set to Orion")) send(mc, Step.STATUS, bot("status", "all"));
                 }
                 case STATUS -> {
-                    if (!replies.contains((legacy ? "Atlas" : "Orion") + " is online")
+                    if (!replies.contains((sourcePhase ? "Atlas" : "Orion") + " is online")
                             || !replies.contains("Nova is online")) return;
-                    send(mc, Step.LEAVE, legacy ? "ai all {leave}" : "minebot leave all");
+                    if (!(sourcePhase && historical) && !replies.contains("Registered 2 / 2 · Frozen 0")) return;
+                    send(mc, Step.LEAVE, bot("leave", "all"));
                 }
                 case LEAVE -> {
-                    if (f.online != 0 || age < 10 || !saved(f.server, first) || !saved(f.server, second)) return;
+                    if (f.online != 0 || age < 10) return;
+                    var savedFirst = savedBinding(f.server, first);
+                    var savedSecond = savedBinding(f.server, second);
+                    if (savedFirst == null || savedSecond == null) return;
+                    check(!savedFirst.registration().equals(savedSecond.registration()), "duplicate registration");
+                    check(seed || savedFirst.equals(originalFirst) && savedSecond.equals(originalSecond),
+                            "saved companion binding changed");
                     ended = true;
                     mc.disconnectFromWorld(ClientLevel.DEFAULT_QUIT_MESSAGE);
                     check(Files.isRegularFile(world.resolve("level.dat"), NOFOLLOW_LINKS), "world not saved");
@@ -222,17 +271,21 @@ public final class MigrationProbe implements ClientModInitializer {
         }
     }
 
-    private boolean saved(MinecraftServer server, UUID id) throws Exception {
+    private SavedBinding savedBinding(MinecraftServer server, UUID id) throws Exception {
         Path state = world.resolve("minebot").resolve(id + ".state");
-        if (!Files.isRegularFile(state, NOFOLLOW_LINKS)) return false;
-        String receipt = Files.readString(state);
-        if (!receipt.contains(" LEFT ")) return false;
+        if (!Files.isRegularFile(state, NOFOLLOW_LINKS)) return null;
+        check(Files.size(state) <= 4096, "oversized logout receipt");
+        String[] fields = Files.readString(state).split(" ", -1);
+        if (fields.length < 7 || !fields[6].equals("LEFT")) return null;
+        check(fields.length == 8 && fields[0].equals("v1") && fields[1].equals(NAME), "invalid logout receipt");
+        var binding = new SavedBinding(UUID.fromString(fields[2]), UUID.fromString(fields[3]),
+                UUID.fromString(fields[4]), fields[5]);
+        check(binding.body().equals(id) && binding.owner().equals(HOST), "wrong saved companion binding");
         Path file = server.getWorldPath(LevelResource.PLAYER_DATA_DIR).resolve(id + ".dat");
         check(Files.isRegularFile(file, NOFOLLOW_LINKS) && Files.size(file) <= 16L << 20, "missing player save");
         var digest = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file));
-        check(receipt.contains(" " + id + " " + HOST + " ")
-                && receipt.endsWith(" LEFT " + HexFormat.of().formatHex(digest)), "mismatched logout");
-        return true;
+        check(fields[7].equals(HexFormat.of().formatHex(digest)), "mismatched logout");
+        return binding;
     }
 
     private void server(MinecraftServer server) {
@@ -289,17 +342,20 @@ public final class MigrationProbe implements ClientModInitializer {
     private void inspect(ServerPlayer host, ServerPlayer a, ServerPlayer b, boolean changed) {
         check(host.level().isLoaded(point) && host.level().getBlockState(point)
                 .is(changed ? Blocks.IRON_BLOCK : Blocks.GOLD_BLOCK), "world block mismatch");
-        inventory(host, HOST, changed ? 6 : 3, 0, 0);
-        inventory(a, first, 0, changed ? 11 : 7, 0);
-        inventory(b, second, 0, 0, 13);
+        inventory(host, HOST, 4, Items.EMERALD, changed ? 6 : 3);
+        inventory(a, first, 3, Items.DIAMOND, changed ? 11 : 7);
+        inventory(b, second, 5, Items.GOLD_INGOT, 13);
         System.out.println("MIGRATION_PROBE " + phase + " " + (changed ? "iron emeralds=6 diamonds=11"
                 : "gold emeralds=3 diamonds=7") + " ingots=13");
     }
 
-    private static void inventory(ServerPlayer player, UUID expected, int emeralds, int diamonds, int ingots) {
+    private static void inventory(ServerPlayer player, UUID expected, int slot, Item item, int count) {
         check(expected.equals(player.getUUID()), "wrong inventory owner " + expected);
         var items = player.getInventory();
-        check(items.countItem(Items.EMERALD) == emeralds && items.countItem(Items.DIAMOND) == diamonds
-                && items.countItem(Items.GOLD_INGOT) == ingots, "inventory mismatch for " + expected);
+        for (int i = 0; i < items.getContainerSize(); i++) {
+            var stack = items.getItem(i);
+            check(i == slot ? stack.is(item) && stack.getCount() == count : stack.isEmpty(),
+                    "inventory mismatch for " + expected + " in slot " + i);
+        }
     }
 }
