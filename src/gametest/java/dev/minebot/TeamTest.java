@@ -160,6 +160,7 @@ public final class TeamTest {
         test.assertTrue(nova.held() && miner.held(), "Stop missed a joining companion");
         command("MB-Team {rename TeamMiner}", 1);
         command("MB-Nova {rename TeamNova}", 1);
+        owner.fixture.awaitProfiles();
         owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(ore));
         int messages = guest.messages;
         command("TeamNova,TeamMiner,teamnova" + ORDER, 1);
@@ -285,6 +286,7 @@ public final class TeamTest {
                 && owner.literals.stream().anyMatch(s -> s.contains("could not be saved")), "Profile failure retirement"))
                 .thenExecuteAfter(3, () -> {
             test.assertTrue(owner.literals.size() == 2 && owner.literals.getFirst().contains("Saving profile")
+                    && owner.literals.stream().noneMatch(s -> s.contains("NewNova"))
                     && owner.literals.getLast().contains("Profiles are disabled")
                     && !owner.literals.getLast().contains("profiles.json"), "Write receipts " + owner.literals);
             test.assertTrue(guest.literals.isEmpty(), "Disclosed a profile failure");

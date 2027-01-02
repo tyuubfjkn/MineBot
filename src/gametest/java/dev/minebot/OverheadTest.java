@@ -11,8 +11,10 @@ import io.netty.channel.embedded.EmbeddedChannel;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -35,6 +37,7 @@ import net.minecraft.network.protocol.game.ClientboundRemoveEntitiesPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
 import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
+import net.minecraft.server.level.ChunkTrackingView;
 import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.CommonListenerCookie;
@@ -44,6 +47,7 @@ import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.scores.Team;
 
 public final class OverheadTest {
     private static final BotId ID = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000079"));
@@ -55,9 +59,11 @@ public final class OverheadTest {
         final Set<Integer> labels = new HashSet<>();
         final List<String> literals = new ArrayList<>();
         final List<ClientboundPlayerInfoUpdatePacket.Entry> additions = new ArrayList<>();
+        final Map<UUID, String> tab = new HashMap<>();
         String text = "", message = "";
         Vec3 position;
         int spawns, updates, messages;
+        int watched = -1, watchedPackets;
 
         Viewer(GameTestHelper test, BlockPos at, String name) throws ReflectiveOperationException {
             super(PacketFlow.SERVERBOUND);
@@ -77,8 +83,15 @@ public final class OverheadTest {
         @Override public <T extends PacketListener> void setupInboundProtocol(ProtocolInfo<T> info, T listener) {}
 
         @Override public void send(Packet<?> packet, ChannelFutureListener listener, boolean flush) {
+            // Count metadata even after removal, when the simulated client would discard it.
+            if (packet instanceof ClientboundSetEntityDataPacket data && data.id() == watched) watchedPackets++;
             if (packet instanceof ClientboundPlayerInfoUpdatePacket update) {
                 additions.addAll(update.newEntries());
+                if (update.actions().contains(ClientboundPlayerInfoUpdatePacket.Action.UPDATE_DISPLAY_NAME))
+                    for (var entry : update.entries()) {
+                        var value = entry.displayName();
+                        tab.put(entry.profileId(), value == null ? null : value.getString());
+                    }
             } else if (packet instanceof ClientboundAddEntityPacket add
                     && "minecraft:text_display".equals(BuiltInRegistries.ENTITY_TYPE.getKey(add.getType()).toString())) {
                 labels.add(add.getId());
@@ -160,7 +173,9 @@ public final class OverheadTest {
             test.assertValueEqual(owner.spawns, 1, "Respawned on movement");
             test.assertValueEqual(owner.position.z, bot.getZ(), "Stale movement");
             test.assertTrue(owner.position.y > bot.getY() + bot.getBbHeight(), "Covered bot");
-            test.assertValueEqual(visitor.text, "HP 15.5/20 · Food 14/20\nMining iron 0/3", "Public data");
+            String mining = "MB-Guide\nHP 15.5/20 · Food 14/20\nMining iron 0/3";
+            test.assertValueEqual(owner.text, mining, "Owner name, vitals and task");
+            test.assertValueEqual(visitor.text, mining, "Visitor name, vitals and task");
             int received = visitor.messages;
             test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Guide {status}"), 1, "Owner status");
             test.assertValueEqual(visitor.messages, received, "Visitor messages during owner status");
@@ -184,10 +199,128 @@ public final class OverheadTest {
             test.assertValueEqual(visitor.labels, Set.of(original), "Wrong display after wall removed");
             test.assertValueEqual(visitor.text, owner.text, "Missing full metadata on reappearance");
             test.assertValueEqual(owner.updates, 3, "Redundant metadata");
-            manager.leave(ID);
-            test.assertTrue(owner.labels.isEmpty() && visitor.labels.isEmpty(), "Stale display after leave");
-            owner.fixture.joinActive(ID);
-        }).thenWaitUntil(() -> tracked(test, manager, owner, visitor)).thenExecuteAfter(2, () -> {
+            visibility(test, manager, owner, visitor, original);
+            rename(test, manager, owner, visitor, original);
+            rejoin(test, manager, owner, visitor, original);
+        });
+    }
+
+    private static void rename(GameTestHelper test, SessionManager manager, Viewer owner, Viewer visitor, int id) {
+        var body = manager.body(ID).orElseThrow();
+        var profile = body.getGameProfile();
+        var inventory = body.getInventory();
+        var actual = body.getUUID();
+        var human = owner.player.getUUID();
+        test.assertValueEqual(visitor.tab.get(actual), "MB-Guide", "Missing initial Tab name");
+        for (String alias : List.of("Pilot", "Captain", "MB-Guide")) {
+            String action = alias.equals("MB-Guide") ? "resetname" : "rename " + alias;
+            String selector = owner.tab.get(actual);
+            test.assertValueEqual(AiCommand.dispatch(owner.player, selector + " {" + action + "}"), 1, owner.message);
+            owner.fixture.awaitProfiles();
+            manager.updateDisplays();
+            test.assertTrue(manager.body(ID).orElseThrow() == body && body.getGameProfile() == profile
+                    && body.getInventory() == inventory && body.getScoreboardName().equals("MB-Guide"), "Replaced body");
+            test.assertValueEqual(body.getDisplayName().getString(), alias, "Vanilla system name");
+            for (var viewer : List.of(owner, visitor)) {
+                test.assertValueEqual(viewer.tab.get(actual), alias, "Wrong Tab entry");
+                test.assertTrue(viewer.tab.get(human) == null, "Modified the human's Tab entry");
+                expect(test, viewer, id, true, alias + "\nHP 15.5/20 · Food 14/20\nStopped", "Renamed");
+            }
+        }
+    }
+
+    private static void visibility(GameTestHelper test, SessionManager manager, Viewer owner, Viewer visitor, int id) {
+        var bot = manager.body(ID).orElseThrow();
+        var chunks = bot.level().getChunkSource();
+        var view = visitor.player.getChunkTrackingView();
+        int spawns = visitor.spawns;
+        visitor.watched = id;
+        // Exercise the actual tracker and Fabric STOP_TRACKING without travelling to new chunks.
+        try {
+            visitor.player.setChunkTrackingView(ChunkTrackingView.EMPTY);
+            chunks.move(visitor.player);
+            test.assertFalse(PlayerLookup.tracking(bot).contains(visitor.player), "Still tracking the body");
+            test.assertTrue(visitor.labels.isEmpty(), "No immediate cleanup on tracking loss");
+            bot.setHealth(5);
+            manager.updateDisplays();
+            test.assertValueEqual(owner.text, "MB-Guide\nHP 5/20 · Food 14/20\nLow HP", "Owner health change");
+            test.assertValueEqual(visitor.spawns, spawns, "Untracked respawn");
+            test.assertValueEqual(visitor.watchedPackets, 0, "Untracked update");
+        } finally {
+            visitor.player.setChunkTrackingView(view);
+            chunks.move(visitor.player);
+        }
+        tracked(test, manager, owner, visitor);
+        manager.updateDisplays();
+        test.assertValueEqual(visitor.spawns, spawns + 1, "Late tracking spawn");
+        test.assertValueEqual(visitor.labels, Set.of(id), "Late tracking identity");
+        test.assertValueEqual(visitor.text, owner.text, "Late viewer missed current health");
+        test.assertValueEqual(owner.spawns, 1, "Retracking disturbed owner");
+        bot.setHealth(15.5F);
+        manager.updateDisplays();
+
+        var board = test.getLevel().getServer().getScoreboard();
+        test.assertTrue(bot.getTeam() == null && owner.player.getTeam() == null && visitor.player.getTeam() == null,
+                "Unexpected server team");
+        test.assertTrue(board.getPlayerTeam("mbqa_allies") == null && board.getPlayerTeam("mbqa_others") == null,
+                "Fixture team names in use");
+        var allies = board.addPlayerTeam("mbqa_allies");
+        var others = board.addPlayerTeam("mbqa_others");
+        String account = bot.getScoreboardName();
+        String stopped = "MB-Guide\nHP 15.5/20 · Food 14/20\nStopped";
+        try {
+            board.addPlayerToTeam(owner.player.getScoreboardName(), allies);
+            board.addPlayerToTeam(visitor.player.getScoreboardName(), others);
+            board.addPlayerToTeam(account, allies);
+            allies.setAllowFriendlyFire(false);
+            allies.setCollisionRule(Team.CollisionRule.NEVER);
+            allies.setSeeFriendlyInvisibles(true);
+            for (var rule : List.of(Team.Visibility.HIDE_FOR_OTHER_TEAMS, Team.Visibility.HIDE_FOR_OWN_TEAM,
+                    Team.Visibility.NEVER, Team.Visibility.ALWAYS)) {
+                allies.setNameTagVisibility(rule);
+                manager.updateDisplays();
+                boolean supported = WorldTestTypes.NATIVE_NAME_DISTANCE;
+                expect(test, owner, id, supported && (rule == Team.Visibility.ALWAYS
+                        || rule == Team.Visibility.HIDE_FOR_OTHER_TEAMS), stopped, "Owner " + rule);
+                expect(test, visitor, id, supported && (rule == Team.Visibility.ALWAYS
+                        || rule == Team.Visibility.HIDE_FOR_OWN_TEAM), stopped, "Visitor " + rule);
+                test.assertTrue(bot.getTeam() == allies && owner.player.getTeam() == allies
+                        && visitor.player.getTeam() == others && bot.getScoreboardName().equals(account)
+                        && allies.getNameTagVisibility() == rule && !allies.isAllowFriendlyFire()
+                        && allies.getCollisionRule() == Team.CollisionRule.NEVER, "Mutated real team " + rule);
+            }
+            bot.setInvisible(true);
+            manager.updateDisplays();
+            test.assertTrue(owner.labels.isEmpty() && visitor.labels.isEmpty(), "Invisible ally exposed");
+            bot.setInvisible(false);
+            board.removePlayerFromTeam(account, allies);
+            manager.updateDisplays();
+            expect(test, owner, id, true, stopped, "Recovered owner");
+            expect(test, visitor, id, true, stopped, "Recovered visitor");
+            bot.setInvisible(true);
+            manager.updateDisplays();
+            test.assertTrue(owner.labels.isEmpty() && visitor.labels.isEmpty(), "Invisible body exposed");
+        } finally {
+            bot.setInvisible(false);
+            board.removePlayerTeam(allies);
+            board.removePlayerTeam(others);
+        }
+        manager.updateDisplays();
+        expect(test, owner, id, true, stopped, "Visible owner");
+        expect(test, visitor, id, true, stopped, "Visible visitor");
+    }
+
+    private static void expect(GameTestHelper test, Viewer viewer, int id, boolean visible, String text, String phase) {
+        test.assertValueEqual(viewer.labels, visible ? Set.of(id) : Set.<Integer>of(), phase);
+        if (visible) test.assertValueEqual(viewer.text, text, phase + " metadata");
+    }
+
+    private static void rejoin(GameTestHelper test, SessionManager manager, Viewer owner, Viewer visitor, int original) {
+        int before = owner.spawns;
+        manager.leave(ID);
+        test.assertTrue(owner.labels.isEmpty() && visitor.labels.isEmpty(), "Stale display after leave");
+        owner.fixture.joinActive(ID);
+        test.startSequence().thenWaitUntil(() -> tracked(test, manager, owner, visitor)).thenExecuteAfter(2, () -> {
             test.assertValueEqual(owner.labels.size(), 1, "Wrong count after rejoin");
             test.assertTrue(!owner.labels.contains(original), "Old display reused across sessions");
             var next = manager.body(ID).orElseThrow();
@@ -198,7 +331,7 @@ public final class OverheadTest {
             test.assertTrue(owner.labels.isEmpty() && visitor.labels.isEmpty(), "Death cleanup");
         }).thenWaitUntil(() -> test.assertValueEqual(manager.state(ID), SessionManager.State.OFFLINE, "Death logout"))
                 .thenExecute(() -> {
-            test.assertValueEqual(owner.spawns, 2, "Recreated display on a dying body");
+            test.assertValueEqual(owner.spawns, before + 1, "Recreated display on a dying body");
         }).thenSucceed();
     }
 }

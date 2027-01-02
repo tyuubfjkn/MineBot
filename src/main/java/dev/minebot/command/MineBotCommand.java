@@ -179,8 +179,8 @@ public final class MineBotCommand {
                     if (matches.size() == 1 && manager.state(matches.getFirst().getKey()) == SessionManager.State.OFFLINE) {
                         var id = matches.getFirst().getKey();
                         if (registry.frozen(owner, id)) throw frozen();
-                        AiCommand.reportFailure(registry.renameLocal(owner, id, op.equals("rename") ? order.value() : null), feedback);
-                        return "Companion name updated. Saving profile.";
+                        var name = op.equals("rename") ? order.value() : null;
+                        return AiCommand.reportRename(registry.renameLocal(owner, id, name), name, feedback);
                     }
                 }
             }

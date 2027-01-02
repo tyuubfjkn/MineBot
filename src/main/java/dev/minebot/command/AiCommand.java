@@ -128,6 +128,14 @@ public final class AiCommand {
         });
     }
 
+    static String reportRename(CompletionStage<Void> write, String name, Consumer<String> feedback) {
+        write.whenComplete((ignored, error) -> {
+            if (error != null) feedback.accept(SAVE_FAILED);
+            else feedback.accept(name == null ? "Companion name reset." : "Companion name set to " + name + ".");
+        });
+        return "Saving profile.";
+    }
+
     static String skin(SkinService skins, BotId id, String[] words, Consumer<String> privateFailure) {
         return switch (words[1]) {
             case "list" -> {
@@ -167,8 +175,7 @@ public final class AiCommand {
             case "rename", "resetname" -> {
                 boolean rename = verb.equals("rename");
                 String name = rename ? order.value() : BotRegistry.defaultName(registry.binding(owner, id));
-                reportFailure(registry.renameAsync(owner, id, rename ? name : null), privateFailure);
-                yield "Companion name set to " + name + ". Saving profile.";
+                yield reportRename(registry.renameAsync(owner, id, rename ? name : null), name, privateFailure);
             }
             case "mine" -> {
                 var step = new Step("mine_iron", "pointed", Integer.parseInt(order.value()));

@@ -109,6 +109,7 @@ public final class TripTest {
         slot = manager.task(ID).orElseThrow();
         bot = manager.body(ID).orElseThrow();
         test.assertValueEqual(AiCommand.dispatch(owner.player, "MB-Scout {rename MineBot}"), 1, owner.message);
+        owner.fixture.awaitProfiles();
         test.assertValueEqual(AiCommand.dispatch(visitor.player, "MineBot {stop}"), 0, "Visitor took control");
         // Count and fail closed on HTTP(S) attempts for this exclusive headless test only.
         var apiCalls = new AtomicInteger();

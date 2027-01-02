@@ -40,14 +40,14 @@ public final class OverheadStatus {
     public OverheadStatus(SessionManager sessions) { this.sessions = sessions; }
 
     public void tick(BotId id, ServerPlayer bot, TaskSlot slot) {
+        var name = CompanionName.sync(bot);
         if (!enabled) return;
         var task = slot.outcome();
         if (task.state() != Outcome.State.RUNNING && slot.pending().isPresent()) task = THINKING;
-        update(id, Vitals.read(bot), task, sessions.guard().alert(id).name());
+        update(id, name, Vitals.read(bot), task, sessions.guard().alert(id).name());
     }
 
-    public void update(BotId id, Vitals vitals, Outcome task, String alert) {
-        if (!enabled) return;
+    private void update(BotId id, String name, Vitals vitals, Outcome task, String alert) {
         var bot = sessions.body(id).orElse(null);
         if (bot == null || !bot.isAlive()) {
             remove(id);
@@ -59,13 +59,13 @@ public final class OverheadStatus {
             label = new Label(bot);
             labels.put(id, label);
         }
-        if (label.due(vitals, task, alert)) {
+        if (label.due(name, vitals, task, alert)) {
             var slot = sessions.task(id).orElseThrow();
             var text = StatusText.render(vitals, task, StatusText.total(slot), alert).supplies(sessions.notice(id));
             int missing = slot.pause().map(p -> p.gaps().getOrDefault(Needs.Kind.COBBLESTONE, 0)).orElse(0);
             if (!text.urgent() && missing > 0)
                 text = new StatusText(text.vitals(), "Need " + missing + " cobblestone", false);
-            label.refresh(text);
+            label.refresh(name, text);
         }
         label.sync();
     }
@@ -86,6 +86,7 @@ public final class OverheadStatus {
         final Display.TextDisplay entity;
         final Map<ServerPlayer, ServerGamePacketListenerImpl> viewers = new IdentityHashMap<>();
         private StatusText text;
+        private String alias;
         private String lastAlert;
         private Outcome.State lastState;
         private boolean low;
@@ -98,8 +99,8 @@ public final class OverheadStatus {
             ((DisplaySettings) entity).minebot$billboard(Display.BillboardConstraints.CENTER);
         }
 
-        boolean due(Vitals values, Outcome task, String alert) {
-            boolean urgent = low != values.lowHealth() || !alert.equals(lastAlert)
+        boolean due(String name, Vitals values, Outcome task, String alert) {
+            boolean urgent = !name.equals(alias) || low != values.lowHealth() || !alert.equals(lastAlert)
                     || lastState != task.state() && task.state() == Outcome.State.CANCELLED;
             if (!urgent && bot.tickCount - sampled < 5) return false;
             sampled = bot.tickCount;
@@ -109,12 +110,13 @@ public final class OverheadStatus {
             return true;
         }
 
-        void refresh(StatusText next) {
-            if (next.equals(text)) return;
+        void refresh(String name, StatusText next) {
+            if (name.equals(alias) && next.equals(text)) return;
+            alias = name;
             text = next;
             var activity = Component.literal(next.activity())
                     .withStyle(next.urgent() ? ChatFormatting.RED : ChatFormatting.AQUA);
-            ((DisplayText) entity).minebot$text(Component.literal(next.vitals() + "\n").append(activity));
+            ((DisplayText) entity).minebot$text(Component.literal(name + "\n" + next.vitals() + "\n").append(activity));
         }
 
         void hide(ServerGamePacketListenerImpl connection) {
@@ -127,6 +129,18 @@ public final class OverheadStatus {
                     || CarpetBody.fake(viewer) || !viewer.connection.isAcceptingMessages()
                     || viewer.distanceToSqr(bot) > 16 * 16 || bot.isInvisible() || bot.isInvisibleTo(viewer))
                 return false;
+            if (!CompanionName.visible(bot)) return false;
+            var team = bot.getTeam();
+            if (team != null) {
+                var other = viewer.getTeam();
+                boolean shown = switch (team.getNameTagVisibility()) {
+                    case ALWAYS -> true;
+                    case NEVER -> false;
+                    case HIDE_FOR_OTHER_TEAMS -> other == null || team.isAlliedTo(other);
+                    case HIDE_FOR_OWN_TEAM -> other == null || !team.isAlliedTo(other);
+                };
+                if (!shown) return false;
+            }
             var eye = viewer.getEyePosition();
             return WorldWatch.loaded(bot.level(), new AABB(eye, anchor)) && viewer.hasLineOfSight(bot)
                     && bot.level().clip(new ClipContext(eye, anchor, ClipContext.Block.COLLIDER,

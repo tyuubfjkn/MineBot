@@ -717,7 +717,8 @@ public final class SessionManager {
                 pending.getOrDefault(id, CompletableFuture.completedFuture(null)), io, nonce);
         BooleanSupplier current = () -> session.state == State.JOINING && !session.restore.died()
                 && authorized(session) && respawns.current(binding, nonce);
-        session.attempt = new CarpetBody(server, binding, session.restore, current);
+        session.attempt = new CarpetBody(server, binding, session.restore, current,
+                () -> registry().displayName(binding.owner(), id));
         session.attempt.spawn(id, skins).whenCompleteAsync((body, error) -> {
             if (sessions.get(id) != session) return;
             if (error == null && current.getAsBoolean() && session.attempt.owns(body) && body.isAlive()) {
@@ -806,7 +807,7 @@ public final class SessionManager {
     public void updateDisplays() {
         requireThread();
         for (Session session : sessions.values())
-            if (session.state == State.ONLINE && !session.restore.died())
+            if (session.state == State.ONLINE && !session.restore.died() && session.attempt.owns(session.player))
                 overhead.tick(session.binding.id(), session.player, session.task);
     }
 

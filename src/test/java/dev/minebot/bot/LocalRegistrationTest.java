@@ -271,7 +271,7 @@ class LocalRegistrationTest {
         try (var profiles = ProfileStore.open(world)) {
             var registry = registry(file, profiles);
             assertEquals(List.of(id), registry.resolve(owner, "小星"));
-            registry.rename(owner, id, null);
+            registry.renameAsync(owner, id, null).toCompletableFuture().join();
             assertEquals("MineBot", registry.displayName(owner, id));
         }
         assertEquals(file, open("MineBot"));
@@ -435,8 +435,9 @@ class LocalRegistrationTest {
             var first = registry.resolve(owner, "MineBot").getFirst();
             registry.rename(owner, first, "Ｎｏｖａ");
             assertThrows(IllegalArgumentException.class, () -> registry.addLocal(owner));
+            profiles.flush().join();
             assertEquals(List.of(first), registry.resolve(owner, "Nova"));
-            registry.rename(owner, first, null);
+            registry.renameAsync(owner, first, null).toCompletableFuture().join();
             assertThrows(IllegalArgumentException.class, () -> registry.addLocal(UUID.randomUUID()));
             var orphan = Files.writeString(file.resolveSibling(UUID.randomUUID() + ".state"), "foreign");
             assertThrows(CompletionException.class, () -> registry.addLocal(owner).toCompletableFuture().join());

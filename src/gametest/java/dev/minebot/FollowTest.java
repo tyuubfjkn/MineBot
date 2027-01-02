@@ -416,6 +416,7 @@ public final class FollowTest {
             test.assertTrue(travelled > 3.2, "Fell behind walking pace, moved " + travelled);
             var ticket = slot.active().orElseThrow();
             command(test, "rename Hiker");
+            owner.fixture.awaitProfiles();
             name = "Hiker";
             command(test, "status");
             test.assertTrue(slot.isCurrent(ticket), "Rename or status replaced movement");

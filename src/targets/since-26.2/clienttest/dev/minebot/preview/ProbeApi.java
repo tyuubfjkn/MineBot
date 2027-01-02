@@ -19,6 +19,15 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 final class ProbeApi {
     private ProbeApi() {}
 
+    static String tabName(Minecraft mc, net.minecraft.client.multiplayer.PlayerInfo info) {
+        return mc.gui.hud.getTabList().getNameForDisplay(info).getString();
+    }
+
+    static boolean nativeTag(net.minecraft.client.player.AbstractClientPlayer player, boolean managed) {
+        double distance = player.getAttributeValue(net.minecraft.world.entity.ai.attributes.Attributes.NAME_TAG_DISTANCE);
+        return player.getTeam() == null && (managed ? distance == 0 : distance > 0);
+    }
+
     static Skeleton skeleton(ServerLevel level) { return EntityTypes.SKELETON.create(level, EntitySpawnReason.EVENT); }
     static Arrow arrow(ServerLevel level) { return EntityTypes.ARROW.create(level, EntitySpawnReason.EVENT); }
     static LevelSettings settings(String name, boolean cheats) { return ProbeWorld.settings(name, cheats); }

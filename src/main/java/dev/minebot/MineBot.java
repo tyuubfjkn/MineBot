@@ -7,6 +7,7 @@ import dev.minebot.command.MineBotCommand;
 import dev.minebot.command.Order;
 import java.util.function.Consumer;
 import dev.minebot.compat.FabricHooks;
+import dev.minebot.display.CompanionName;
 import dev.minebot.panel.PanelServer;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -72,9 +73,14 @@ public final class MineBot implements ModInitializer {
                 .ifPresent(manager -> manager.watch().unload(level, chunk.getPos())));
         FabricHooks.onUnload((server, level) -> sessions(server)
                 .ifPresent(manager -> manager.watch().unload(level, null)));
+        EntityTrackingEvents.START_TRACKING.register((entity, viewer) -> {
+            if (entity instanceof ServerPlayer body) CompanionName.tracking(body, viewer, true);
+        });
         EntityTrackingEvents.STOP_TRACKING.register((entity, viewer) -> {
-            if (entity instanceof ServerPlayer body)
+            if (entity instanceof ServerPlayer body) {
+                CompanionName.tracking(body, viewer, false);
                 sessions(viewer.level().getServer()).ifPresent(manager -> manager.onStopTracking(body, viewer));
+            }
         });
         ServerLivingEntityEvents.ALLOW_DAMAGE.register((entity, source, amount) -> {
             // Thorns attributes damage to the wearer even while idle or stopped.

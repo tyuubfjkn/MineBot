@@ -257,6 +257,7 @@ public final class DelayedPlanTest {
         var original = slot.pending().orElseThrow();
         refusedReplacements();
         command("rename Rivet", 1);
+        owner.fixture.awaitProfiles();
         name = "Rivet";
         command("Why did you stop?", 1);
         test.assertTrue(owner.message.contains("waiting"), owner.message);

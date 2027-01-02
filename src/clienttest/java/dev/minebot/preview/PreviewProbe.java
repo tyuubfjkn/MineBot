@@ -597,7 +597,7 @@ public final class PreviewProbe implements ClientModInitializer {
             }
             case RECOVER -> {
                 check(b == null, "renaming alone joined the companion");
-                if (replies.contains("Saving profile.")) {
+                if (replies.contains("Companion name set to Orion.")) {
                     secondAlias = "Orion";
                     command(mc, "bot join " + secondAlias, Phase.RECOVER_JOIN);
                 }
@@ -931,19 +931,30 @@ public final class PreviewProbe implements ClientModInitializer {
                 && !b.moving && saved.distanceTo(b.pos) < 0.1, "restore mismatch " + b);
     }
 
-    private static boolean visible(Minecraft mc, Bot bot, String expected) {
-        if (mc.level.players().stream().noneMatch(p -> p.getUUID().equals(bot.id))) return false;
+    private boolean visible(Minecraft mc, Bot bot, String expected) {
+        var player = mc.level.players().stream().filter(p -> p.getUUID().equals(bot.id)).findFirst().orElse(null);
+        if (player == null || !ProbeApi.nativeTag(player, true)) return false;
+        String alias = natural || phase == Phase.JOIN || phase == Phase.FOLLOW ? "MineBot"
+                : bot.id.equals(identity) ? "Atlas" : secondAlias;
+        var info = mc.getConnection().getPlayerInfo(bot.id);
+        if (info == null || !alias.equals(ProbeApi.tabName(mc, info))) return false;
+        var attachment = player.getAttachments().getNullable(net.minecraft.world.entity.EntityAttachment.NAME_TAG,
+                0, player.getYRot());
+        if (attachment == null) return false;
+        var anchor = player.position().add(attachment).add(0, 0.6, 0);
+        String text = null;
         for (var entity : mc.level.entitiesForRendering()) {
             if (!(entity instanceof Display.TextDisplay label) || label.textRenderState() == null
-                    || label.position().distanceTo(bot.pos) > 5) continue;
-            String text = label.textRenderState().text().getString();
-            if (text.contains("HP ") && text.contains("Food ") && text.contains("\n")
-                    && text.contains(expected)) {
-                log("client overhead " + text.replace('\n', '/'));
-                return true;
-            }
+                    || label.position().distanceTo(anchor) > 0.85) continue;
+            if (text != null) return false;
+            text = label.textRenderState().text().getString();
         }
-        return false;
+        if (text == null) return false;
+        var lines = text.split("\n", -1);
+        if (lines.length != 3 || !lines[0].equals(alias) || !lines[1].startsWith("HP ")
+                || !lines[1].contains("Food ") || !lines[2].contains(expected)) return false;
+        log("client overhead " + text.replace('\n', '/'));
+        return true;
     }
 
     // Server thread. Spawn a real arrow above the host. Vanilla physics resolves the collision next tick.

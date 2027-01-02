@@ -20,6 +20,18 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 final class ProbeApi {
     private ProbeApi() {}
 
+    static String tabName(Minecraft mc, net.minecraft.client.multiplayer.PlayerInfo info) {
+        return mc.gui.getTabList().getNameForDisplay(info).getString();
+    }
+
+    static boolean nativeTag(net.minecraft.client.player.AbstractClientPlayer player, boolean managed) {
+        var team = player.getTeam();
+        if (!managed) return team == null;
+        return team != null && team.getPlayers().contains(player.getGameProfile().name())
+                && team.getNameTagVisibility() == net.minecraft.world.scores.Team.Visibility.NEVER
+                && team.getCollisionRule() == net.minecraft.world.scores.Team.CollisionRule.ALWAYS;
+    }
+
     static Skeleton skeleton(ServerLevel level) { return EntityType.SKELETON.create(level, EntitySpawnReason.EVENT); }
     static Arrow arrow(ServerLevel level) { return EntityType.ARROW.create(level, EntitySpawnReason.EVENT); }
     static LevelSettings settings(String name, boolean cheats) { return ProbeWorld.settings(name, cheats); }

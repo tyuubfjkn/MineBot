@@ -7,6 +7,8 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 
 final class WorldTestTypes {
+    static final boolean NATIVE_NAME_DISTANCE = false;
+
     private WorldTestTypes() {}
 
     static EntityType<Zombie> zombie() { return EntityType.ZOMBIE; }

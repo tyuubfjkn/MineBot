@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
@@ -13,6 +14,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
+import java.util.regex.Pattern;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
@@ -20,12 +22,17 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Display;
+import net.minecraft.world.entity.EntityAttachment;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.levelgen.WorldOptions;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
+import net.minecraft.world.level.storage.LevelData;
 import net.minecraft.world.level.storage.LevelResource;
 
 /** Opt-in chat completion and command packet checks on a private, disposable survival connection. */
@@ -52,6 +59,15 @@ public final class CommandProbe implements ClientModInitializer {
     private long commandsBefore; // Server thread only.
     private Object followTicket; // Server thread only.
 
+    private static final Pattern INTERNAL = Pattern.compile("MB-[0-9a-f]{13}");
+    private record Body(UUID uuid, String profile, AbstractClientPlayer entity) {}
+    private Body atlas, stop;
+    private String ownerName;
+    private final List<String> system = new ArrayList<>();
+    private boolean rawName;
+    private int stable;
+    private String mismatch = "";
+
     @Override
     public void onInitializeClient() {
         if (!"tab".equals(System.getProperty("minebot.probe"))) return;
@@ -62,7 +78,9 @@ public final class CommandProbe implements ClientModInitializer {
             if (target == null) return;
             String text = message.getString();
             if (text.contains(CANARY)) echoedCanary = true;
+            rawName |= INTERNAL.matcher(text).find();
             if (overlay) return;
+            system.add(text);
             if (sent) replies += "\n" + text;
             if (migrationHints >= 0 && text.contains("/minebot bot status")) migrationHints++;
         });
@@ -102,7 +120,8 @@ public final class CommandProbe implements ClientModInitializer {
         String result = "TAB_PROBE_PASS tab";
         try {
             check(!echoedCanary, "setup input echoed in game feedback");
-            check(System.nanoTime() - started < (target == null ? 180L : 20L) * 1_000_000_000, "timeout");
+            check(!rawName, "internal account in game feedback");
+            check(System.nanoTime() - started < (target == null ? 180L : 20L) * 1_000_000_000, "timeout " + mismatch);
             if (world == null) {
                 if (ProbeApi.screen(mc) instanceof TitleScreen && !ProbeApi.hasOverlay(mc) && mc.isGameLoadFinished())
                     create(mc);
@@ -139,6 +158,7 @@ public final class CommandProbe implements ClientModInitializer {
     }
 
     private void suite(Minecraft mc, String host) {
+        ownerName = host;
         server("host", () -> host());
         tab(mc, "", EMPTY);
         tab(mc, "ta");
@@ -163,8 +183,14 @@ public final class CommandProbe implements ClientModInitializer {
         send(mc, "admin limit " + host + " 2", "Registered 0 / 2");
         send(mc, "bot create Atlas", "Atlas registered and queued");
         steps.add(new Step("Atlas online", () -> mc.level.players().size() == 2));
+        bind(mc, true);
+        names(mc, "Atlas", null);
+        event("multiplayer.player.joined", "Atlas");
         send(mc, "bot create stop", "stop registered and queued");
         steps.add(new Step("stop online", () -> mc.level.players().size() == 3));
+        bind(mc, false);
+        names(mc, "Atlas", "stop");
+        event("multiplayer.player.joined", "stop");
 
         tab(mc, "", FULL);
         tab(mc, "ta", "talk");
@@ -236,6 +262,10 @@ public final class CommandProbe implements ClientModInitializer {
         server("invalid orders", () -> check(activeFollow() == followTicket, "follow task replaced"));
 
         send(mc, "bot rename Atlas " + host, "Companion name set to " + host);
+        names(mc, host, "stop");
+        // A renamed companion's registered name remains reserved.
+        send(mc, "bot rename stop Atlas", "Unknown or unavailable companion");
+        names(mc, host, "stop");
         tab(mc, "bot status ", host, "stop", "all");
         tab(mc, "admin limit ", host);
         send(mc, "admin limit " + host + " 4", "Registered 2 / 4");
@@ -244,15 +274,161 @@ public final class CommandProbe implements ClientModInitializer {
         tab(mc, "bot cr", "create");
         send(mc, "bot status " + host, host + " is online");
         send(mc, "bot resetname " + host, "Companion name set to Atlas");
+        names(mc, "Atlas", "stop");
         send(mc, "bot status Atlas", "Idle");
         send(mc, "command stop Atlas,stop", "Atlas is online and stopped", "stop is online and stopped");
         send(mc, "command follow stop", "stop is online and running follow");
         send(mc, "stop all", "Atlas is online and stopped", "stop is online and stopped");
+
+        send(mc, "bot rename stop Nova", "Companion name set to Nova");
+        names(mc, "Atlas", "Nova");
+        send(mc, "bot rename Atlas nOvA", "Unknown or unavailable companion");
+        tab(mc, "bot status ", "Atlas", "Nova", "all");
+        send(mc, "bot status stop", "Unknown or unavailable companion");
+        send(mc, "bot status Nova", "Nova is online");
+        names(mc, "Atlas", "Nova");
+
+        steps.add(new Step("begin death messages", () -> {
+            system.clear();
+            return true;
+        }));
+        server("kill second by UUID", () -> {
+            var hostPlayer = host();
+            var bot = target.getPlayerList().getPlayer(stop.uuid);
+            check(bot != null && bot != hostPlayer && bot.getGameProfile().name().equals(stop.profile),
+                    "second identity");
+            // Keep the new body in sight of the stationary owner in the private flat world.
+            var level = hostPlayer.level();
+            var point = hostPlayer.blockPosition().north(6);
+            hostPlayer.setRespawnPosition(new ServerPlayer.RespawnConfig(
+                    LevelData.RespawnData.of(level.dimension(), point, 0, 0), true), false);
+            check(bot.hurtServer(level, level.damageSources().genericKill(), Float.MAX_VALUE), "kill rejected");
+        });
+        event("death.attack.genericKill", "Nova");
+        event("multiplayer.player.left", "Nova");
+        event("multiplayer.player.joined", "Nova");
+        steps.add(new Step("respawn notice", () -> system.stream()
+                .anyMatch(text -> text.startsWith("Nova · respawned "))));
+        bind(mc, false);
+        names(mc, "Atlas", "Nova");
+        send(mc, "bot resetname Nova", "Companion name set to stop");
+        names(mc, "Atlas", "stop");
         send(mc, "bot leave stop", "leave requested");
         steps.add(new Step("stop offline", () -> mc.level.players().size() == 2));
+        event("multiplayer.player.left", "stop");
+        names(mc, "Atlas", null);
         tab(mc, "talk ", "Atlas", "all");
         tab(mc, "bot status ", "Atlas", "stop", "all");
+
+        // The first UUID now reuses the second UUID's released alias.
+        send(mc, "bot rename Atlas Nova", "Companion name set to Nova");
+        names(mc, "Nova", null);
+        tab(mc, "talk ", "Nova", "all");
+        send(mc, "bot leave Nova", "Nova is leaving");
+        event("multiplayer.player.left", "Nova");
+        names(mc, null, null);
+        send(mc, "bot join Nova", "Nova is joining");
+        event("multiplayer.player.joined", "Nova");
+        bind(mc, true);
+        names(mc, "Nova", null);
+        send(mc, "bot status Nova", "Nova is online");
         server("free command metrics", this::inspect);
+    }
+
+    // Bind by admission order, never by the displayed name under test.
+    private void bind(Minecraft mc, boolean first) {
+        steps.add(new Step(first ? "identify first" : "identify second", () -> {
+            Body previous = first ? atlas : stop;
+            var others = mc.level.players().stream().filter(p -> !p.getUUID().equals(owner)
+                    && (first || !p.getUUID().equals(atlas.uuid))).toList();
+            if (others.size() != 1) return false;
+            var player = others.getFirst();
+            var body = new Body(player.getUUID(), player.getGameProfile().name(), player);
+            check(INTERNAL.matcher(body.profile).matches(), "changed account");
+            if (previous != null) {
+                if (previous.entity == player) return false;
+                check(previous.uuid.equals(body.uuid) && previous.profile.equals(body.profile), "rejoin identity");
+            }
+            if (first) atlas = body;
+            else stop = body;
+            return true;
+        }));
+    }
+
+    private void event(String key, String alias) {
+        String expected = Component.translatable(key, Component.literal(alias)).getString();
+        steps.add(new Step(key + " " + alias, () -> system.contains(expected)));
+    }
+
+    private void names(Minecraft mc, String first, String second) {
+        steps.add(new Step("names " + first + "/" + second, () -> {
+            mismatch = inspect(mc, first, second);
+            if (!mismatch.isEmpty()) stable = 0;
+            else if (++stable >= 3) {
+                stable = 0;
+                System.out.println("TAB_NAMES_PASS " + first + "/" + second);
+                return true;
+            }
+            return false;
+        }));
+        // The legacy client fallback must never change the server scoreboard.
+        server("real teams", () -> {
+            host();
+            for (var player : target.getPlayerList().getPlayers())
+                check(player.getTeam() == null, "server team mutated");
+        });
+    }
+
+    private String inspect(Minecraft mc, String first, String second) {
+        var labels = new ArrayList<Display.TextDisplay>();
+        for (var e : mc.level.entitiesForRendering()) if (e instanceof Display.TextDisplay d) labels.add(d);
+        int expected = (first == null ? 0 : 1) + (second == null ? 0 : 1);
+        if (labels.size() != expected) return "missing or stale display";
+        if (mc.level.players().size() != expected + 1
+                || mc.getConnection().getListedOnlinePlayers().size() != expected + 1) return "roster";
+        if (!mc.player.getUUID().equals(owner) || !mc.player.getGameProfile().name().equals(ownerName)
+                || !ProbeApi.nativeTag(mc.player, false)
+                || !tabName(mc, mc.player, ownerName)) return "host changed";
+        String issue = inspectBody(mc, atlas, first, labels);
+        if (!issue.isEmpty()) return "first " + issue;
+        issue = inspectBody(mc, stop, second, labels);
+        return issue.isEmpty() ? "" : "second " + issue;
+    }
+
+    private static boolean tabName(Minecraft mc, AbstractClientPlayer player, String alias) {
+        var info = mc.getConnection().getPlayerInfo(player.getUUID());
+        return info != null && info.getProfile().id().equals(player.getUUID())
+                && info.getProfile().name().equals(player.getGameProfile().name())
+                && mc.getConnection().getListedOnlinePlayers().contains(info)
+                && alias.equals(ProbeApi.tabName(mc, info));
+    }
+
+    private static String inspectBody(Minecraft mc, Body body, String alias, List<Display.TextDisplay> labels) {
+        if (body == null) return alias == null ? "" : "missing binding";
+        if (alias == null) {
+            return mc.getConnection().getPlayerInfo(body.uuid) == null
+                    && mc.level.getScoreboard().getPlayersTeam(body.profile) == null
+                    && mc.level.players().stream().noneMatch(p -> p.getUUID().equals(body.uuid)) ? "" : "stale player";
+        }
+        var p = body.entity;
+        if (mc.level.players().stream().noneMatch(found -> found == p) || p.isRemoved() || !p.getUUID().equals(body.uuid)
+                || !p.getGameProfile().name().equals(body.profile)) return "body replaced";
+        if (!tabName(mc, p, alias)) return "Tab";
+        if (!ProbeApi.nativeTag(p, true)) return "native tag";
+        var attachment = p.getAttachments().getNullable(EntityAttachment.NAME_TAG, 0, p.getYRot());
+        if (attachment == null) return "missing head anchor";
+        var anchor = p.position().add(attachment).add(0, 0.6, 0);
+        var atHead = labels.stream().filter(label -> label.position().distanceTo(anchor) < 0.24).toList();
+        if (atHead.size() != 1) return "misplaced or duplicate";
+        var label = atHead.getFirst();
+        labels.remove(label); // One display can never satisfy two different players.
+        var state = label.textRenderState();
+        if (state == null) return "label metadata";
+        String text = state.text().getString();
+        String[] lines = text.split("\n", -1);
+        return lines.length == 3 && lines[0].equals(alias) && lines[1].startsWith("HP ")
+                && lines[1].contains("Food ") && !lines[2].isBlank() && !INTERNAL.matcher(text).find()
+                ? "" : "label content";
     }
 
     private void send(Minecraft mc, String tail, String... expected) {
@@ -263,6 +439,7 @@ public final class CommandProbe implements ClientModInitializer {
         steps.add(new Step(label + " #" + steps.size(), () -> {
             if (!sent) {
                 replies = "";
+                system.clear(); // Only messages from this operation may satisfy its lifecycle checks.
                 sent = true;
                 mc.getConnection().sendCommand(command);
             }

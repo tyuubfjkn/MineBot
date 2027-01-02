@@ -10,6 +10,7 @@ import dev.minebot.bot.SurvivalRestore;
 import dev.minebot.bot.RespawnCoordinator.Retry;
 import dev.minebot.compat.BedSpawn;
 import dev.minebot.compat.WorldApi;
+import dev.minebot.display.CompanionName;
 import dev.minebot.skin.ProfileTextures;
 import dev.minebot.skin.SkinService;
 import dev.minebot.world.WorldWatch;
@@ -19,6 +20,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.Connection;
@@ -93,15 +95,18 @@ public final class CarpetBody {
     private final Binding binding;
     private final SurvivalRestore restore;
     private final BooleanSupplier current;
+    private final Supplier<String> displayName;
     private EntityPlayerMPFake placed;
     private static final String SAVE_FAILURE = "Cannot verify saved data. Preserve the player save and check the matching world backup.";
     private String refusal = "Join failed. Check the companion's status before retrying.";
 
-    public CarpetBody(MinecraftServer server, Binding binding, SurvivalRestore restore, BooleanSupplier current) {
+    public CarpetBody(MinecraftServer server, Binding binding, SurvivalRestore restore, BooleanSupplier current,
+                      Supplier<String> displayName) {
         this.server = server;
         this.binding = binding;
         this.restore = restore;
         this.current = current;
+        this.displayName = displayName;
     }
 
     public static boolean reserved(String name) { return NAMESPACE.matcher(name).matches(); }
@@ -282,6 +287,7 @@ public final class CarpetBody {
             pay(charge, owner, body);
             throw new Waiting("waiting for anchor receipt");
         }
+        new CompanionName(body, displayName);
         placed = body;
         restore.onJoin(body, respawn);
         server.getPlayerList().placeNewPlayer(new FakeClientConnection(PacketFlow.SERVERBOUND), body,

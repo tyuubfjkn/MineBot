@@ -95,7 +95,7 @@ final class DistributionVerifier {
                   "required":true, "package":"dev.minebot.mixin", "injectors":{"defaultRequire":1},
                   "mixins":["CachedProfiles","CachedIdentity","ListenerConnection","PlayerCommandGuard",
                             "PlayerSaveHook","PlayerRemovalHook","RespawnDisconnectHook","WorldSpawnHook","DigCancellationHook","HarvestHook","LootHook",
-                            "PickupHook","MovementHook","EquipmentBlockHook","DisplaySettings","DisplayText",
+                            "PickupHook","MovementHook","EquipmentBlockHook","DisplaySettings","DisplayText","DisplayNameHook","TabNameHook",
                             "BlockWriteHook","BlockUseHook","PlacementHook"],
                   "client":["HostPacketHook","IntegratedServerHook"]
                 }

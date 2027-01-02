@@ -109,6 +109,18 @@ final class SessionFixture implements GameTestListener {
         await("Session admission", CompletableFuture.runAsync(check, Thread::startVirtualThread));
     }
 
+    // Follow-on commands in the same fixture step require the new selector to be durable.
+    void awaitProfiles() {
+        try {
+            var data = uniqueField(SessionManager.class, manager, SessionManager.Prepared.class);
+            var profiles = uniqueField(SessionManager.Prepared.class, data, ProfileStore.class);
+            // Unlike await(), this test step continues in the same tick. Only the IO worker is needed.
+            profiles.flush().orTimeout(2, TimeUnit.SECONDS).join();
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
+        }
+    }
+
     /** Hold just the profile writer until the command has returned, then fail its real temp-file open.
      * Remove our own empty marker before this shared GameTest world can run the next fixture. */
     CompletableFuture<Void> failProfileWrite(GameTestHelper test, Runnable command) {

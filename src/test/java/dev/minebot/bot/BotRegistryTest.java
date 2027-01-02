@@ -267,7 +267,9 @@ class BotRegistryTest {
             unchanged.resultNow();
             var reset = registry.renameAsync(owner, scout, null).toCompletableFuture();
             var again = registry.renameAsync(owner, scout, null).toCompletableFuture();
-            assertEquals(List.of(scout, nova), registry.resolve(owner, "Scout,Second"));
+            assertEquals(List.of(scout, nova), registry.resolve(owner, "First,Nova"));
+            assertThrows(IllegalArgumentException.class, () -> registry.resolve(owner, "Scout"));
+            assertThrows(IllegalArgumentException.class, () -> registry.resolve(owner, "Second"));
             assertFalse(reset.isDone());
             assertFalse(again.isDone());
             assertFalse(other.isDone());
@@ -296,6 +298,7 @@ class BotRegistryTest {
             assertThrows(IllegalArgumentException.class, () -> registry.save(friend, scout, "Taken", null));
             registry.save(owner, scout, "小星", "TestSkin");
             registry.save(owner, nova, "月亮", null);
+            store.flush().join();
             assertEquals(List.of(nova, scout), registry.resolve(owner, "月亮,小星,月亮"));
             assertThrows(IllegalArgumentException.class, () -> registry.resolve(owner, "Scout"));
             assertThrows(IllegalArgumentException.class, () -> registry.resolve(owner, "小星,GuestBot"));
@@ -312,6 +315,7 @@ class BotRegistryTest {
             assertEquals(uuid(21), registry.binding(owner, scout).body());
             assertEquals("TestSkin", store.get(scout).skin());
             registry.save(owner, scout, null, null);
+            store.flush().join();
             assertEquals(List.of(scout), registry.resolve(owner, "Scout"));
         }
     }
@@ -416,6 +420,7 @@ class BotRegistryTest {
             deniedBodies.clear();
             assertThrows(IllegalArgumentException.class, () -> registry.binding(owner, nova));
             registry.save(owner, scout, "MineBot", null);
+            store.flush().join();
             assertEquals(List.of(scout), registry.resolve(owner, "MineBot"));
             deniedBodies.add(uuid(21));
             assertThrows(IllegalArgumentException.class, () -> registry.binding(owner, scout));

@@ -311,9 +311,11 @@ public final class BotRegistry {
     }
 
     public synchronized String displayName(UUID owner, BotId id) {
-        Binding b = binding(owner, id);
-        String alias = profiles.get(id).alias();
-        return alias == null ? defaultName(b) : alias;
+        Binding b = bindings.get(id);
+        if (b == null || !b.owner().equals(owner)) throw unavailable();
+        String name = verifiedName(b);
+        if (name == null) throw unavailable();
+        return name;
     }
 
     public static boolean local(Binding binding) {
@@ -488,7 +490,7 @@ public final class BotRegistry {
         Binding b = bindings.get(id);
         if (b == null || !local(b) || !b.owner().equals(owner) || quarantined.contains(id)
                 || guard.check(b, b.name()) != Verdict.VERIFIED) throw unavailable();
-        return save(b, alias, profiles.get(id).skin());
+        return save(b, alias, profiles.forEdit(id).skin());
     }
 
     /** Legacy panel shortcut, subject to the same permission and slot checks. */
@@ -505,12 +507,12 @@ public final class BotRegistry {
 
     public synchronized CompletionStage<Void> renameAsync(UUID owner, BotId id, String alias) {
         Binding b = binding(owner, id);
-        return save(b, alias, profiles.get(id).skin());
+        return save(b, alias, profiles.forEdit(id).skin());
     }
 
     public synchronized void setSkin(UUID owner, BotId id, String skin) {
         Binding b = binding(owner, id);
-        save(b, profiles.get(id).alias(), skin);
+        save(b, profiles.forEdit(id).alias(), skin);
     }
 
     private static IllegalArgumentException unavailable() {

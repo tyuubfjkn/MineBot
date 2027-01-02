@@ -26,7 +26,10 @@ public final class ProfileStore implements AutoCloseable {
     }
     private static final Profile DEFAULT = new Profile(null, null);
     private final Map<BotId, Profile> current = new HashMap<>();
-    private final Map<String, Set<BotId>> aliases = new HashMap<>();
+    // Only the atomic replacement publishes current. Edits compose against the queue instead.
+    private final Map<BotId, Profile> queued = new HashMap<>();
+    // Count every queued and committed claim, including A -> B -> A and skin-only writes.
+    private final Map<String, Map<BotId, Integer>> aliases = new HashMap<>();
     private final Set<BotId> quarantined = new HashSet<>();
     private final Path file;
     private final FileChannel lock;
@@ -191,12 +194,12 @@ public final class ProfileStore implements AutoCloseable {
 
     private void indexAlias(BotId id, String alias) {
         if (alias != null)
-            aliases.computeIfAbsent(BotRegistry.key(alias), ignored -> new HashSet<>()).add(id);
+            aliases.computeIfAbsent(BotRegistry.key(alias), ignored -> new HashMap<>()).merge(id, 1, Integer::sum);
     }
 
     synchronized boolean aliasAvailable(BotId id, String name) {
-        Set<BotId> ids = aliases.get(BotRegistry.key(name));
-        return ids == null || ids.size() == 1 && ids.contains(id);
+        var ids = aliases.get(BotRegistry.key(name));
+        return ids == null || ids.size() == 1 && ids.containsKey(id);
     }
 
     /** Bind at session activation and publish writer failure once per START_SERVER_TICK. The failed
@@ -220,7 +223,14 @@ public final class ProfileStore implements AutoCloseable {
 
     public synchronized Profile get(BotId id) {
         if (disabled(id)) throw new IllegalArgumentException("Companion profile unavailable");
-        return current.getOrDefault(id, DEFAULT);
+        var committed = current.getOrDefault(id, DEFAULT);
+        var edit = queued.get(id);
+        // SkinService must see a queued reset immediately to revoke a pending signed texture.
+        return edit == null ? committed : new Profile(committed.alias(), edit.skin(), edit.texture());
+    }
+
+    synchronized Profile forEdit(BotId id) {
+        return queued.getOrDefault(id, get(id));
     }
 
     /** Queue an already authorized appearance change. Command paths must authorize through BotRegistry. */
@@ -229,7 +239,7 @@ public final class ProfileStore implements AutoCloseable {
     }
 
     synchronized CompletionStage<Void> saveAsync(BotId id, String alias, String skin) {
-        var old = get(id);
+        var old = forEdit(id);
         return save(id, alias, skin, Objects.equals(skin, old.skin()) ? old.texture() : null);
     }
 
@@ -240,7 +250,7 @@ public final class ProfileStore implements AutoCloseable {
 
     public synchronized CompletionStage<Void> saveTextureAsync(BotId id, String skin, Texture texture) {
         if ((skin == null) != (texture == null)) throw new IllegalArgumentException("Incomplete texture");
-        return save(id, get(id).alias(), skin, texture);
+        return save(id, forEdit(id).alias(), skin, texture);
     }
 
     private CompletionStage<Void> save(BotId id, String alias, String skin, Texture texture) {
@@ -248,13 +258,14 @@ public final class ProfileStore implements AutoCloseable {
         if (failed()) throw new IllegalArgumentException("Companion profiles are disabled. Contact the server owner.");
         Objects.requireNonNull(id.value());
         if (id.value().equals(new UUID(0, 0))) throw new IllegalArgumentException("Invalid companion ID");
-        Profile old = get(id);
+        Profile old = forEdit(id);
         if (skin != null && (skin.isBlank()
                 || skin.codePoints().anyMatch(c -> Character.getType(c) == Character.SURROGATE)))
             throw new IllegalArgumentException("Invalid skin");
         var next = new Profile(alias == null ? null : BotRegistry.alias(alias), skin, texture);
         if (local != null) {
             var proposed = new HashMap<>(current);
+            proposed.putAll(queued);
             proposed.put(id, next);
             LocalRegistration.checkProfiles(local.registrations(), proposed);
         }
@@ -262,17 +273,12 @@ public final class ProfileStore implements AutoCloseable {
         if (next.equals(old)) return receipts.getOrDefault(id, CompletableFuture.completedStage(null));
         if (next.alias() != null && !aliasAvailable(id, next.alias()))
             throw new IllegalArgumentException("Alias in use");
-        if (old.alias() != null) {
-            String key = BotRegistry.key(old.alias());
-            Set<BotId> ids = aliases.get(key);
-            ids.remove(id);
-            if (ids.isEmpty()) aliases.remove(key);
-        }
-        current.put(id, next);
+        queued.put(id, next);
         indexAlias(id, next.alias());
         tail = tail.thenRunAsync(() -> {
             try {
                 persist(id, next);
+                publish(id, next);
             } catch (IOException | RuntimeException ex) {
                 // A failed tail prevents subsequent persists, so this reports only the first failure.
                 var failure = new CompletionException(ex instanceof IOException io
@@ -286,6 +292,17 @@ public final class ProfileStore implements AutoCloseable {
         var receipt = tail.minimalCompletionStage();
         receipts.put(id, receipt);
         return receipt;
+    }
+
+    private synchronized void publish(BotId id, Profile next) {
+        Profile previous = current.put(id, next);
+        if (queued.get(id) == next) queued.remove(id);
+        if (previous != null && previous.alias() != null) {
+            String key = BotRegistry.key(previous.alias());
+            var claims = aliases.get(key);
+            claims.compute(id, (ignored, count) -> count == 1 ? null : count - 1);
+            if (claims.isEmpty()) aliases.remove(key);
+        }
     }
 
     static JsonObject row(BotId id, Profile next) {
