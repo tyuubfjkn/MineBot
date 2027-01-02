@@ -30,7 +30,7 @@ enum TalkIntent {
             "bridge", keepActivity(BUILD, "building(?: (?:a |the )?bridge)?|bridging"));
 
     private static Pattern keepActivity(String chinese, String english) {
-        return Pattern.compile("(?:请|先)?(?:不要|别|不用)停(?:止|下来|下)?(?:,? *继续)?(?:" + chinese + ")"
+        return Pattern.compile("(?:请|先)?(?:不要|别|不用)停(?:止|下来|下)?(?: *,? *继续)?(?:" + chinese + ")"
                 + "|(?:please )?(?:don'?t|do not) stop (?:" + english + ")(?:,? please)?");
     }
     private static final Pattern INFORMATION = Pattern.compile(

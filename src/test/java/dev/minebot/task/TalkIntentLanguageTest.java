@@ -29,6 +29,7 @@ class TalkIntentLanguageTest {
 
     @Test void onlyWholeNegatedStopsCanContinueAnActivity() {
         for (String text : new String[]{"不要停止跟随我", "请 别 停止 挖矿！", "不要停止搭桥",
+                "别停 ，继续跟我", "请不要停  , 继续挖矿", "别停　， 继续搭桥！",
                 "Don't stop following me", "Please do not stop mining", "Don’t stop building!"}) {
             assertEquals(TalkIntent.QUESTION, TalkIntent.classify(text), text);
             assertTrue(TalkIntent.keepsGoing(text), text);
@@ -36,6 +37,7 @@ class TalkIntentLanguageTest {
         for (String text : new String[]{"停止跟随我", "取消挖矿", "不要跟随我", "stop building"})
             assertEquals(TalkIntent.STOP, TalkIntent.classify(text), text);
         for (String text : new String[]{"“不要停止跟随我”", "如果我说不要停止跟随我", "不要停止跟随我，然后挖矿",
+                "别停 ，继续跟我，然后挖矿", "别停 ，继续跟我？",
                 "Don't stop mining?", "If I say don't stop mining", "Don't stop mining and build a bridge"}) {
             assertFalse(TalkIntent.keepsGoing(text), text);
             assertNotEquals(TalkIntent.ORDER, TalkIntent.classify(text), text);
