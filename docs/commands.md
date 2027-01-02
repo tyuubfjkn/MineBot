@@ -139,13 +139,13 @@
 
 | 指令 | 作用 |
 | --- | --- |
-| `/minebot context status Atlas` | 查设置上限、当前有效上限、近期对话估算用量、轮数和摘要条数 |
+| `/minebot context status Atlas` | 查设置上限、当前有效上限、近期对话估算用量、轮数、摘要条数和存档写入状态 |
 | `/minebot context show Atlas` | 看近期摘要和对话节选。只显示一部分，过滤过的文字可能显示为 `[redacted]` |
 | `/minebot context limit Atlas 16384` | 设上下文上限，填 8192–65536 的整数，默认 65536。本人这份名单在各接口共用设置上限。要改请求次数请用 `config model limit` |
 | `/minebot context compact Atlas` | 在本地把较早的对话缩成话题摘录。原话可能丢失，摘录也只保留到本次会话结束 |
 | `/minebot context transfer Atlas` | 换接口后申请转交上一接口的偏好和任务摘要。先核对接口、伙伴名单和[转交范围](api-key.md#换接口时怎样转交摘要) |
 | `/minebot context confirm Atlas` | 在申请后 30 秒内确认，主人、名单和前后两个接口须保持一致。合并允许转交的记录，保留当前任务，不转交对话轮次或施工权限 |
-| `/minebot context clear Atlas` | 清空这份名单在所有接口的对话和摘要，容量设置恢复默认，取消匹配的 AI 任务并丢弃迟到的回复 |
+| `/minebot context clear Atlas` | 立即清空内存中这份名单在所有接口的对话和摘要，恢复默认容量，取消匹配的 AI 任务并丢弃迟到的回复。用 `status` 核对存档是否已同步 |
 
 **转交前请留意隐私。** 偏好可能逐字保留“记住”后面的文字，包括 `show` 未显示的内容。确认后，后续请求可能将这些记录发给新接口。
 
@@ -153,7 +153,9 @@
 
 **名单必须完全相同。** 对话按世界、主人、伙伴身份组合和完整接口地址分开。`Atlas,Nova` 与 `Nova,Atlas` 共用一份，`Atlas` 单独一份。`all` 取当下可用的在线名单。要清除双人会话，请等两人都在线再用 `/minebot context clear Atlas,Nova`。只清 Atlas 不会清双人会话，清双人会话也保留各自的单独记录。
 
-可在伙伴空闲时发 `/minebot talk Atlas 记住我喜欢石砖` 或 `/minebot talk Atlas Remember I prefer stone bricks`。这两条属于 `talk`，**可能计费**。明确要求记住且通过过滤的偏好可随世界保存。用 `show` 查近期记录。模型口头说“记住了”不能证明保存成功，历史也不能替代现场核验或授权。遇到“存档记忆不可用”时，清空等修改仅在本次会话生效，参见[存档与隐私](api-key.md#上下文存在哪里)。
+**说出偏好。** 例如 `/minebot talk Atlas 请记住，挖铁时优先安全` 或 `/minebot talk Atlas Remember I prefer stone bricks`。这两条属于 `talk`，**可能计费**。带“记住”“帮我记住”“记一下”或“Please remember”前缀的偏好不授权新动作。要当场开始挖矿，另发明确的任务指令。
+
+**核对保存和清除。** 用 `show` 查看近期记录，再用 `status` 确认磁盘同步结果。明确要求记住且通过过滤的偏好可随世界保存。模型口头说“记住了”不能证明写入成功。遇到“存档记忆不可用”时，清除前的记录可能在重启后恢复，参见[存档与隐私](api-key.md#上下文存在哪里)。
 
 ## 皮肤
 

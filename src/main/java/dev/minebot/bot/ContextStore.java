@@ -100,6 +100,15 @@ public final class ContextStore implements AutoCloseable {
 
     public synchronized boolean healthy() { return healthy; }
 
+    public enum Persistence { MEMORY_ONLY, PENDING, SYNCED, FAILED }
+
+    /** One consistent view, including writes that have already taken their snapshot. */
+    public synchronized Persistence persistence() {
+        if (file == null) return Persistence.MEMORY_ONLY;
+        if (!healthy) return Persistence.FAILED;
+        return writing ? Persistence.PENDING : Persistence.SYNCED;
+    }
+
     public synchronized Entry get(Key key) { return entries.getOrDefault(key, EMPTY); }
 
     public synchronized void put(Key key, Entry value) {

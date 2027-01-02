@@ -93,6 +93,85 @@ class ConversationLogTest {
         }
     }
 
+    @Test void settingsRowsCanSupplyOnlyTheLimitEvenWhenTheModelIsOff() {
+        try (var disabled = ModelClient.disabled()) {
+            var settings = ConversationLog.key(disabled, owner, Set.of(id));
+            store.put(settings, new ContextStore.Entry(8192, List.of("preference: 保密石砖")));
+            for (var scope : List.of(key, settings)) {
+                assertEquals(8192, log.view(scope, 65536).limit());
+                assertTrue(log.view(scope, 65536).notes().isEmpty());
+                assertFalse(log.manage(scope, "show", "", disabled).toString().contains("保密石砖"));
+            }
+            log.add(key, new Exchange("记住我喜欢火把", "好"), 65536);
+            assertEquals(List.of("preference: 我喜欢火把"), store.get(key).notes());
+            log.providerChanged(settings.endpoint(), key.endpoint());
+            assertThrows(IllegalArgumentException.class, () -> log.requestTransfer(key));
+        }
+    }
+
+    @Test void clearDistinguishesMemoryOnlyFromADiskCommit() {
+        try (var provider = ModelClient.disabled()) {
+            log.add(key, new Exchange("记住首选火把", "好"), 65536);
+            for (String operation : List.of("clear", "status")) {
+                String message = log.manage(key, operation, "", provider).toString();
+                assertTrue(message.contains("仅内存") && !message.contains("磁盘已同步"), message);
+            }
+            assertTrue(log.view(key, 65536).notes().isEmpty());
+        }
+    }
+
+    @Test void clearReportsPendingUntilTheWriterCommitsAndThenSurvivesReload(@TempDir Path world) {
+        try (var seed = ContextStore.open(world, true)) {
+            new ConversationLog(seed).add(key, new Exchange("记住首选火把", "好"), 65536);
+        }
+        try (var provider = ModelClient.disabled(); var saved = ContextStore.open(world, true)) {
+            var sessions = new ConversationLog(saved);
+            assertFalse(saved.get(key).notes().isEmpty());
+            // Gate snapshot capture until after the game thread has received both replies.
+            synchronized (saved) {
+                String reply = sessions.manage(key, "clear", "", provider).toString();
+                assertTrue(reply.contains("Context cleared in memory") && reply.contains("磁盘更新中"), reply);
+                assertTrue(reply.contains("/minebot context status <target>"), reply);
+                assertTrue(saved.get(key).notes().isEmpty());
+                String pending = sessions.manage(key, "status", "", provider).toString();
+                assertTrue(pending.contains("磁盘更新中") && !pending.contains("磁盘已同步"), pending);
+            }
+            saved.close();
+            String status = sessions.manage(key, "status", "", provider).toString();
+            assertTrue(status.contains("磁盘已同步"), status);
+        }
+        try (var restarted = ContextStore.open(world, true)) {
+            assertTrue(restarted.healthy());
+            assertTrue(restarted.get(key).notes().isEmpty());
+        }
+    }
+
+    @Test void clearWarnsWhenAnEarlierNoteCouldReturnOnRestart(@TempDir Path world) throws IOException {
+        try (var seed = ContextStore.open(world, true)) {
+            new ConversationLog(seed).add(key, new Exchange("记住首选火把", "好"), 65536);
+        }
+        Files.writeString(world.resolve("minebot-context-local.json.tmp"), "foreign");
+        try (var provider = ModelClient.disabled(); var saved = ContextStore.open(world, true)) {
+            var sessions = new ConversationLog(saved);
+            sessions.manage(key, "clear", "", provider);
+            saved.close();
+            assertFalse(saved.healthy());
+            assertTrue(saved.get(key).notes().isEmpty());
+            var failure = sessions.manage(key, "status", "", provider).toString();
+            assertTrue(failure.contains("存档记忆不可用") && failure.contains("磁盘更新失败")
+                    && failure.contains("旧记录可能恢复") && !failure.contains("磁盘已同步"), failure);
+            assertFalse(failure.contains(world.toString()) || failure.contains("火把") || failure.contains(key.endpoint()));
+        }
+        try (var restarted = ContextStore.open(world, true)) {
+            assertEquals(List.of("preference: 首选火把"), restarted.get(key).notes());
+        }
+        Files.writeString(world.resolve("minebot-context-local.json"), "{");
+        try (var provider = ModelClient.disabled(); var corrupt = ContextStore.open(world, true)) {
+            String reply = new ConversationLog(corrupt).manage(key, "clear", "", provider).toString();
+            assertTrue(reply.contains("磁盘更新失败") && !reply.contains("磁盘已同步"), reply);
+        }
+    }
+
     @Test void offlineLimitsApplyAfterReconnectEvenWithExistingPreferences() {
         var offline = new Key("f".repeat(64), owner, Set.of(id));
         var alternate = new Key("d".repeat(64), owner, Set.of(id));
@@ -170,6 +249,14 @@ class ConversationLogTest {
         assertTrue(log.view(key, 4096).room() < view.room());
         assertThrows(IllegalArgumentException.class, () -> log.limit(key, 65537));
         assertEquals(8192, log.view(key, 8192).limit());
+    }
+
+    @Test void aQuestionAboutRememberingNeverBecomesAPreference() {
+        for (String text : List.of("Remember? I prefer oak", "请记住，挖铁时优先安全吗？", "Please remember that I mine iron?")) {
+            assertEquals(TalkIntent.QUESTION, TalkIntent.classify(text));
+            log.add(key, new Exchange(text, "收到"), 65536);
+            assertTrue(store.get(key).notes().isEmpty(), text);
+        }
     }
 
     @Test void ordinaryConversationsAndFakeReceiptsNeverBecomeConfirmedWork() {

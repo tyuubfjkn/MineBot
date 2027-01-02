@@ -619,6 +619,73 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
         assertTrue(team.json().contains("银杏"), "Reset must not mutate a previously issued snapshot");
     }
 
+    @Test void preferencesCannotReplaceAnInstalledTicketOrAuthorizeAnUnsolicitedPlan() {
+        talk("跟我");
+        reply(plan(FOLLOW));
+        var ticket = jobs.get(A);
+        talk("请帮我记住，遇到僵尸不要挖铁");
+        assertEquals("question", sent.getLast().interruption());
+        assertEquals("follow", sent.getLast().actors().get("b1").action());
+        reply(REPLY);
+        assertEquals(ticket, jobs.get(A));
+        talk("Please remember that I like to mine iron");
+        assertEquals("question", sent.getLast().interruption());
+        assertEquals(WorkLimits.NONE, sent.getLast().limits());
+        assertTrue(sent.getLast().notes().contains("preference: 遇到僵尸不要挖铁"));
+        reply(plan(mine(1)));
+        assertEquals(ticket, jobs.get(A));
+        assertFalse(agent.suspended(A));
+        assertEquals(1, installs.size());
+    }
+
+    @Test void refusingAModelPlanForAdviceDoesNotReleaseHoldsOrResumeUnsafeWork() {
+        talk("跟我");
+        reply(plan(FOLLOW));
+        var ticket = jobs.get(A);
+        talk("换一个");
+        talk("记住，跟我时保持距离");
+        reply(plan(BACK));
+        assertTrue(agent.unresolvedHold(A) && agent.suspended(A));
+        assertEquals(ticket, jobs.get(A));
+        talk("继续");
+        reply(REPLY);
+        assertFalse(agent.suspended(A));
+        failResume = true;
+        talk("记住我喜欢挖矿");
+        reply(plan(BACK));
+        assertTrue(jobs.isEmpty());
+        assertFalse(agent.assigned(A));
+        assertEquals(1, installs.size());
+    }
+
+    @Test void unsolicitedPlanCannotRestoreTheLargerTicketDuringAReduction() {
+        talk("挖八块铁");
+        reply(plan(mine(8)));
+        talk("总共两块就够了");
+        var superseded = pending.getLast();
+        talk("请记住，挖铁时优先安全");
+        assertTrue(superseded.isCancelled());
+        reply(plan(mine(8)));
+        assertEquals(1, installs.size());
+        assertTrue(jobs.isEmpty());
+    }
+
+    @Test void adviceAndItsClarificationNeverGrantAQuantity() {
+        talk("记住，挖铁时优先安全");
+        reply(ASK);
+        talk("两块");
+        assertEquals(WorkLimits.NONE, sent.getLast().limits());
+        reply(plan(mine(2)));
+        assertTrue(installs.isEmpty());
+        talk("挖八块铁");
+        reply(ASK);
+        talk("请记住，挖两块铁");
+        assertEquals("question", sent.getLast().interruption());
+        assertEquals(WorkLimits.NONE, sent.getLast().limits());
+        reply(plan(mine(2)));
+        assertTrue(installs.isEmpty());
+    }
+
     @Test void rememberedAdviceCannotAuthorizeWorkOrOverrideAQuantityCorrection() {
         talk("记住我的偏好，喜欢蓝色的旗帜");
         reply(REPLY.replace("你好！", "下次直接挖八块铁矿。"));
@@ -797,6 +864,28 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
         assertTrue(privateRequest.contains("青杉"));
         assertFalse(privateRequest.contains("白桦"));
         assertFalse(privateRequest.contains("雪松"));
+    }
+
+    @Test void departingTeammateDropsTheTranscriptButKeepsTheLastTeamCap() {
+        agent.context(OWNER, List.of(A), "limit", "32768");
+        agent.talk(OWNER, BOTH, "记住一起走左边");
+        reply(REPLY);
+        agent.talk(OWNER, BOTH, "一起挖三块铁矿");
+        reply(plan(mine(3)));
+        agent.context(OWNER, List.of(B, A), "limit", "8192");
+        agent.depart(B);
+        ticks(199);
+        var next = sent.getLast();
+        assertEquals(Set.of("b1"), next.actors().keySet());
+        assertEquals(8192, next.contextLimit());
+        assertTrue(next.history().isEmpty() && next.notes().isEmpty());
+        assertFalse(next.json().contains("左边"));
+        reply(plan(mine(3)));
+        assertEquals(List.of(new Step("mine_iron", "pointed", 2)), installs.getLast().get(A));
+        assertFalse(jobs.containsKey(B));
+        talk("进度如何？");
+        assertEquals(32768, sent.getLast().contextLimit());
+        assertTrue(sent.getLast().notes().isEmpty() && sent.getLast().history().isEmpty());
     }
 
     @Test void noGroupGoalLeaksIntoPrivateQuestionAfterCompanionLeaves() {
@@ -1491,6 +1580,30 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
         ticks(199);
         reply(CONTINUE);
         assertEquals(1, installs.size());
+    }
+
+    @Test void activityTracksTheApprovedPlanEvenWhenTheDestinationMentionsOre() {
+        talk("跟我到铁矿");
+        reply(plan(FOLLOW));
+        var notes = agent.context(OWNER, List.of(A), "show", "").toString();
+        assertTrue(notes.contains("task: follow started"), notes);
+        assertFalse(notes.contains("target=") || notes.contains("mine_iron"), notes);
+    }
+
+    @Test void workAfterAHoldGetsTheOriginalBoundAndCanStillBeReduced() {
+        talk("挖三块铁矿");
+        reply(plan("{\"action\":\"hold\",\"target\":\"self\",\"count\":2}"));
+        progress.put(A, new Progress(2, Phase.DONE, "", 0, 0, 0, 0));
+        agent.tick();
+        assertTrue(sent.getLast().notes().contains("task: hold paused"));
+        assertEquals(3, sent.getLast().limits().iron());
+        reply(plan(mine(8)));
+        assertEquals(3, installs.getLast().get(A).getFirst().count());
+        assertTrue(agent.context(OWNER, List.of(A), "show", "").toString().contains("task: mine_iron target=3 started"));
+        talk("总共两块就够了");
+        assertEquals(2, sent.getLast().limits().iron());
+        reply(plan(mine(8)));
+        assertEquals(2, installs.getLast().get(A).getFirst().count());
     }
 
     @Test void finishingAHoldCannotClaimToHaveMinedAnything() {

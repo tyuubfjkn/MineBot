@@ -53,6 +53,9 @@ public record WorldSummary(String goal, List<String> corrections, String questio
                 [/\\p{Cf}\\p{Zl}\\p{Zp}]
                 | (?:[a-f0-9]{0,4}:){2}
                 | (?<![a-z])[xyz]\\s*(?:轴|[:=])?\\s*[-+−~^]?\\s*\\p{Nd}
+                | (?:坐[标標]|(?<![a-z])coord(?:inate)?s?(?![a-z]))
+                  \\s*+(?:是|为|為|在|is|are|at)?[\\s:=(\\[【]*+
+                  [-+−~^]?\\p{Nd}++(?:\\.\\p{Nd}++)?[\\s,、;]++[-+−~^]?\\p{Nd}
                 | (?<!\\p{Nd})\\p{Nd}++(?:[^\\p{L}\\p{Nd}]++\\p{Nd}++){2}
                 """);
         private static final Pattern SENSITIVE = Pattern.compile(

@@ -27,7 +27,9 @@ MineBot 是 Minecraft Java 版的 **Fabric 生存伙伴模组**。伙伴会饿�
 
 用 `/minebot talk MineBot …` 追问或修改任务。默认上下文上限为 **65,536 个 token（64K）**，可用 `/minebot context limit MineBot 16384` 调小。用 `/minebot context status MineBot` 查估算用量，`/minebot context show MineBot` 查看最近的摘要和对话。所有 [`context` 指令](docs/commands.md#管理上下文)都在游戏端处理，不调用模型。后续请求带的历史越长，输入费用可能越高。
 
-近期对话和较早的话题摘录只留在内存。明确用“记住……”说出的偏好通过过滤后可随世界保存，另存最近的任务摘要、已核实进度和容量设置。退出后再进世界，重新启用同一接口、叫回同一组伙伴即可接着问。记忆不会让伙伴自行开工。用 `/minebot context clear MineBot` 清除当前世界本人这份名单在所有接口的记录和容量设置，匹配的 AI 任务也会停止。
+近期对话和较早的话题摘录只留在内存。明确用“记住……”说出的偏好通过过滤后可随世界保存，另存最近的任务摘要、已核实进度和容量设置。退出后再进世界，重新启用同一接口、叫回同一组伙伴即可接着问。记忆不会让伙伴自行开工。
+
+用 `/minebot context clear MineBot` 清除当前世界本人这份名单在所有接口的记录和容量设置，匹配的 AI 任务也会停止。清空内存后，输入 `/minebot context status MineBot` 确认[磁盘已同步](docs/api-key.md#上下文存在哪里)。
 
 ## 切换模型、任务与模式
 

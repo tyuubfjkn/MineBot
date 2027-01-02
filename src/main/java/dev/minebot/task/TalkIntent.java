@@ -33,9 +33,12 @@ enum TalkIntent {
         return Pattern.compile("(?:请|先)?(?:不要|别|不用)停(?:止|下来|下)?(?: *,? *继续)?(?:" + chinese + ")"
                 + "|(?:please )?(?:don'?t|do not) stop (?:" + english + ")(?:,? please)?");
     }
+    private static final Pattern REMEMBER = Pattern.compile(
+            "(?iu)^(?:(?:请|請)?(?:帮我|幫我)?(?:记住|記住|记一下|記一下)[：:,， ]*+(.*)"
+            + "|(?:please +)?remember\\b(?: +(?:that +)?(.*))?)");
     private static final Pattern INFORMATION = Pattern.compile(
-            "^(?:如果|假如|假设|为什么|怎么回事|请问|请教|(?:(?:麻烦|请)你?)?告诉我|你在|你现在在|你刚才|刚才|代号|记住|你好|谢谢|"
-            + "(?:what|where|why|who|when|how|if|is|are|tell me|remember|hello|thanks)\\b)"
+            "^(?:如果|假如|假设|为什么|怎么回事|请问|请教|(?:(?:麻烦|请)你?)?告诉我|你在|你现在在|你刚才|刚才|代号|你好|谢谢|"
+            + "(?:what|where|why|who|when|how|if|is|are|tell me|hello|thanks)\\b)"
             + "|会怎样|会怎么样|需要什么|在干什么|在做什么|进度如何|什么意思");
     // Completed work and location queries can omit punctuation. Bare 挖几块铁 is still an order.
     private static final Pattern WORK_QUESTION = Pattern.compile(
@@ -50,9 +53,20 @@ enum TalkIntent {
     private static final Pattern AMBIGUOUS = Pattern.compile(
             "^(?:换|改|再来|算了|那个|换一个|重来|switch\\b|change\\b|something else\\b|instead\\b)");
 
+    /** Extract the original wording only for explicit, non-interrogative requests. */
+    static String preference(String text) {
+        String body = text.strip();
+        var match = REMEMBER.matcher(body);
+        if (body.endsWith("?") || body.endsWith("？") || !match.matches()) return "";
+        String note = match.group(1) != null ? match.group(1) : match.group(2);
+        return note == null ? "" : note.strip();
+    }
+
     static TalkIntent classify(String text) {
         String body = normalize(text);
         if (STOP_ONLY.matcher(body).matches()) return STOP;
+        // Advice may itself contain an order, a quantity, or a cancellation.
+        if (REMEMBER.matcher(body).lookingAt() || REMEMBER.matcher(text.strip()).lookingAt()) return QUESTION;
         // A confirmation question such as 不挖了？ must not withdraw an existing task.
         String question = body.endsWith("?") ? body.replaceFirst("\\?+$", "").stripTrailing() : body;
         // Quoting or questioning a continuation never releases a held order.

@@ -4,6 +4,18 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TalkIntentLanguageTest {
+    @Test void rememberedAdviceIsAlwaysBackgroundEvenWithAnActionOrWithdrawal() {
+        for (String text : new String[]{"记住，挖铁时优先安全", "请记住，挖铁时优先安全", "帮我记住挖铁时要小心",
+                "记一下搭桥时用石砖", "请帮我记住，遇到僵尸不要挖铁", "Please remember that I like to mine iron",
+                "請記住，跟我時保持距離", "記一下，不要跟我", "請幫我記一下，挖兩塊鐵", "Remember not to follow me",
+                "请记住，挖八块铁？", "Please remember to stop mining"}) {
+            assertEquals(TalkIntent.QUESTION, TalkIntent.classify(text), text);
+            assertFalse(TalkIntent.keepsGoing(text), text);
+        }
+        assertEquals(TalkIntent.ORDER, TalkIntent.classify("请挖两块铁"));
+        assertEquals(TalkIntent.STOP, TalkIntent.classify("停止"));
+    }
+
     @Test void standalonePausesAndCancellationsStopLocally() {
         for (String text : new String[]{"停止一下", "不用跟了", "不挖了", "停一停", "暂停一下",
                 "请先停一停吧！", "你不用再跟着我了。", "先不挖铁矿了", "不搭桥了"})

@@ -104,7 +104,7 @@
 
 若已启用模型并愿意承担费用，在 Atlas 空闲时发 `/minebot talk Atlas 记住我喜欢石砖`，收到回复后用 `/minebot context show Atlas` 查摘要。正常保存退出后，回到同一世界，叫回 Atlas，重新启用同一接口再查。通过过滤的偏好、最近任务和已核实进度及容量设置可随世界保存。普通对话和话题摘录随会话结束清除，旧任务不会自动恢复。
 
-**只想调整容量就用 `limit`。** `/minebot context clear Atlas` 会清除这份名单在各接口的记录和设置，并停止匹配的 AI 任务。双人对话另用 `/minebot context clear Atlas,Nova`。[全部上下文指令](../commands.md#管理上下文)
+**只想调整容量就用 `limit`。** `/minebot context clear Atlas` 会清除这份名单在各接口的记录和设置，并停止匹配的 AI 任务。看到内存已清空后，用 `/minebot context status Atlas` 查磁盘是否已同步。双人对话另用 `/minebot context clear Atlas,Nova`，再查同一名单的状态。[全部上下文指令](../commands.md#管理上下文)
 
 ## 联机和权限
 

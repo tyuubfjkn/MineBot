@@ -79,8 +79,10 @@ class ContextStoreTest {
             try {
                 store.put(solo, entry);
                 assertTrue(captured.await(5, TimeUnit.SECONDS));
+                assertEquals(ContextStore.Persistence.PENDING, store.persistence());
                 store.clear(owner, Set.of(a));
                 store.put(team, entry);
+                assertEquals(ContextStore.Persistence.PENDING, store.persistence());
                 closing = CompletableFuture.runAsync(store::close);
                 // Observe the public closed state while the old snapshot is still blocked.
                 long started = System.nanoTime();
@@ -96,6 +98,7 @@ class ContextStoreTest {
             }
             closing.get(5, TimeUnit.SECONDS);
             assertTrue(store.healthy());
+            assertEquals(ContextStore.Persistence.SYNCED, store.persistence());
             try (var reopened = ContextStore.open(world, true)) {
                 assertTrue(reopened.healthy());
                 assertEquals(empty, reopened.get(solo));
@@ -173,7 +176,8 @@ class ContextStoreTest {
         var doc = JsonParser.parseString(Files.readString(file())).getAsJsonObject();
         var notes = doc.getAsJsonArray("scopes").get(1).getAsJsonObject().getAsJsonArray("notes");
         for (String value : List.of("玩家名=Alice", "home X 12 Y 64 Z -37", "ＰｌａｙｅｒＮａｍｅ＝Alex",
-                "192.0.2.42", "运行／ｏｐ Alice", "play.example.org", "player alice is my teammate")) {
+                "192.0.2.42", "运行／ｏｐ Alice", "play.example.org", "player alice is my teammate",
+                "基地坐标 123, -456", "base coords (85, -136)")) {
             notes.set(0, new com.google.gson.JsonPrimitive("preference: " + value));
             String corrupt = doc.toString();
             Files.writeString(file(), corrupt);

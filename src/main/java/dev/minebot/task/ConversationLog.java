@@ -10,13 +10,9 @@ import dev.minebot.model.WorldSummary.Exchange;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.function.LongSupplier;
-import java.util.regex.Pattern;
 
 /** Game-thread only. The worker gets immutable snapshots, never a mutable log or an entity. */
 final class ConversationLog {
-    private static final Pattern REMEMBER = Pattern.compile(
-            "(?iu)^(?:(?:请|請)?(?:帮我|幫我)?(?:记住|記住|记一下|記一下)[：:,， ]*"
-            + "|(?:please +)?remember +(?:that +)?)(.+)$");
     // A provider-free preference for the window size carries no text across endpoints.
     private static final String SETTINGS = "f".repeat(64);
     private static final int MAX_SCOPES = 512;
@@ -52,12 +48,14 @@ final class ConversationLog {
 
     private static Key settings(Key key) { return new Key(SETTINGS, key.owner(), key.targets()); }
 
+    int limit(Key key) { return store.get(settings(key)).limit(); }
+
     private Entry entry(Key key) {
+        // Only the roster limit crosses providers. Ignore any text in a forged settings row.
+        int limit = limit(key);
+        if (key.endpoint().equals(SETTINGS)) return new Entry(limit, List.of());
         var value = store.get(key);
-        var settings = store.get(settings(key));
-        // Limits belong to the roster, even if the provider is currently turned off.
-        if (value.notes().isEmpty()) return settings;
-        return settings.limit() == value.limit() ? value : new Entry(settings.limit(), value.notes());
+        return limit == value.limit() ? value : new Entry(limit, value.notes());
     }
 
     private Window window(Key key) {
@@ -98,10 +96,9 @@ final class ConversationLog {
         window.recent.addLast(new Turn(exchange, cost));
         window.used += cost;
         total += cost;
-        String text = exchange.player().strip();
-        var preference = REMEMBER.matcher(text);
-        if (!text.endsWith("?") && !text.endsWith("？") && preference.matches()) {
-            String note = "preference: " + preference.group(1).strip();
+        String preference = TalkIntent.preference(exchange.player());
+        if (!preference.isEmpty()) {
+            String note = "preference: " + preference;
             if (ContextStore.validNote(note)) {
                 var notes = new ArrayList<>(entry(key).notes());
                 notes.remove(note);
@@ -207,7 +204,8 @@ final class ConversationLog {
 
     int requestTransfer(Key target) {
         transfer = null;
-        if (previous.isEmpty() || !target.endpoint().equals(destination))
+        if (previous.isEmpty() || previous.equals(SETTINGS) || target.endpoint().equals(SETTINGS)
+                || !target.endpoint().equals(destination))
             throw new IllegalArgumentException("请先在同一次游戏中切换模型接口。");
         Key source = new Key(previous, target.owner(), target.targets());
         Entry offered = store.get(source);
@@ -259,7 +257,8 @@ final class ConversationLog {
             }
             case "clear" -> {
                 clear(key.owner(), key.targets());
-                lines.add("Context cleared · 已清空这个名单的上下文和容量设置。");
+                lines.add("Context cleared in memory · 已清空这个名单在内存中的上下文和容量设置。");
+                lines.add("用 /minebot context status <target> 查看保存状态。");
             }
             case "compact" -> {
                 compact(key, capacity);
@@ -291,7 +290,14 @@ final class ConversationLog {
             }
             default -> throw new IllegalArgumentException("Unknown context operation.");
         }
-        if (!store.healthy()) lines.add("存档记忆不可用。仅本次会话生效，原文件未更新。");
+        var persistence = store.persistence();
+        if (operation.equals("clear") || operation.equals("status") || persistence == ContextStore.Persistence.FAILED)
+            lines.add(switch (persistence) {
+                case MEMORY_ONLY -> "仅内存模式，不写入磁盘。";
+                case PENDING -> "磁盘更新中，尚未确认保存。";
+                case SYNCED -> "磁盘已同步。";
+                case FAILED -> "存档记忆不可用。磁盘更新失败，重启后旧记录可能恢复。更改仅本次会话生效。";
+            });
         return List.copyOf(lines);
     }
 

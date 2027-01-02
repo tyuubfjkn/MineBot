@@ -152,6 +152,7 @@ public final class AgentRun {
         final TalkIntent intent;
         final boolean replacing;
         boolean detached;
+        int detachedLimit;
         String utterance;
         final AgentTransport transport;
         final Map<BotId, Member> members = new LinkedHashMap<>();
@@ -191,7 +192,7 @@ public final class AgentRun {
             boolean installed = members.values().stream().anyMatch(m -> m.installed);
             negated |= WorkLimits.negated(answer);
             deliveryRequired |= HANDOFF.matcher(answer.toLowerCase(Locale.ROOT)).find();
-            var next = negated ? WorkLimits.NONE : limits.clarified(goal, answer, installed);
+            var next = negated || intent != TalkIntent.ORDER ? WorkLimits.NONE : limits.clarified(goal, answer, installed);
             if (installed && (next.iron() != limits.iron() || next.bridge() != limits.bridge() || negated)) {
                 // The existing ticket still authorizes the older amount. It must not be resumed.
                 int left = Math.max(0, next.iron() + next.bridge() - broken - placed);
@@ -501,7 +502,12 @@ public final class AgentRun {
 
     // Neither final retirement nor a surviving teammate's reply may recreate erased context.
     private void detach(BotId id) {
-        for (var run : runs) if (id == null || run.scope.targets().contains(id)) run.detached = true;
+        for (var run : runs) {
+            if (run.detached || id != null && !run.scope.targets().contains(id)) continue;
+            // A surviving role keeps this exact roster's last cap, never its history or permissions.
+            run.detachedLimit = conversations.limit(run.key());
+            run.detached = true;
+        }
     }
 
     private static void addUpdate(Run run, String text) {
@@ -717,7 +723,7 @@ public final class AgentRun {
                         case WITHDRAW -> "withdrawal";
                         default -> run.replacing ? "replacement" : "";
                     }, view == null ? List.of() : view.notes(),
-                    view == null ? ContextStore.DEFAULT_LIMIT : view.limit());
+                    view == null ? run.detachedLimit : view.limit());
             var future = run.transport.decide(run.owner, UUID.randomUUID(), summary);
             run.flight = new Flight(summary, stamps, future);
             run.clock.sent();
@@ -773,10 +779,18 @@ public final class AgentRun {
             choice = new AgentDecision(AgentDecision.Kind.REPLY, choice.message(), Map.of(), 0);
         Result result = Result.FAILED;
         try {
-            if (!choice.message().isEmpty()) IntentInput.talk(choice.message());
             if (run.intent != TalkIntent.ORDER && choice.kind() != AgentDecision.Kind.REPLY
-                    && choice.kind() != AgentDecision.Kind.ASK)
-                throw new IllegalArgumentException("没有收到明确的行动指令，请说明要做什么。");
+                    && choice.kind() != AgentDecision.Kind.ASK) {
+                // Refusing unsolicited work cannot replace a still-safe ticket or lift a hold.
+                for (var m : eligible) {
+                    if (run.intent != TalkIntent.QUESTION) retire(m);
+                    else if (m.unresolvedHold) run.awaiting = true;
+                    else restore(m);
+                }
+                access.tell(run.owner, "没有收到明确的行动指令，请说明要做什么。");
+                return;
+            }
+            if (!choice.message().isEmpty()) IntentInput.talk(choice.message());
             if (choice.kind() == AgentDecision.Kind.PLAN || choice.kind() == AgentDecision.Kind.CONTINUE
                     || choice.kind() == AgentDecision.Kind.REPLY) {
                 boolean paused = false;
@@ -868,7 +882,11 @@ public final class AgentRun {
 
     private void recordWork(Run run, String state) {
         if (run.detached || run.activity.isEmpty()) return;
-        int limit = run.limits.iron() + run.limits.bridge();
+        int limit = switch (run.activity) {
+            case "mine_iron" -> run.limits.iron();
+            case "bridge" -> run.limits.bridge();
+            default -> 0;
+        };
         String task = "task: " + run.activity + (limit > 0 ? " target=" + limit : "") + " " + state;
         String receipt = "verified: broken=" + run.broken + ", placed=" + run.placed
                 + ", collected=" + run.collected + ", delivered=" + run.delivered;
@@ -897,8 +915,11 @@ public final class AgentRun {
         }
         if (!access.install(run.id, run.owner, Collections.unmodifiableMap(plans)))
             throw new IllegalArgumentException("Cannot start the plan. Check the original target and supplies.");
-        if (run.activity.isEmpty()) run.activity = run.limits.iron() > 0 ? "mine_iron"
-                : run.limits.bridge() > 0 ? "bridge" : plans.values().iterator().next().getFirst().action();
+        // A preparatory hold can precede real work. Keep that work as the task through delivery.
+        if (run.shares.isEmpty() || firstWork)
+            run.activity = plans.values().stream().flatMap(List::stream).map(Step::action)
+                    .filter(action -> action.equals("mine_iron") || action.equals("bridge")).findFirst()
+                    .orElse(plans.values().iterator().next().getFirst().action());
         for (var m : members) {
             if (!active(m)) continue;
             discardPrevious(m);
