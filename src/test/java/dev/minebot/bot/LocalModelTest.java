@@ -27,10 +27,39 @@ class LocalModelTest {
     private final ArrayList<String> messages = new ArrayList<>();
     private final TaskSlot slot = new TaskSlot(new BotId(UUID.randomUUID()), () -> {});
     private final LocalModel<Object> model = new LocalModel<>(ModelClient.disabled(), s -> s == current, s -> s == connected,
-            (s, message) -> messages.add(message), () -> slot.pending().ifPresent(slot::reject));
+            (s, message) -> messages.add(message), (before, after) -> slot.pending().ifPresent(slot::reject));
 
     private ModelClient client(int limit) {
         return ModelClient.local(owner, "https://127.0.0.1/v1/chat/completions", "test", "dummy", limit);
+    }
+
+    @Test void onlyCommittedChangesRetireThePriorTransportAndDisableForgetsTheSession() {
+        var changes = new ArrayList<List<String>>();
+        var local = new LocalModel<>(ModelClient.disabled(), s -> s == current, s -> s == connected,
+                (s, text) -> messages.add(text), (before, after) -> changes.add(List.of(
+                        before == null ? "off" : before.contextKey(), after == null ? "off" : after.contextKey())));
+        var budget = new Budget(5);
+        String url = "https://one.invalid/v1/chat/completions";
+        local.configure(session, owner, url, "first", "dummy", 5, null, budget, Runnable::run);
+        local.tick();
+        String a = local.client().contextKey();
+        var failed = new CompletableFuture<ModelClient>();
+        local.enable(session, failed);
+        failed.completeExceptionally(new IllegalArgumentException());
+        local.tick();
+        assertTrue(changes.isEmpty());
+        local.configure(session, owner, url, "second", "", 5, local.settings(session, owner, budget),
+                budget, Runnable::run);
+        local.tick();
+        assertEquals(List.of(List.of(a, a)), changes);
+        local.configure(session, owner, "https://other.invalid/v1/chat/completions", "third", "dummy",
+                5, null, budget, Runnable::run);
+        local.tick();
+        String b = local.client().contextKey();
+        assertNotEquals(a, b);
+        local.disable();
+        assertEquals(List.of(List.of(a, a), List.of(a, b), List.of(b, "off")), changes);
+        assertEquals(0, budget.used());
     }
 
     @Test void changingAddressRequiresExplicitKeyEntryAndClearsThePreviousModel() {

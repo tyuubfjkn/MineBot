@@ -15,7 +15,7 @@ final class LocalModel<S> {
     private final Predicate<S> valid;
     private final Predicate<S> retained;
     private final BiConsumer<S, String> send;
-    private final Runnable retire;
+    private final BiConsumer<ModelClient, ModelClient> retire;
     private S session;
     private OwnerState state = OwnerState.ACTIVE;
     private ModelClient active;
@@ -23,7 +23,8 @@ final class LocalModel<S> {
     private int requestedLimit;
     private CompletableFuture<ModelClient.ProbeResult> probe;
 
-    LocalModel(ModelClient fallback, Predicate<S> valid, Predicate<S> retained, BiConsumer<S, String> send, Runnable retire) {
+    LocalModel(ModelClient fallback, Predicate<S> valid, Predicate<S> retained, BiConsumer<S, String> send,
+               BiConsumer<ModelClient, ModelClient> retire) {
         this.fallback = fallback;
         this.valid = valid;
         this.retained = retained;
@@ -45,7 +46,7 @@ final class LocalModel<S> {
         state = OwnerState.DEAD;
         discardOpening();
         cancelProbe();
-        retire.run();
+        retire.accept(active, active);
     }
 
     /** The server verified continuity. Only tick() may restore access to the provider. */
@@ -100,10 +101,11 @@ final class LocalModel<S> {
         session = null;
         state = OwnerState.ACTIVE;
         discardOpening();
-        if (active != null) active.close();
+        var old = active;
+        if (old != null) old.close();
         active = null;
         cancelProbe();
-        retire.run();
+        retire.accept(old, null);
     }
 
     ModelClient client() {
@@ -151,7 +153,7 @@ final class LocalModel<S> {
             } else {
                 if (active != null) {
                     cancelProbe();
-                    retire.run();
+                    retire.accept(active, result.resultNow());
                     active.close();
                 }
                 active = result.resultNow();

@@ -17,6 +17,44 @@ class ConversationLogTest {
     private final ContextStore store = ContextStore.memory();
     private final ConversationLog log = new ConversationLog(store);
 
+    @Test void offlineLimitsApplyAfterReconnectEvenWithExistingPreferences() {
+        var offline = new Key("f".repeat(64), owner, Set.of(id));
+        var alternate = new Key("d".repeat(64), owner, Set.of(id));
+        log.limit(key, 16384);
+        log.add(key, new Exchange("记住我喜欢火把", "好"), 65536);
+        log.limit(offline, 8192);
+        assertEquals(8192, log.view(key, 65536).limit());
+        assertEquals(8192, log.view(alternate, 65536).limit());
+        assertTrue(log.view(offline, 65536).notes().isEmpty());
+        assertTrue(log.view(alternate, 65536).notes().isEmpty());
+        log.limit(alternate, 65536);
+        assertEquals(65536, log.view(key, 65536).limit());
+        assertTrue(log.view(key, 65536).notes().contains("preference: 我喜欢火把"));
+    }
+
+    @Test void expiresSummaryOffersAndDoNotOverwriteChangedNotesOrTransferRawText() {
+        var now = new java.util.concurrent.atomic.AtomicLong();
+        var sessions = new ConversationLog(store, now::get);
+        var next = new Key("d".repeat(64), owner, Set.of(id));
+        sessions.add(key, new Exchange("记住我喜欢铁镐", "记住了"), 65536);
+        sessions.providerChanged(key.endpoint(), next.endpoint());
+        sessions.requestTransfer(next);
+        now.set(30_000_000_000L);
+        assertThrows(IllegalArgumentException.class, () -> sessions.confirmTransfer(next));
+        assertTrue(store.get(next).notes().isEmpty());
+        sessions.requestTransfer(next);
+        sessions.add(next, new Exchange("记住我喜欢火把", "收到"), 65536);
+        assertThrows(IllegalArgumentException.class, () -> sessions.confirmTransfer(next));
+        sessions.requestTransfer(next);
+        now.addAndGet(29_999_999_999L);
+        sessions.confirmTransfer(next);
+        assertTrue(store.get(next).notes().containsAll(List.of("preference: 我喜欢铁镐", "preference: 我喜欢火把")));
+        assertEquals(1, sessions.view(next, 65536).history().size());
+        assertThrows(IllegalArgumentException.class, () -> sessions.confirmTransfer(next));
+        sessions.endSession();
+        assertThrows(IllegalArgumentException.class, () -> sessions.requestTransfer(next));
+    }
+
     @Test void compactsAtEightyPercentOfRoomKeepsWholeRecentPairsAndCostsNoCalls() {
         log.limit(key, 8192);
         log.add(key, new Exchange("请记住我喜欢白桦木", "好。"), 65536);

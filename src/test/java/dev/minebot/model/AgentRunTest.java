@@ -264,6 +264,81 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
         assertTrue(jobs.isEmpty());
     }
 
+    private String endpoint = "c".repeat(64);
+    @Override public String contextKey() { return endpoint; }
+
+    private void switchTo(String next) {
+        String previous = endpoint;
+        var old = new AgentTransport() {
+            @Override public String contextKey() { return previous; }
+            @Override public boolean allowed(UUID id) { return false; }
+            @Override public boolean available() { return false; }
+            @Override public boolean exhausted() { return true; }
+            @Override public CompletableFuture<AgentDecision> decide(UUID id, UUID request, WorldSummary summary) {
+                throw new AssertionError();
+            }
+        };
+        endpoint = next;
+        agent.providerChanged(old, this);
+    }
+
+    @Test void switchingModelsCancelsOldOrdersButKeepsTheSharedEndpoint() {
+        talk("海边的灯塔叫什么？");
+        reply(REPLY);
+        talk("跟着我");
+        var stale = pending.getLast();
+        switchTo(endpoint);
+        assertTrue(stale.isCancelled());
+        assertTrue(installs.isEmpty());
+        talk("刚才聊了什么？");
+        assertTrue(sent.getLast().json().contains("灯塔"));
+        reply(REPLY);
+        switchTo("d".repeat(64));
+        talk("刚才聊了什么？");
+        assertFalse(sent.getLast().json().contains("灯塔"));
+        reply(REPLY);
+        assertThrows(IllegalArgumentException.class, () -> agent.context(OWNER, List.of(A), "transfer", ""));
+        assertEquals(4, sent.size());
+    }
+
+    @Test void providerTransferRequiresExactTeamAndCurrentConnectionAndCopiesNotesOnly() {
+        talk("记住我偏爱雪山");
+        reply(REPLY.replace("你好！", "春天的花开了"));
+        agent.talk(OWNER, BOTH, "记住我偏爱白桦林");
+        reply(REPLY);
+        switchTo("a".repeat(64));
+        assertThrows(IllegalArgumentException.class, () -> agent.context(OWNER, BOTH, "confirm", ""));
+        assertFalse(agent.context(OWNER, BOTH, "show", "").toString().contains("白桦"));
+        var preview = agent.context(OWNER, BOTH, "transfer", "");
+        assertTrue(preview.toString().contains("30"));
+        assertThrows(IllegalArgumentException.class, () -> agent.context(OWNER, List.of(A), "confirm", ""));
+        agent.context(OWNER, BOTH, "transfer", "");
+        agent.context(OWNER, List.of(B, A), "confirm", "");
+        assertTrue(agent.context(OWNER, BOTH, "show", "").toString().contains("白桦"));
+        assertThrows(IllegalArgumentException.class, () -> agent.context(OWNER, BOTH, "confirm", ""));
+        agent.context(OWNER, List.of(A), "transfer", "");
+        agent.context(OWNER, List.of(A), "confirm", "");
+        assertEquals(2, sent.size());
+        talk("还记得吗？");
+        assertTrue(sent.getLast().notes().contains("preference: 我偏爱雪山"));
+        assertTrue(sent.getLast().history().isEmpty());
+        assertFalse(sent.getLast().json().contains("春天"));
+        assertEquals(WorkLimits.NONE, sent.getLast().limits());
+        reply(REPLY);
+        switchTo("b".repeat(64));
+        agent.context(OWNER, List.of(A), "transfer", "");
+        switchTo(endpoint);
+        assertThrows(IllegalArgumentException.class, () -> agent.context(OWNER, List.of(A), "confirm", ""));
+        switchTo("a".repeat(64));
+        switchTo("b".repeat(64));
+        agent.context(OWNER, List.of(A), "transfer", "");
+        agent.context(OWNER, List.of(A), "clear", "");
+        assertThrows(IllegalArgumentException.class, () -> agent.context(OWNER, List.of(A), "confirm", ""));
+        switchTo("a".repeat(64));
+        assertFalse(agent.context(OWNER, List.of(A), "show", "").toString().contains("雪山"));
+        assertTrue(agent.context(OWNER, BOTH, "show", "").toString().contains("白桦"));
+    }
+
     @Test void contextControlsAreLocalAndDoNotReviveAPendingReply() {
         talk("请记住我喜欢桦木");
         reply(REPLY);

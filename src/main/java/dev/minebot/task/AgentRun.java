@@ -436,6 +436,16 @@ public final class AgentRun {
         conversations.endSession();
     }
 
+    /** Discard outstanding authority. Only compact, confirmed notes may move to a new provider. */
+    public void providerChanged(AgentTransport before, AgentTransport after) {
+        if (after == null) {
+            endSession();
+            return;
+        }
+        cancelRuns();
+        conversations.providerChanged(before == null ? "" : before.contextKey(), after.contextKey());
+    }
+
     private void retire(Member member) {
         var run = member.run;
         if (!run.members.remove(member.id, member)) return;

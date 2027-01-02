@@ -57,6 +57,7 @@ public final class SessionManager {
     public static final class Prepared implements AutoCloseable {
         private final Path world;
         private final ProfileStore profiles;
+        private final ContextStore contexts;
         private final BodyIdentity identity;
         private final BotRegistry registry;
         private final RespawnCoordinator.Snapshot deaths;
@@ -79,6 +80,7 @@ public final class SessionManager {
                 Path skins = local ? data : config.resolveSibling("skins.json");
                 catalog = skins == null ? SkinCatalog.empty() : SkinCatalog.load(skins);
                 model = local ? ModelClient.disabled() : ModelClient.open(config.resolveSibling("policy.json"), data);
+                contexts = ContextStore.open(world, local);
             } catch (IOException | RuntimeException ex) {
                 profiles.close();
                 throw ex;
@@ -96,8 +98,15 @@ public final class SessionManager {
         }
 
         @Override public void close() {
-            model.close();
-            profiles.close();
+            try {
+                model.close();
+            } finally {
+                try {
+                    contexts.close();
+                } finally {
+                    profiles.close();
+                }
+            }
         }
     }
 
@@ -190,7 +199,7 @@ public final class SessionManager {
                 (player, text) -> player.sendSystemMessage(Component.literal(text)), this::cancelRequests) : null;
         this.requests = new PendingRequests(this, data.local);
         this.actions = new WorldActions(this);
-        this.agents = new AgentRun(actions, this::model, stats());
+        this.agents = new AgentRun(actions, this::model, stats(), data.contexts);
         this.respawns = new RespawnCoordinator(server, data.world, data.deaths, io, pending, this::isUsable,
                 (owner, id) -> admit(owner, id, true), id -> !sessions.containsKey(id),
                 b -> data.registry.currentName(b.owner(), b.id()));
@@ -423,8 +432,8 @@ public final class SessionManager {
     public void testModel(ServerPlayer owner) { localModel(owner).test(owner, owner.getUUID()); }
 
     // Administrative cleanup must reach tickets even after the old player has lost permission.
-    private void cancelRequests() {
-        agents.cancelAll();
+    private void cancelRequests(ModelClient previous, ModelClient next) {
+        agents.providerChanged(previous, next);
         for (var session : List.copyOf(sessions.values())) {
             var slot = session.task;
             slot.pending().ifPresent(slot::reject);
@@ -803,7 +812,7 @@ public final class SessionManager {
     public void leave(BotId id) {
         requireThread();
         admissions.remove(id);
-        agents.forget(id);
+        agents.depart(id);
         Session session = sessions.get(id);
         if (session == null || session.state == State.LEAVING) return;
         if (session.player != null && session.restore.died()) {
@@ -843,7 +852,7 @@ public final class SessionManager {
         for (Session session : List.copyOf(sessions.values())) {
             if (session.owner == player) leave(session.binding.id());
             if (session.player == player) {
-                agents.forget(session.binding.id());
+                agents.depart(session.binding.id());
                 overhead.remove(session.binding.id());
                 session.state = State.LEAVING;
                 session.task.close();
@@ -952,7 +961,7 @@ public final class SessionManager {
         if (stopped) return closed;
         retireHost();
         respawns.close();
-        agents.cancelAll();
+        agents.endSession();
         for (var owner : List.copyOf(creations.keySet())) cancelAdmissions(owner);
         stopped = true;
         skins.close();
