@@ -151,6 +151,7 @@ class ContextStoreTest {
         for (String value : List.of("玩家名=Alice", "我的昵称是小明", "叫我小明", "我的ＩＤ是Alex",
                 "player name Alice", "UsEr_NaMe: Alex", "my name is Alex", "Call me Alice",
                 "owner=Alex", "player Alice", "user alice_123", "contact @Alex", "ＵＵＩＤ：abcd",
+                "player alice is my teammate", "user cedar helped me", "owner willow built my house",
                 "ＰｌａｙｅｒＮａｍｅ＝Ａｌｉｃｅ", "ＸＵＩＤ：123", "我的ＱＱ是12345", "昵称：小明",
                 "home X 12 Y 64 Z -37", "家在Ｘ＝１２，Ｚ＝－３７", "Y: -12", "坐标 12、64、-37",
                 "base (12.5; 64; -37)", "192.0.2.42:25565", "2001:db8::1", "play.example.org",
@@ -172,7 +173,7 @@ class ContextStoreTest {
         var doc = JsonParser.parseString(Files.readString(file())).getAsJsonObject();
         var notes = doc.getAsJsonArray("scopes").get(1).getAsJsonObject().getAsJsonArray("notes");
         for (String value : List.of("玩家名=Alice", "home X 12 Y 64 Z -37", "ＰｌａｙｅｒＮａｍｅ＝Alex",
-                "192.0.2.42", "运行／ｏｐ Alice", "play.example.org")) {
+                "192.0.2.42", "运行／ｏｐ Alice", "play.example.org", "player alice is my teammate")) {
             notes.set(0, new com.google.gson.JsonPrimitive("preference: " + value));
             String corrupt = doc.toString();
             Files.writeString(file(), corrupt);

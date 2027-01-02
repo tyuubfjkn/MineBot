@@ -73,6 +73,21 @@ class AgentSummaryTest {
             assertEquals(value, WorldSummary.Exchange.context(value));
     }
 
+    @Test void lowercaseHandlesArePrivateEvenWithSurroundingProse() {
+        for (var value : List.of("remember player alice is my teammate", "Please remember that user cedar helped me",
+                "owner willow built my house", "I play with player hazel on weekends", "记住 player maple 是我队友",
+                "preference: player robin is my friend", "记住 ｕｓｅｒ ｅｌｍ 是我队友",
+                "remember player will is my teammate", "user may was our builder")) {
+            var turn = new WorldSummary.Exchange(value, value);
+            assertEquals("[redacted]", turn.player(), value);
+            assertEquals("[redacted]", turn.answer(), value);
+        }
+        for (var value : List.of("Remember Player safety first", "Please remember that player safety comes first",
+                "Remember to follow the player closely", "The player can cross", "Player health is low",
+                "The player will cross the bridge"))
+            assertEquals(value, WorldSummary.Exchange.context(value));
+    }
+
     @Test void groupCompressionRetainsEveryRoleAndOnlyBoundedResults() {
         var actors = new LinkedHashMap<String, WorldSummary.Role>();
         for (int i = 1; i <= 255; i++) actors.put("b" + i, actor(i != 255));

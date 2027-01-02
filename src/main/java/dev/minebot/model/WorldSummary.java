@@ -28,7 +28,8 @@ public record WorldSummary(String goal, List<String> corrections, String questio
     /** Older words are context only. Never replay credentials, links, identifiers or commands. */
     public record Exchange(String player, String answer) {
         // Apply the same privacy checks before retaining dialogue, excerpts or explicit preferences.
-        // A bare lower-case label plus handle is identifying. In prose require stronger name clues.
+        // Treat a word after a player label as a possible handle even in prose. Exempt common
+        // gameplay nouns and modifiers such as "player safety" and "follow the player closely".
         private static final Pattern IDENTITY = Pattern.compile("""
                 (?iux)
                 (?:玩家|用户|角色|游戏|主人|好友)\\s*(?:的?名|叫|是|[:=]|[a-z0-9_])
@@ -39,7 +40,12 @@ public record WorldSummary(String goal, List<String> corrections, String questio
                     | secret|access[\\s_-]*key|passcode|passwd
                   )(?![a-z0-9])
                 | ^\\s*(?:player|user|owner)\\s+[a-z]+[.!?]?\\s*$
-                | \\b(?:player|user|owner)(?:\\s*[:=]|\\s+(?:is\\b|(?-i:[A-Z])|[a-z]*[0-9_]))
+                | (?<![a-z0-9_])(?:player|user|owner)(?:\\s*[:=]|\\s+(?:
+                      (?-i:[A-Z]) | [a-z]*[0-9_]
+                    | [a-z]++\\s+(?:is|was)\\s+(?:my|our|your|their|his|her)\\b
+                    | (?!(?:safety|health|inventory|equipment|movement|position|status|distance
+                         |can|could|should|would|must|may|will|closely|nearby)\\b)[a-z]
+                  ))
                 """);
         private static final Pattern LOCATION_OR_COMMAND = Pattern.compile("""
                 (?iux)
