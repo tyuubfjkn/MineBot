@@ -29,7 +29,7 @@ MineBot 是 Minecraft Java 版的 **Fabric 生存伙伴模组**。伙伴会饿�
 
 **伙伴自己死亡**后，普通生存会在核验存档后自动复活并待命。有效床或下界重生锚优先，成功用锚只扣一格。双方都死亡时先等主人。落点暂时受阻就等待，极限死亡无法复活。[查看受伤提醒、补给与复活规则](docs/survival-status.md)
 
-头顶通常以保存的名字开头，随后显示生命、饥饿和动作。真人普通受击不会群发提醒。26.1.2 与 1.21.11 中，伙伴加入真实计分板队伍时保留队伍规则，可能看到原版内部名，详见[显示限制](docs/appearance.md#改名和恢复名字)。
+头顶通常显示保存的名字、生命、饥饿和动作。你停在死亡画面时，附近原本能看到伙伴的访客仍能看到它的状态。真人普通受击不会群发提醒。26.1.2 与 1.21.11 中，伙伴加入真实计分板队伍时保留队伍规则，可能看到原版内部名，详见[显示限制](docs/appearance.md#改名和恢复名字)。
 
 - **固定指令**无需密钥。输入 `/minebot command follow Atlas,Nova` 让两人跟随。单机施工先用 `/minebot config work preview` 核对区域，再用 `/minebot config work confirm` 授权 10 分钟。给伙伴合适的镐，对准可见矿脉，用 `/minebot command mine Atlas,Nova iron 3`，两人合计最多挖三块。手动搭桥另需确认预览。
 - **AI 对话与任务**共用 `/minebot talk Atlas 把挖到的铁带给我` 这个入口。用 `/minebot config model setup` 打开本机遮罩输入框，[按接入指南配置](docs/api-key.md)。请勿把密钥写进聊天或指令。模型可能把提问理解成任务，单纯查状态请用 `status`。

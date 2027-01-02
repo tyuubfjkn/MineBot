@@ -8,7 +8,9 @@
 
 在源码根目录用仓库自带的 Gradle Wrapper 和 JDK 25 构建、运行 JUnit 并验包。26.x 游戏和 GameTest 使用 Java 25。1.21.11 游戏和 GameTest 使用 Java 21，无需预览参数，Gradle 还需能找到 Java 21 工具链。具体设置见[构建基线](../testing/baseline.md)。首次构建需下载公开依赖，缓存齐全后可加 `--offline`。测试只用新世界、模拟服务和假输入。不要在项目里放真实配置、密钥、日志或游戏存档。
 
-选择目标时只需修改示例中的 `target`，逐版执行。省略 `-Ptarget` 默认构建 26.4。26.4 的输出目录为 `build/`，其他目标为 `targets/<版本>/build/`。管理工具固定在 `admin/build/`。依次验证 26.4、26.4.1、26.3、26.2、26.1.2 和 1.21.11，固定同一源码提交。
+建议把同一提交分别导出到两个空目录，保持仓库规定的换行符。每份源码都依次验证 26.4、26.4.1、26.3、26.2、26.1.2 和 1.21.11。逐版修改示例中的 `target`，**每个目标都先执行 `clean`，并用 `--no-build-cache` 禁用构建缓存**。单用 `--rerun-tasks` 不能保证清除源码已删除的旧类。
+
+省略 `-Ptarget` 默认构建 26.4。26.4 的输出目录为 `build/`，其他目标为 `targets/<版本>/build/`。管理工具固定在 `admin/build/`。每个目标完成后，先把两份成品、测试报告和校验值按版本另存到源码目录外，再开始下一版。
 
 **Windows PowerShell**
 
@@ -17,7 +19,7 @@ $target = '26.4'
 $env:MINEBOT_SCALE_TEST = '1'
 $output = if ($target -eq '26.4') { 'build' } else { "targets/$target/build" }
 java -version
-.\gradlew.bat --max-workers=4 --console=plain "-Ptarget=$target" build :admin:test clientProbeJar runGameTest verifyDistribution --rerun-tasks --continue
+.\gradlew.bat --max-workers=4 --console=plain "-Ptarget=$target" --no-build-cache clean build :admin:test clientProbeJar runGameTest verifyDistribution --rerun-tasks --continue
 if ($LASTEXITCODE -ne 0) { throw "Build failed" }
 Get-FileHash -Algorithm SHA256 -LiteralPath "$output/libs/minebot.jar",'admin/build/distributions/minebot-admin.zip' | Format-List
 ```
@@ -32,7 +34,7 @@ then
   output=build
 fi
 java -version
-MINEBOT_SCALE_TEST=1 ./gradlew --max-workers=4 --console=plain "-Ptarget=$target" build :admin:test clientProbeJar runGameTest verifyDistribution --rerun-tasks --continue &&
+MINEBOT_SCALE_TEST=1 ./gradlew --max-workers=4 --console=plain "-Ptarget=$target" --no-build-cache clean build :admin:test clientProbeJar runGameTest verifyDistribution --rerun-tasks --continue &&
   sha256sum "$output/libs/minebot.jar" admin/build/distributions/minebot-admin.zip
 ```
 
@@ -52,14 +54,14 @@ MINEBOT_SCALE_TEST=1 ./gradlew --max-workers=4 --console=plain "-Ptarget=$target
 | 两端通用 `$output/libs/minebot.jar` | 对照[目标锁文件](../../gradle/targets/)核对 `fabric.mod.json` 的游戏和依赖版本、公共入口 `dev.minebot.MineBot` 和客户端入口 `dev.minebot.client.MineBotClient`。核对 Mixin 清单与注入签名、生产类、共享协议、资源、未启用的样例和 MIT 许可 `LICENSE-minebot`。禁止夹带管理工具、Gson 副本、测试入口与私有文件 |
 | 命名空间 | 26.x 用 `official`。1.21.11 先核对开发包与原始生产类、资源，再对照独立重映射的参考包逐项核对最终字节。只取 `remapJar` 生成的 `intermediary` 成品 |
 | 管理工具 `admin/build/distributions/minebot-admin.zip` | 顶层为 `minebot-admin/`，内有 `bin/minebot`、`lib/admin-0.4.0.jar` 和 Gson 2.15.0、两份许可。检查嵌套 JAR、启动脚本和 [Gson 校验值](../../THIRD_PARTY_NOTICES.md) |
-| 两个哈希 | 对照 `verifyDistribution` 输出的两行 SHA-256，按文件名保存完整的 64 位十六进制值。第二次干净构建或复制到测试机后再算一次。下载包应对照可信发布记录。任一值不一致先查明原因 |
+| 两次独立构建 | 按目标逐一比较两份源码各自构建的 JAR 和管理 ZIP 的字节数、SHA-256，并核对 `verifyDistribution` 输出的两行完整摘要。任一值不同就暂停发布，查明原因。复制到测试机后再验一次。下载包另与可信发布记录核对 |
 
 0.4.0 的放行核对按[生存设计第 6 节](../superpowers/specs/2027-01-01-minebot-survival-design.md#6复测与交付条件)执行。
 
-1. 用 0.3.0 生成隔离双伙伴样本。按[完整回退](rollback.md)核对名额设置、冻结顺序、绑定、名字、背包槽位和标记方块。另在临时世界[反复降额和解冻](../testing/survival-0.4.md#12111-调整名额时的存档冲突)，确认保存成功后才报告冻结，失败时保留旧上限。重启 0.4.0 复核新状态，回退使用升级前备份的独立副本。现役世界不参加。
-2. 复现主人受伤、死亡和同连接重生。检查身体、背包、跟随、待命与急停，以及旧施工授权、交货记录与迟到回复。核对拒绝越权、兼容旧指令、名牌和伤害分流。分别测试双方先后死亡、同时争用重生锚、记录缺失和极限死亡。
+1. 用 0.3.0 生成隔离双伙伴样本。退出后备份完整世界，在**打开副本前**核对主人、登记顺序、登记 UUID、身体 UUID、内部名和退出记录。加载后、伙伴下线后和世界关闭后再与原记录比对。检查名额、昵称、冻结顺序、背包槽位和标记方块。重启 0.4.0 复核新状态，按[完整回退](rollback.md)另取一份升级前备份验证回退。另在临时世界[反复降额和解冻](../testing/survival-0.4.md#12111-调整名额时的存档冲突)，确认保存成功后才报告冻结，失败时保留旧上限。现役世界不参加。
+2. 复现主人受伤、死亡和同连接重生。检查身体、背包、跟随、待命与急停，以及旧施工授权、交货记录与迟到回复。核对拒绝越权、兼容旧指令、伤害分流和死亡画面期间访客看到的名牌。分别测试双方先后死亡、同时争用重生锚、记录缺失和极限死亡。
 3. 检查 `MINEBOT_SCALE_TEST=1` 已传给实际运行的进程，核对 `MBScale` 的决策数、移动人数和复活记录。每版在安全且已加载的出生点至少测 20 次，全部自动复活，至少 95% 在 1 秒内，另列 p95 和最大用时。正常游戏速度的单人世界与加速 GameTest 分列。常规 GameTest 即使跳过规模场景也可能显示通过。
-4. 分开记录单人房主、模拟局域网访客、回环空服和没有 MineBot 的远端世界。仿真模型的回复耗时不能作为付费服务的速度承诺。把双正版观察和真实模型质量列为独立验收项。
+4. 分开记录单人房主、模拟局域网访客、回环空服和没有 MineBot 的远端世界。反复切换两个临时世界，核对断线后旧动作停止、任务隔离、退出记录和再次召回。仿真模型的回复耗时不能作为付费服务的速度承诺。把双正版观察和真实模型质量列为独立验收项。
 5. 核对发布清单恰好包含六个逐版命名的 JAR 摘要。记录制品对应源码提交，文档后续提交另列。比较源码、依赖和构建输入，若有变动必须重建并复测受影响项目。
 
 `clientProbeJar` 只生成隔离测试用的探针。用同一份目标成品分别检查主菜单、新单人世界、切档、挖掘搭桥、面板、模拟模型、局域网权限、访客加入、本机独立空服和基础性能。记录启动时的模组组合、版本不匹配时的提示、存档和回退结果。模拟连接、真人联机和[双端画面](../testing/vanilla-clients.md)分开记录。
