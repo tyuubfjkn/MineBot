@@ -30,9 +30,9 @@ public record WorldSummary(String goal, List<String> corrections, String questio
         private static final Pattern SENSITIVE = Pattern.compile(
                 "(?iu)://|www\\.|@|[a-z0-9_-][.。][a-z]{2,}|[a-z0-9_-]{24,}|\\d{7,}|(?:^|[^a-z0-9])/\\w|"
                 + "(?:\\d{1,3}\\.){3}\\d{1,3}|(?:[a-f0-9]{0,4}:){3,7}[a-f0-9]{0,4}|"
-                + "(?:-?\\d+(?:\\.\\d+)?[,， ]+){2}-?\\d+|(?<![a-z0-9_])[xyz](?:\\s*[:=]\\s*|\\s+)[+~-]?\\d|"
-                + "(?:玩家|用户|角色)\\s*(?:名|id|叫|[:=])|昵称|姓名|我叫|账号|邮箱|电话|住址|my name is |"
-                + "(?<![a-z0-9_])(?:(?:player|user|owner)\\s*[:=]|"
+                + "(?:[+−-]?\\d++(?:\\.\\d++)?[,， /]++){2}[+−-]?\\d|(?<![a-z0-9_])[xyz](?:\\s*[:=]\\s*|\\s+)[+~−-]?\\d|"
+                + "(?:玩家|用户|角色)\\s*(?:名|叫|[:=]|[a-z0-9_])|昵称|姓名|我叫|账号|邮箱|电话|住址|my name is |"
+                + "(?<![a-z0-9_])(?:(?:player|user|owner)(?:\\s*[:=]|\\s+(?-i:[A-Z0-9_]))|"
                 + "(?:(?:player|user|owner|display|real)[_ -]?(?:name|id)|nickname|uuid|uid|id|ign|gamertag)(?![a-z0-9_])|"
                 + "name\\s*[:=])|密码|密钥|秘钥|令牌|token|password|api[-_ ]?key|bearer|authorization");
 

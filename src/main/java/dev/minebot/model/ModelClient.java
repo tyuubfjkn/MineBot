@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import javax.net.ssl.SSLException;
 
 /** One startup snapshot and one reusable HTTP client per server. Never accepts live game objects. */
@@ -69,6 +70,8 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
     private static final String SUCCESS = "Last request succeeded";
     private static final int ERROR_BYTES = 8192;
     private static final int ERROR_WAIT_MS = 500;
+    private static final Pattern REPORTED_WINDOW = Pattern.compile(
+            "\\bmaximum context (?:length|window) is [1-9]\\d{0,8}(?:,\\d{3}){0,2}(?: tokens?\\b|[.!;]|$)");
     private final ProviderConfig.Policy policy;
     private final ProviderPair provider;
     private final String contextKey;
@@ -577,7 +580,7 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
             if (!(error.get("message") instanceof JsonPrimitive message) || !message.isString())
                 return false;
             String text = message.getAsString().toLowerCase(Locale.ROOT);
-            return text.contains("maximum context length is ") || text.contains("exceeds the context window")
+            return REPORTED_WINDOW.matcher(text).find() || text.contains("exceeds the context window")
                     || text.contains("context length exceeded") || text.contains("context window exceeded");
         } catch (IOException | RuntimeException invalid) {
             return false;

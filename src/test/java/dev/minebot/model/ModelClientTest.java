@@ -386,6 +386,27 @@ class ModelClientTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {400, 422})
+    void invalidParameterIsNotEvidenceOfContextOverflow(int status) throws Exception {
+        try (var server = new FakeEndpoint(tls); var client = local(server, 4, () -> 0)) {
+            var shot = conversation();
+            for (String message : List.of("Maximum context length is required", "Maximum context length is invalid",
+                    "Maximum context length is a positive integer")) {
+                server.reply(status, """
+                        {"error":{"code":"invalid_parameter","message":"%s"}}""".formatted(message), null);
+                fails(client.decide(PLAYER, UUID.randomUUID(), shot), Kind.RESPONSE, false);
+                assertEquals(65536, client.contextCapacity());
+            }
+            server.reply(status, """
+                    {"error":{"message":"The input exceeds the context window."}}""", null);
+            fails(client.decide(PLAYER, UUID.randomUUID(), shot), Kind.CAPACITY, false);
+            assertEquals(32768, client.contextCapacity());
+            assertEquals(4, client.used());
+            assertEquals(4, server.requests.size());
+        }
+    }
+
     @Test void unrelatedOversizedStalledAndCancelledErrorsCannotPoisonCapacity() throws Exception {
         var stall = new CountDownLatch(1);
         String context = "{\"error\":{\"code\":\"context_length_exceeded\"}}";

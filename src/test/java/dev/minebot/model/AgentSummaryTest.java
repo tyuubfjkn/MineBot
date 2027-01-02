@@ -45,6 +45,23 @@ class AgentSummaryTest {
         assertEquals(whole, WorldSummary.Exchange.context(whole));
     }
 
+    @Test void debugCoordinatesAndPlayerNamesNeverReturnInBackgroundOrCorrections() {
+        for (String privateText : List.of("XYZ: 123.5 / 64.0 / -92.75", "−12.1/64/+42.2", "玩家 Alice",
+                "玩家　Ａｌｉｃｅ", "Player Alice")) {
+            var turn = new WorldSummary.Exchange("记住 " + privateText, "看到了 " + privateText);
+            var snapshot = new WorldSummary("继续吗？", List.of("避开 " + privateText), "入口在哪？",
+                    Map.of("b1", actor(true)), List.of(), List.of(), WorkLimits.NONE, List.of(turn), "question",
+                    List.of("preference: " + privateText), 65536);
+            assertEquals("[redacted]", snapshot.history().getFirst().player());
+            assertEquals("[redacted]", snapshot.history().getFirst().answer());
+            assertEquals(List.of("[redacted]"), snapshot.notes());
+            assertEquals(List.of("[redacted]"), snapshot.corrections());
+            assertFalse(snapshot.json().contains(privateText));
+        }
+        assertEquals("玩家正在过桥", WorldSummary.Exchange.context("玩家正在过桥"));
+        assertEquals("The player can cross", WorldSummary.Exchange.context("The player can cross"));
+    }
+
     @Test void groupCompressionRetainsEveryRoleAndOnlyBoundedResults() {
         var actors = new LinkedHashMap<String, WorldSummary.Role>();
         for (int i = 1; i <= 255; i++) actors.put("b" + i, actor(i != 255));
