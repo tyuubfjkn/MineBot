@@ -4,6 +4,7 @@ import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.command.MineBotCommand;
 import dev.minebot.command.CommandAccess;
+import dev.minebot.skill.MiningDrops;
 import dev.minebot.task.Outcome;
 import dev.minebot.task.TaskSlot;
 import java.io.IOException;
@@ -91,6 +92,15 @@ public final class DeliveryTest {
                                  OverheadTest.Viewer other, BlockPos feet) {
         var root = feet.offset(2, 0, 3);
         var level = test.getLevel();
+        // Exercise real pickups, partial transfers and replay without randomly launching a drop
+        // beyond the pickup box. MineIronTest covers unmodified vanilla trajectories.
+        var seam = new AABB(root).inflate(1, 0, 0);
+        test.onEachTick(() -> {
+            for (var drop : level.getEntitiesOfClass(ItemEntity.class, seam)) {
+                if (drop.tickCount <= 1 && ((MiningDrops.Carrier) drop).minebot$receipt() != null)
+                    drop.setDeltaMovement(0, drop.getDeltaMovement().y, 0);
+            }
+        });
 
         var bot = manager.body(ID).orElseThrow();
         var slot = manager.task(ID).orElseThrow();
