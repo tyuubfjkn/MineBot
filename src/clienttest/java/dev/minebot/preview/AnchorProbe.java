@@ -166,11 +166,11 @@ public final class AnchorProbe implements ClientModInitializer {
                 }
                 return;
             }
-            if (step == Step.LOAD && TIMING) send(mc, Step.FIRST, "create Atlas");
-            else if (step == Step.LOAD) send(mc, Step.LIMIT, "limit " + HOST + " 2");
+            if (step == Step.LOAD && TIMING) send(mc, Step.FIRST, "bot create Atlas");
+            else if (step == Step.LOAD) send(mc, Step.LIMIT, "admin limit " + HOST + " 2");
             else if (step == Step.LIMIT && replies.contains("Registered 0 / 2 · Frozen 0"))
-                send(mc, Step.FIRST, "create Atlas");
-            else if (!TIMING && step == Step.FIRST && f.online == 1) send(mc, Step.SECOND, "create Nova");
+                send(mc, Step.FIRST, "bot create Atlas");
+            else if (!TIMING && step == Step.FIRST && f.online == 1) send(mc, Step.SECOND, "bot create Nova");
             else if (f.result != null) {
                 if (SIMULTANEOUS && (!mc.player.isAlive() || mc.level.dimension() != Level.NETHER)) return;
                 step = Step.DONE;

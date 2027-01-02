@@ -75,6 +75,6 @@ final class MineBotScreen extends PanelPage {
                     entry.alert() ? 0xffffcf71 : 0xffffffff);
             lines(g, font.split(label(entry.online() ? "online" : "offline", entry.status()), 296), 88, 3);
         }
-        if (help) lines(g, font.split(label("help.text"), 296), 127, 4);
+        if (help) lines(g, font.split(label(state.online() == 0 ? "help.offline" : "help.text"), 296), 127, 4);
     }
 }

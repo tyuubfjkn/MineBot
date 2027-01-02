@@ -133,7 +133,7 @@ public final class ScaleTest {
             loadedRespawns(seq);
             stage(seq, 8, true, false);
             stage(seq, MAX, true, false);
-            seq.thenExecute(() -> command("leave all")).thenWaitUntil(() -> test.assertTrue(roster.stream()
+            seq.thenExecute(() -> command("bot leave all")).thenWaitUntil(() -> test.assertTrue(roster.stream()
                     .allMatch(id -> manager.state(id) == SessionManager.State.OFFLINE), "Awaiting mass logout"))
                     .thenSucceed();
         });
@@ -189,7 +189,7 @@ public final class ScaleTest {
                 if (n != manager.registry().limit(issuer))
                     owner.fixture.await("Scale limit", manager.changeLimit(issuer, n).toCompletableFuture());
             }).thenWaitUntil(() -> test.assertValueEqual(manager.registry().limit(issuer), n, "Admission limit"))
-                    .thenExecute(() -> command("join all"))
+                    .thenExecute(() -> command("bot join all"))
                     .thenWaitUntil(() -> {
                         for (int i = 0; i < n; i++)
                             test.assertTrue(manager.body(roster.get(i)).isPresent(), "Joining #" + i + " " + owner.message);
@@ -225,7 +225,7 @@ public final class ScaleTest {
             for (int i = 0; i < n; i++) body(i).getInventory().setItem(8, new ItemStack(Items.STICK, i + 1));
             before = manager.stats().snapshot();
             issued = System.nanoTime();
-            if (n > 0) command(ai ? "talk all " + GOAL : "follow all");
+            if (n > 0) command(ai ? "talk all " + GOAL : "command follow all");
             ack = System.nanoTime() - issued;
             test.assertValueEqual(calls, ai ? 1 : 0, "One initial request for the whole team");
         }
@@ -248,7 +248,7 @@ public final class ScaleTest {
         void stop() {
             after = manager.stats().snapshot();
             stop = System.nanoTime();
-            if (n > 0) command("stop all");
+            if (n > 0) command("command stop all");
             stopped = System.nanoTime() - stop;
         }
 

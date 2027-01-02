@@ -82,7 +82,7 @@ public final class AiCommand {
             case RESUME, STATUS -> {
                 if (action == SessionAction.RESUME) {
                     var preview = manager.resume(owner, id);
-                    if (preview != null) return preview.contains("/minebot confirm ")
+                    if (preview != null) return preview.contains("/minebot command confirm ")
                             ? "awaiting confirmation. " + preview : preview;
                 }
                 String model = action == SessionAction.STATUS
@@ -136,11 +136,11 @@ public final class AiCommand {
             }
             case "set" -> {
                 skins.select(id, words[2], () -> privateFailure.accept(SAVE_FAILED));
-                yield "Checking skin for next join. Use /minebot skin status <name> for the result.";
+                yield "Checking skin for next join. Use /minebot bot skin status <name> for the result.";
             }
             case "reset" -> {
                 reportFailure(skins.resetAsync(id), privateFailure);
-                yield "Saving default skin for next join. Use /minebot skin status <name> for the result.";
+                yield "Saving default skin for next join. Use /minebot bot skin status <name> for the result.";
             }
             default -> skins.status(id);
         };
@@ -202,7 +202,7 @@ public final class AiCommand {
             }
         }
         var result = receipts.size() <= 8 ? String.join("\n", receipts)
-                : "Processed " + targets.size() + " companions. Check /minebot status for details.";
+                : "Processed " + targets.size() + " companions. Check /minebot bot status for details.";
         if (!accepted) throw new IllegalArgumentException(result);
         return result;
     }

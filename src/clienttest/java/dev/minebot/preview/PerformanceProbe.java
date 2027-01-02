@@ -191,7 +191,7 @@ public final class PerformanceProbe implements ClientModInitializer {
                     server.setDifficulty(Difficulty.PEACEFUL, true);
                     ProbeApi.rules(server).set(GameRules.SPAWN_MOBS, false, server);
                     origin = Vec3.atBottomCenterOf(host.blockPosition());
-                    command("limit " + host.getUUID() + " 2");
+                    command("admin limit " + host.getUUID() + " 2");
                     next(Phase.LIMIT);
                 }
                 case LIMIT -> {
@@ -200,7 +200,7 @@ public final class PerformanceProbe implements ClientModInitializer {
                 case BASELINE, FOLLOW -> route();
                 case FIRST -> {
                     if (players.getPlayers().size() != 2) return;
-                    command("create Nova");
+                    command("bot create Nova");
                     next(Phase.SECOND);
                 }
                 case SECOND -> {
@@ -228,7 +228,7 @@ public final class PerformanceProbe implements ClientModInitializer {
         if (stage == Phase.FOLLOW) {
             for (int i = 0; i < bots.size(); i++) previous[i] = bots.get(i).position();
             issued = System.nanoTime();
-            command("follow all");
+            command("command follow all");
         }
         corner(0);
     }
@@ -285,10 +285,10 @@ public final class PerformanceProbe implements ClientModInitializer {
                 moved == 0 ? "na" : String.format(Locale.ROOT, "%.3f", moved / 1e6), measuredTravel[0], measuredTravel[1],
                 (runtime.totalMemory() - runtime.freeMemory()) >> 20);
         if (bots.isEmpty()) {
-            command("create Atlas");
+            command("bot create Atlas");
             next(Phase.FIRST);
         } else {
-            command("stop all");
+            command("command stop all");
             next(Phase.STOP);
         }
     }

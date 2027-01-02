@@ -156,7 +156,7 @@ public final class Runner {
                 messages.add(share.name + " · " + share.reply + (share.stopped ? STOPPED : ""));
             }
             return messages.size() <= 8 ? String.join("\n", messages) :
-                    "Assigned up to " + total + " blocks across the team. Check /minebot status.";
+                    "Assigned up to " + total + " blocks across the team. Check /minebot bot status.";
         } finally {
             for (var share : shares) {
                 if (share.slot != null) share.slot.abandon(share.ticket);
@@ -201,7 +201,7 @@ public final class Runner {
             messages.add(sessions.registry().displayName(owner, id) + " · " + answer);
         }
         return ids.size() <= 8 ? String.join("\n", messages)
-                : "Accepted by " + ids.size() + " companions. Check /minebot status.";
+                : "Accepted by " + ids.size() + " companions. Check /minebot bot status.";
     }
 
     /** The caller supplies the server-side allowlist, never a plan received from the provider. */

@@ -55,20 +55,20 @@ class LocalSessionsTest {
     @Test void onlyTheDefaultNameMayImplicitlyCreateAnIdentity() {
         for (String tail : List.of("status MineBot", "leave MineBot", "join all", "join Ａｌｌ",
                 "join MineBot,MineBot", "join 小星", "join One，Two", "join MıneBot"))
-            assertFalse(LocalSessions.firstJoin(Order.parse(tail)), tail);
-        assertTrue(LocalSessions.firstJoin(Order.parse("join minebot")));
+            assertFalse(LocalSessions.firstJoin(Order.parse("bot " + tail)), tail);
+        assertTrue(LocalSessions.firstJoin(Order.parse("bot join minebot")));
     }
 
     @Test void refusesAHostNameCollisionBeforeSchedulingRegistration() {
         for (String host : List.of("MineBot", "minebot", "MINEBOT", "MıneBot", "ＭｉｎｅＢｏｔ")) {
             var collision = assertThrows(IllegalArgumentException.class,
-                    () -> LocalSessions.checkNewName(Order.parse("join MineBot"), host));
+                    () -> LocalSessions.checkNewName(Order.parse("bot join MineBot"), host));
             assertTrue(collision.getMessage().contains("player name"));
         }
         assertThrows(IllegalArgumentException.class,
-                () -> LocalSessions.checkNewName(Order.parse("create Ａｔｌａｓ"), "Atlas"));
-        assertDoesNotThrow(() -> LocalSessions.checkNewName(Order.parse("status MineBot"), "MineBot"));
-        assertDoesNotThrow(() -> LocalSessions.checkNewName(Order.parse("join MıneBot"), "MineBot"));
+                () -> LocalSessions.checkNewName(Order.parse("bot create Ａｔｌａｓ"), "Atlas"));
+        assertDoesNotThrow(() -> LocalSessions.checkNewName(Order.parse("bot status MineBot"), "MineBot"));
+        assertDoesNotThrow(() -> LocalSessions.checkNewName(Order.parse("bot join MıneBot"), "MineBot"));
     }
 
     @Test void requiresExactSessionProfileAndTheOriginalWorldOwnerIfPresent() {

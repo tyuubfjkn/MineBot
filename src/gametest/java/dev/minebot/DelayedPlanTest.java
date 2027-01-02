@@ -245,7 +245,7 @@ public final class DelayedPlanTest {
         slot = manager.task(ID).orElseThrow();
         test.assertValueEqual(AiCommand.dispatch(guest.player, name + " {Please follow me.}"), 0, "Wrong issuer");
         test.assertValueEqual(AiCommand.dispatch(owner.player, name + " {Please follow me.}"), 0, "Legacy migration");
-        test.assertTrue(owner.message.contains("/minebot talk MB-Delay Please follow me."), owner.message);
+        test.assertTrue(owner.message.contains("/minebot talk ") && !owner.message.contains("Please follow me."), owner.message);
         for (String invalid : List.of("mine iron 99", "follow typo", "Don't stop", "Stop after mining"))
             command(invalid, 0);
         command("wait", 1);

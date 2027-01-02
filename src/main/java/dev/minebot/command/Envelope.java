@@ -2,7 +2,7 @@ package dev.minebot.command;
 
 /** The complete text following /ai. Only the outer ASCII braces delimit the message. */
 public record Envelope(String selector, String message) {
-    static final String USAGE = "Use /ai BotName {message}.";
+    static final String USAGE = "Use /minebot help.";
 
     public static Envelope parse(String tail) {
         if (tail == null || tail.codePoints().anyMatch(c -> Character.isISOControl(c)

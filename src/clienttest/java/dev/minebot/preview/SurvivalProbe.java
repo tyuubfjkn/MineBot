@@ -164,7 +164,7 @@ public final class SurvivalProbe implements ClientModInitializer {
                 if (renamedPanel != null) {
                     checkButtons(mc);
                     renamedPanel = null;
-                    mc.getConnection().sendCommand("minebot resetname Atlas!");
+                    mc.getConnection().sendCommand("minebot bot resetname Atlas!");
                 }
                 if (outbound == null) return;
                 replies = "";
@@ -198,20 +198,20 @@ public final class SurvivalProbe implements ClientModInitializer {
                 check(server.isSingleplayerOwner(host.nameAndId()), "expected local owner");
                 ProbeApi.rules(server).set(GameRules.SPAWN_MOBS, false, server);
                 if (damage) {
-                    command("join");
+                    command("bot join MineBot");
                     until("companion joined", () -> bot != null && bot.tickCount >= 5);
-                    command("rename Nova", "Companion name set to Nova.");
+                    command("bot rename MineBot Nova", "Companion name set to Nova.");
                     then("prepare damage course", this::damageCourse);
                 } else {
                     // Capture immutable snapshots in one callback, before the loader can win a tick race.
                     idlePanel = snapshot();
-                    host.connection.handleChatCommand(new ServerboundChatCommandPacket("minebot join MineBot"));
+                    host.connection.handleChatCommand(new ServerboundChatCommandPacket("minebot bot join MineBot"));
                     preparingPanel = snapshot();
                     Class.forName(PANEL).getMethod("emergency", ServerPlayer.class).invoke(null, host);
                     until("preparation cancelled", () -> replies.contains("Companion request cancelled."));
-                    command("join");
+                    command("bot join MineBot");
                     until("companion joined", () -> bot != null && bot.tickCount >= 5);
-                    command("rename Atlas!", "Companion name set to Atlas!");
+                    command("bot rename MineBot Atlas!", "Companion name set to Atlas!");
                     then("check panel controls", () -> renamedPanel = snapshot());
                     until("name restored", () -> replies.contains("Companion name set to MineBot."));
                     then("set up course", this::setup);
@@ -251,9 +251,7 @@ public final class SurvivalProbe implements ClientModInitializer {
         steps.add(new Step(label, condition, () -> {}));
     }
 
-    private void command(String order, String... receipts) {
-        var parts = order.split(" ", 2);
-        String tail = parts[0].equals("work") ? order : parts[0] + " MineBot" + (parts.length == 2 ? " " + parts[1] : "");
+    private void command(String tail, String... receipts) {
         then("/minebot " + tail, () -> outbound = tail);
         for (String receipt : receipts) until("received " + receipt, () -> replies.contains(receipt));
     }
@@ -300,7 +298,7 @@ public final class SurvivalProbe implements ClientModInitializer {
 
     private void area(String action) {
         String setting = action.equals("revoke") ? "off" : action;
-        command("work " + setting, switch (setting) {
+        command("config work " + setting, switch (setting) {
             case "preview" -> "Preview · ";
             case "confirm" -> "Active · ";
             default -> "Work area closed.";
@@ -330,10 +328,10 @@ public final class SurvivalProbe implements ClientModInitializer {
         standBot(start.east(2));
         moveHost(Vec3.atBottomCenterOf(start));
         aim(ore);
-        command("attack", "/minebot help");
-        command("mine iron 2", DENIED);
+        command("attack MineBot", "/minebot help");
+        command("command mine MineBot iron 2", DENIED);
         area("preview");
-        command("mine iron 2", DENIED);
+        command("command mine MineBot iron 2", DENIED);
         area("confirm");
         sameTickModeChange();
         mineAndDeliver();
@@ -403,7 +401,7 @@ public final class SurvivalProbe implements ClientModInitializer {
             check(host.blockPosition().equals(start) && bot.blockPosition().equals(start.east(2))
                     && visitor.blockPosition().equals(start.south(3)), "unexpected spawn movement");
         });
-        then("/minebot follow Nova", () -> outbound = "follow Nova");
+        then("/minebot command follow Nova", () -> outbound = "command follow Nova");
         until("following", () -> replies.contains("running follow"));
         then("visible bystander hit", () -> {
             check(visitor.distanceToSqr(bot) <= 36 && bot.hasLineOfSight(visitor), "visitor out of sight");
@@ -427,10 +425,10 @@ public final class SurvivalProbe implements ClientModInitializer {
             check(age <= 160, "no approach host=" + host.position() + " bot=" + bot.position());
             return host.blockPosition().equals(start.east(10)) && bot.distanceToSqr(host) < 25 && bot.onGround();
         });
-        then("/minebot status Nova", () -> {
+        then("/minebot bot status Nova", () -> {
             check(replies.isBlank(), "late human damage message " + replies);
             standVisitor(bot.blockPosition().south(3));
-            outbound = "status Nova";
+            outbound = "bot status Nova";
         });
         until("continuous follow", () -> replies.contains("Following") && replies.contains("HP 20/20"));
         then("Nova hurt", () -> {
@@ -516,22 +514,22 @@ public final class SurvivalProbe implements ClientModInitializer {
             bot = null;
         });
         until("no automatic return", () -> age >= 5 && bot == null);
-        command("join");
+        command("bot join MineBot");
         until("original companion rejoined", () -> bot != null && bot.tickCount >= 5 && bot.getUUID().equals(original));
         aim(ore);
         area("preview");
         area("confirm");
-        command("resume", "No task is paused for supplies.");
+        command("command resume MineBot", "No task is paused for supplies.");
     }
 
     private void mineAndDeliver() {
-        command("mine iron 2", "Mining up to 2 iron ore.", "stone pickaxe or better");
-        command("resume", "stone pickaxe or better");
+        command("command mine MineBot iron 2", "Mining up to 2 iron ore.", "stone pickaxe or better");
+        command("command resume MineBot", "stone pickaxe or better");
         then("supply one pickaxe", () -> bot.getInventory().setItem(14, new ItemStack(Items.STONE_PICKAXE)));
-        until("supplied, awaiting explicit resume", () -> replies.contains("Ready. Use /minebot resume MineBot."));
+        until("supplied, awaiting explicit resume", () -> replies.contains("Ready. Use /minebot command resume MineBot."));
         then("no automatic mining", () -> check(breaks == 0 && bot.getInventory().getItem(14).getDamageValue() == 0,
                 "mined before resume"));
-        command("resume", "Mining finished. Mined 2 of 2. Collected 2 items.");
+        command("command resume MineBot", "Mining finished. Mined 2 of 2. Collected 2 items.");
         then("verify two survival breaks and two pickups", () -> {
             check(breaks == 2 && bot.getMainHandItem().is(Items.STONE_PICKAXE)
                     && bot.getMainHandItem().getDamageValue() == 2
@@ -542,7 +540,7 @@ public final class SurvivalProbe implements ClientModInitializer {
             moveHost(bot.position().add(-2.25, 0, 0));
         });
         until("safe handoff range", () -> age >= 5 && host.onGround() && host.distanceToSqr(bot) < 10);
-        command("deliver", "Tossed 2 items.");
+        command("command deliver MineBot", "Tossed 2 items.");
         then("verify real throw", () -> {
             var items = ironDrops();
             check(items.size() == 1 && items.getFirst().getItem().getCount() == 2
@@ -556,7 +554,7 @@ public final class SurvivalProbe implements ClientModInitializer {
         });
         until("owner picked up two raw iron", () -> host.getInventory().countItem(Items.RAW_IRON) == 2
                 && ironDrops().isEmpty());
-        command("deliver", "No verified mining drops to deliver.");
+        command("command deliver MineBot", "No verified mining drops to deliver.");
     }
 
     private List<ItemEntity> ironDrops() {
@@ -572,34 +570,34 @@ public final class SurvivalProbe implements ClientModInitializer {
         });
         aim(lip);
         area("revoke");
-        command("confirm", NO_PREVIEW);
-        command("bridge 3", DENIED);
+        command("command confirm MineBot", NO_PREVIEW);
+        command("command bridge MineBot 3", DENIED);
         regrant();
-        command("bridge 3", "Paused for cobblestone.");
-        command("resume", "I need 1 more cobblestone.");
+        command("command bridge MineBot 3", "Paused for cobblestone.");
+        command("command resume MineBot", "I need 1 more cobblestone.");
         // Resume must be the first companion order after revoking a supply pause.
         area("revoke");
         regrant();
-        command("resume", "No task is paused for supplies.");
-        command("bridge 3", "Paused for cobblestone.");
+        command("command resume MineBot", "No task is paused for supplies.");
+        command("command bridge MineBot 3", "Paused for cobblestone.");
         then("supply last stone", () -> bot.getInventory().setItem(15, new ItemStack(Items.COBBLESTONE)));
-        until("bridge refill ready", () -> replies.contains("Ready. Use /minebot resume MineBot."));
-        command("confirm", NO_PREVIEW);
+        until("bridge refill ready", () -> replies.contains("Ready. Use /minebot command resume MineBot."));
+        command("command confirm MineBot", NO_PREVIEW);
         String span = "Bridge east from (" + lip.east().toShortString() + ") to (" + lip.east(3).toShortString()
-                + "), 3 cobblestone. Use /minebot confirm MineBot";
-        command("resume", span);
-        command("status", "Awaiting confirmation", "Bridge 0/3");
+                + "), 3 cobblestone. Use /minebot command confirm MineBot";
+        command("command resume MineBot", span);
+        command("bot status MineBot", "Awaiting confirmation", "Bridge 0/3");
         area("revoke");
         // No intervening order may clear a stale preview on behalf of the area revocation.
         regrant();
-        command("confirm", NO_PREVIEW);
-        command("bridge 3", span);
-        command("stop", "stopped");
-        command("confirm", NO_PREVIEW);
-        command("bridge 3", span);
+        command("command confirm MineBot", NO_PREVIEW);
+        command("command bridge MineBot 3", span);
+        command("command stop MineBot", "stopped");
+        command("command confirm MineBot", NO_PREVIEW);
+        command("command bridge MineBot 3", span);
         until("hold preview", () -> age >= 15);
         then("verify untouched span", () -> verifySpan(0));
-        command("confirm", "Bridge confirmed.", "Bridge complete. Placed 3 of 3.");
+        command("command confirm MineBot", "Bridge confirmed.", "Bridge complete. Placed 3 of 3.");
         then("verify three actual uses and consumption", () -> verifySpan(3));
         area("revoke");
     }

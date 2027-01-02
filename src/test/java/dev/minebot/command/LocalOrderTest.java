@@ -27,6 +27,17 @@ class LocalOrderTest {
                 assertFalse(LocalOrder.consume(owner, command)));
     }
 
+    @Test void groupedAndPaidPacketsCannotBeNormalizedOrReplayed() {
+        for (String raw : List.of("minebot command follow stop", "minebot talk stop A  B")) {
+            LocalOrder.fromPacket(owner, raw, () -> {
+                assertFalse(LocalOrder.consume(owner, raw.replace("command ", "").replace("  ", " ")));
+                assertTrue(LocalOrder.consume(owner, raw));
+                assertFalse(LocalOrder.consume(owner, raw));
+            });
+            assertFalse(LocalOrder.consume(owner, raw));
+        }
+    }
+
     @Test void onlyOneExactPlayerPacketCanStartTheOrder() {
         assertFalse(LocalOrder.consume(owner, "ai " + TAIL));
         LocalOrder.fromPacket(owner, "ai " + TAIL, () -> {

@@ -20,7 +20,7 @@ import net.minecraft.network.chat.Component;
 
 /** Server-thread mailbox. No callbacks from the transport retain a session, player or world. */
 public final class PendingRequests {
-    private static final String FALLBACK = " Try a fixed command such as /minebot follow <name> or /minebot stop <name>.";
+    private static final String FALLBACK = " Try a fixed command such as /minebot command follow <name> or /minebot command stop <name>.";
     private static final int PER_TICK = 4;
     private final Access access;
     private final RunStats stats;

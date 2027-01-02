@@ -157,14 +157,17 @@ class EnvelopeTest {
                 assertEquals(message, Envelope.parse("MB-Scout {" + message + "}").message());
                 var unavailable = assertThrows(IllegalArgumentException.class, () -> route(
                         registry, owner, "MB-Scout {" + message + "}", (id, action) -> fail("Unexpected action")));
-                assertTrue(unavailable.getMessage().contains("/minebot talk MB-Scout "), message);
+                assertTrue(unavailable.getMessage().contains("/minebot talk "), message);
+                assertFalse(unavailable.getMessage().contains(message));
             }
             for (var message : List.of("Why did you stop?", "Mine three blocks from this iron vein, then come back.",
                     "mine three blocks from this iron vein, then come back.", "follow me", "Please follow me.")) {
                 var hint = assertThrows(IllegalArgumentException.class, () -> LegacyRoute.route(registry, owner,
                         "MB-Scout {" + message + "}", (id, action) -> fail("Unexpected action"),
                         (id, step) -> fail("Unexpected skill"), (id, words) -> fail("Unexpected skin")));
-                assertTrue(hint.getMessage().contains("/minebot talk MB-Scout " + message));
+                assertTrue(hint.getMessage().contains("/minebot talk "));
+                assertFalse(hint.getMessage().contains(message));
+                assertFalse(hint.getMessage().contains("MB-Scout"));
             }
         }
     }

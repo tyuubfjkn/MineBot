@@ -115,20 +115,20 @@ public final class HardcoreProbe implements ClientModInitializer {
     }
 
     private void checks(String name) {
-        requests.add(new Request("minebot status " + name, name + " is " + LOCK));
-        requests.add(new Request("minebot join " + name, LOCK));
+        requests.add(new Request("minebot bot status " + name, name + " is " + LOCK));
+        requests.add(new Request("minebot bot join " + name, LOCK));
         requests.add(new Request("ai " + name + " {join}", LOCK));
     }
 
     private void verify(Minecraft mc) {
         if (previous == null) {
             checks("Atlas");
-            requests.add(new Request("minebot rename Atlas Orion", "Companion name updated"));
+            requests.add(new Request("minebot bot rename Atlas Orion", "Companion name updated"));
         }
         checks("Orion");
-        requests.add(new Request("minebot join all", "No available registrations"));
-        requests.add(new Request("minebot create Nova", "No slots left"));
-        requests.add(new Request("minebot status all", "Online 0 · Registered 1 / 1 · Frozen 0 · Available 0"));
+        requests.add(new Request("minebot bot join all", "No available registrations"));
+        requests.add(new Request("minebot bot create Nova", "No slots left"));
+        requests.add(new Request("minebot bot status all", "Online 0 · Registered 1 / 1 · Frozen 0 · Available 0"));
         send(mc, Step.VERIFY, requests.element().command);
     }
 
@@ -157,7 +157,7 @@ public final class HardcoreProbe implements ClientModInitializer {
             int age = f.tick - since;
             switch (step) {
                 case LOAD -> {
-                    if (previous == null) send(mc, Step.CREATE, "minebot create Atlas");
+                    if (previous == null) send(mc, Step.CREATE, "minebot bot create Atlas");
                     else if (age >= 60 && f.removed && f.diamonds == DIAMONDS && saved(f.server)) verify(mc);
                 }
                 case CREATE -> {

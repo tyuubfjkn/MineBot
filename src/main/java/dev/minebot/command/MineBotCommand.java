@@ -10,15 +10,19 @@ import dev.minebot.MineBot;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.BotRegistry;
 import dev.minebot.bot.SessionManager;
+import dev.minebot.command.Order.Syntax;
+import dev.minebot.mixin.ListenerConnection;
 import dev.minebot.panel.PanelServer;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
-import java.util.function.Predicate;
 import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -27,6 +31,9 @@ import net.minecraft.server.level.ServerPlayer;
 public final class MineBotCommand {
     private static final Set<String> OFFLINE_OK = Set.of("status", "stop", "leave", "join", "rename", "resetname", "skin");
     private static final int PAGE = 8;
+    // Respawn replaces the player, but the original connection keeps its single hint.
+    private static final Set<Connection> HINTED =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
 
     private MineBotCommand() {}
 
@@ -78,12 +85,25 @@ public final class MineBotCommand {
         if (local && !LocalOrder.consume(player.getUUID(), tail.isEmpty() ? root : root + " " + tail)) return 0;
         try {
             Order order = root.equals("ai") ? Order.legacy(tail) : Order.parse(tail);
+            var syntax = order.syntax(root, tail);
+            Consumer<String> accepted = message -> {
+                if (syntax != Syntax.CURRENT && HINTED.add(((ListenerConnection) player.connection).minebot$connection())) {
+                    String op = order.operation().equals("limit") && order.selector().isEmpty() ? "status" : order.operation();
+                    message += "\nNew syntax · " + menu(player).usage(op);
+                }
+                tell(player, message);
+            };
             if (order.operation().equals("help")) {
-                tell(player, Order.help(order.value()));
+                accepted.accept(menu(player).help(order.value()));
                 return 1;
             }
-            if (local && MineBot.handleLocal(player, order, manager -> execute(player, manager, order))) return 1;
-            return execute(player, MineBot.sessions(server).orElseThrow(MineBotCommand::unavailable), order);
+            if (local && MineBot.handleLocal(player, order, accepted,
+                    manager -> execute(player, manager, order, syntax, accepted))) return 1;
+            var manager = MineBot.sessions(server).orElseThrow(MineBotCommand::unavailable);
+            return execute(player, manager, order, syntax, accepted);
+        } catch (Order.Usage syntax) {
+            tell(player, root.equals("ai") ? syntax.getMessage() : menu(player).syntaxError(syntax.topic));
+            return 0;
         } catch (IllegalArgumentException denied) {
             tell(player, denied.getMessage());
             return 0;
@@ -98,7 +118,7 @@ public final class MineBotCommand {
             return;
         }
         MineBot.sessions(player.level().getServer()).ifPresent(manager ->
-                execute(player, manager, Order.parse("stop all")));
+                execute(player, manager, Order.parse("stop all"), Syntax.CURRENT, text -> tell(player, text)));
     }
 
     private static IllegalArgumentException unavailable() {
@@ -109,7 +129,8 @@ public final class MineBotCommand {
         player.sendSystemMessage(Component.literal(text));
     }
 
-    private static int execute(ServerPlayer player, SessionManager manager, Order order) {
+    private static int execute(ServerPlayer player, SessionManager manager, Order order,
+                               Syntax syntax, Consumer<String> accepted) {
         var server = player.level().getServer();
         if (!CommandAccess.eligible(player) || MineBot.sessions(server).orElse(null) != manager) return 0;
         long generation = manager.generation();
@@ -119,7 +140,7 @@ public final class MineBotCommand {
         });
         try {
             AiCommand.respond(feedback -> manager.stats().command(() ->
-                    route(player, manager, order, feedback)), message -> tell(player, message), notify);
+                    route(player, manager, order, syntax, feedback)), accepted, notify);
             return 1;
         } catch (IllegalArgumentException denied) {
             tell(player, denied.getMessage());
@@ -127,12 +148,17 @@ public final class MineBotCommand {
         }
     }
 
-    private static String route(ServerPlayer source, SessionManager manager, Order order, Consumer<String> feedback) {
+    private static String route(ServerPlayer source, SessionManager manager, Order order,
+                                Syntax syntax, Consumer<String> feedback) {
         var owner = source.getUUID();
         var registry = manager.registry();
         String op = order.operation();
         switch (op) {
-            case "limit" -> { return limit(source.level().getServer(), source, manager, order, feedback); }
+            case "limit" -> {
+                // Only the old bare limit is a personal query without administrative authority.
+                if (syntax == Syntax.FLAT && order.selector().isEmpty()) return quota(registry, owner);
+                return limit(source.level().getServer(), source, manager, order, feedback);
+            }
             case "model" -> { return model(source, manager, order); }
             case "work" -> { return work(source, manager, order); }
             case "create" -> { return manager.create(source, order.selector()); }
@@ -169,9 +195,12 @@ public final class MineBotCommand {
         }
         if (ids.isEmpty()) {
             if (order.stopping()) return "No active companions. Pending joins cancelled.";
-            if (op.equals("join")) throw new IllegalArgumentException("No available registrations. Check /minebot limit.");
-            throw new IllegalArgumentException("No available companions. Use /minebot join <name>.");
+            if (op.equals("join")) throw new IllegalArgumentException("No available registrations. Check /minebot bot status.");
+            throw new IllegalArgumentException("No available companions. Use /minebot bot join <name>.");
         }
+        // A stalled AI run sends a fresh decision on resume. The old /ai root is fixed-actions only.
+        if (syntax == Syntax.AI && op.equals("resume") && manager.agents().assigned(ids.getFirst()))
+            throw new IllegalArgumentException(Order.help("resume"));
         if (op.equals("talk")) return manager.agents().talk(owner, ids, order.value());
         if (op.equals("join")) {
             for (var id : ids) manager.queueJoin(owner, id);
@@ -183,7 +212,7 @@ public final class MineBotCommand {
     }
 
     private static IllegalArgumentException frozen() {
-        return new IllegalArgumentException("Companion frozen. Check /minebot limit.");
+        return new IllegalArgumentException("Companion frozen. Check /minebot bot status.");
     }
 
     /** Explicit lists validate as a whole. "all" selects only actors applicable to this operation. */
@@ -209,9 +238,9 @@ public final class MineBotCommand {
                 var body = manager.body(id).orElse(null);
                 if (body == null || !body.isAlive()) {
                     if (all) continue;
-                    throw new IllegalArgumentException("Companion is offline. Use /minebot join <name>.");
+                    throw new IllegalArgumentException("Companion is offline. Use /minebot bot join <name>.");
                 }
-                if (!op.equals("talk") && !op.equals("wait") && manager.owner(id).orElseThrow().level() != body.level()) {
+                if (requiresSameDimension(op) && manager.owner(id).orElseThrow().level() != body.level()) {
                     if (all) continue;
                     throw new IllegalArgumentException("Companion is in " + body.level().dimension().identifier()
                             + ". Meet in the same dimension first.");
@@ -245,8 +274,8 @@ public final class MineBotCommand {
                 lines.add(name + " · Unavailable. Check identity or saved data.");
             }
         }
-        if (page < pages && order.all()) lines.add("/minebot status all " + (page + 1));
-        if (ids.isEmpty()) lines.add("Use /minebot create <name>.");
+        if (page < pages && order.all()) lines.add("/minebot bot status all " + (page + 1));
+        if (ids.isEmpty() && registry.canCreate(owner) && registry.limit(owner) > 0) lines.add("Use /minebot bot create <name>.");
         return String.join("\n", lines);
     }
 
@@ -257,12 +286,15 @@ public final class MineBotCommand {
                 + " · Available " + Math.max(0, max - count);
     }
 
+    private static IllegalArgumentException adminRequired() {
+        return new IllegalArgumentException("Limit administrator required. Use /minebot bot status for your own slots.");
+    }
+
     private static String limit(MinecraftServer server, ServerPlayer caller, SessionManager manager,
                                 Order order, Consumer<String> feedback) {
         var registry = manager.registry();
+        if (caller != null && !CommandAccess.administrator(caller, registry)) throw adminRequired();
         if (caller != null && order.selector().isEmpty()) return quota(registry, caller.getUUID());
-        if (caller != null && !CommandAccess.administrator(caller, registry))
-            throw new IllegalArgumentException("Limit administrator required. Use /minebot limit for your own slots.");
         var owner = CommandAccess.subject(server, registry, order.selector());
         String name = order.selector() + " · ";
         if (order.value().isEmpty()) return name + quota(registry, owner);
@@ -279,7 +311,7 @@ public final class MineBotCommand {
         if (!manager.local() && order.setting().equals("status")) return zone.dedicatedStatus(player);
         requireLocal(player, manager);
         return switch (order.setting()) {
-            case "preview" -> zone.preview(player) + "\n/minebot work confirm";
+            case "preview" -> zone.preview(player) + "\n/minebot config work confirm";
             case "confirm" -> {
                 zone.confirm(player);
                 yield zone.status(player);
@@ -327,40 +359,18 @@ public final class MineBotCommand {
         };
     }
 
-    record ModelAccess(boolean viewStatus, boolean use) {}
-
-    static List<String> operations(BotRegistry registry, UUID owner, boolean local, boolean pending,
-                                   ModelAccess model, Predicate<BotId> online) {
-        var roster = registry == null ? List.<BotId>of() : registry.roster(owner);
-        boolean creator = registry == null ? local : registry.canCreate(owner);
-        boolean create = creator && !pending && (registry == null || roster.size() < registry.limit(owner));
-        boolean usable = false, active = false;
-        for (var id : roster) {
-            if (registry.frozen(owner, id)) continue;
-            usable = true;
-            if (online.test(id)) {
-                active = true;
-                break;
-            }
-        }
-        var result = new ArrayList<String>();
-        for (String op : Order.OPERATIONS) {
-            boolean visible = switch (op) {
-                case "help", "status", "limit" -> true;
-                case "create" -> create;
-                case "join" -> usable || local && roster.isEmpty() && create;
-                case "rename", "resetname" -> usable;
-                case "skin" -> creator || !roster.isEmpty();
-                case "stop", "leave" -> pending || !roster.isEmpty();
-                case "model" -> local || model.viewStatus();
-                // The original host can discover setup through talk while the local model is off.
-                case "talk" -> active && (local || model.use());
-                case "work" -> local || !roster.isEmpty();
-                default -> active;
-            };
-            if (visible) result.add(op);
-        }
-        return result;
+    private static CommandMenu menu(ServerPlayer player) {
+        var server = player.level().getServer();
+        var manager = MineBot.sessions(server).orElse(null);
+        var registry = manager == null ? null : manager.registry();
+        var owner = player.getUUID();
+        boolean local = MineBot.integrated(server);
+        return CommandMenu.forPlayer(registry, owner, local, CommandAccess.administrator(player, registry),
+                manager == null ? local && MineBot.localJoinPending(player) : manager.registering(owner) != null,
+                new CommandMenu.ModelAccess(manager != null && manager.model().status(owner).isPresent(),
+                        manager != null && manager.model().allowed(owner)),
+                id -> manager.body(id).filter(ServerPlayer::isAlive).isPresent(),
+                id -> manager.body(id).orElseThrow().level() == player.level());
     }
 
     static CompletableFuture<Suggestions> suggest(CommandSourceStack stack, SuggestionsBuilder original) {
@@ -373,50 +383,43 @@ public final class MineBotCommand {
         var manager = MineBot.sessions(server).orElse(null);
         var registry = manager == null ? null : manager.registry();
         boolean local = MineBot.integrated(server);
-        List<String> visible;
-        if (console) visible = List.of("limit");
-        else {
-            var owner = player.getUUID();
-            visible = operations(registry, owner, local,
-                    manager == null ? local && MineBot.localJoinPending(player) : manager.registering(owner) != null,
-                    new ModelAccess(manager != null && manager.model().status(owner).isPresent(),
-                            manager != null && manager.model().allowed(owner)),
-                    id -> manager.body(id).filter(ServerPlayer::isAlive).isPresent());
-        }
+        var menu = console ? new CommandMenu(List.of("limit"), false, false) : menu(player);
         String tail = original.getRemaining();
         int split = tail.indexOf(' ');
-        if (split < 0) return complete(original, 0, visible);
+        if (split < 0) return complete(original, 0, menu.groups());
         String op = tail.substring(0, split);
-        if (!visible.contains(op)) return original.buildFuture();
-        original = original.createOffset(original.getStart() + split + 1);
+        if (!menu.groups().contains(op)) return original.buildFuture();
+        int offset = skipSpaces(tail, split);
+        if (Order.CHILDREN.containsKey(op)) {
+            var children = menu.children(op);
+            split = tail.indexOf(' ', offset);
+            if (split < 0) return complete(original, offset, children);
+            op = tail.substring(offset, split);
+            if (!children.contains(op)) return original.buildFuture();
+            offset = skipSpaces(tail, split);
+        }
+        original = original.createOffset(original.getStart() + offset);
         String raw = original.getRemaining();
         int cursor = raw.lastIndexOf(' ') + 1;
-        String[] args = raw.split(" +", -1);
+        String[] args = raw.split(" +", 4);
         int arg = args.length - 1;
         var items = new ArrayList<String>();
         if (op.equals("limit")) {
-            if (console || CommandAccess.administrator(player, registry)) {
-                if (arg == 0) items.addAll(CommandAccess.names(server));
-                if (arg == 1) items.addAll(List.of("0", "1", "2", "255", "reset"));
-            }
+            if (arg == 0) items.addAll(CommandAccess.names(server));
+            if (arg == 1) items.addAll(List.of("0", "1", "2", "255", "reset"));
         } else if (op.equals("help") && arg == 0) {
-            items.addAll(visible);
+            items.addAll(menu.groups());
         } else if (op.equals("model") || op.equals("work")) {
-            if (arg == 0) {
-                if (local) items.addAll(op.equals("work") ? Order.WORK : Order.MODEL);
-                else if (manager != null && (op.equals("work") ? !registry.roster(player.getUUID()).isEmpty()
-                        : manager.model().status(player.getUUID()).isPresent())) items.add("status");
-            }
+            if (arg == 0) items.addAll(local ? op.equals("work") ? Order.WORK : Order.MODEL : List.of("status"));
         } else if (op.equals("skin") && arg == 0) {
-            if (registry == null || registry.roster(player.getUUID()).isEmpty()) items.add("list");
-            else items.addAll(Order.SKIN);
+            items.addAll(menu.skinTargets() ? Order.SKIN : List.of("list"));
         } else if (op.equals("skin") && arg == 2 && args[0].equals("set") && manager != null) {
-            if (registry.canCreate(player.getUUID()) || !registry.roster(player.getUUID()).isEmpty())
+            if (menu.skinTargets())
                 items.addAll(manager.skins().list());
         } else if (op.equals("mine") && arg == 1) {
             items.add("iron");
         } else if (!op.equals("create") && !op.equals("help") && (op.equals("skin")
-                ? arg == 1 && !args[0].equals("list") : arg == 0)) {
+                ? arg == 1 && Order.SKIN.contains(args[0]) && !args[0].equals("list") : arg == 0)) {
             boolean single = Order.SINGLE.contains(op);
             if (!single) cursor = Math.max(cursor, raw.lastIndexOf(',') + 1);
             if (local && op.equals("join") && (registry == null || registry.roster(player.getUUID()).isEmpty()))
@@ -425,7 +428,10 @@ public final class MineBotCommand {
                 UUID owner = player.getUUID();
                 for (var id : registry.roster(owner)) {
                     if (!op.equals("status") && registry.frozen(owner, id)) continue;
-                    if (!OFFLINE_OK.contains(op) && manager.body(id).filter(ServerPlayer::isAlive).isEmpty()) continue;
+                    if (!OFFLINE_OK.contains(op)) {
+                        var body = manager.body(id).orElse(null);
+                        if (body == null || !body.isAlive() || requiresSameDimension(op) && body.level() != player.level()) continue;
+                    }
                     try {
                         items.add(registry.displayName(owner, id));
                     } catch (IllegalArgumentException unavailable) {
@@ -439,6 +445,15 @@ public final class MineBotCommand {
             }
         }
         return complete(original, cursor, items);
+    }
+
+    private static boolean requiresSameDimension(String op) {
+        return !op.equals("talk") && !op.equals("wait");
+    }
+
+    private static int skipSpaces(String text, int offset) {
+        while (offset < text.length() && text.charAt(offset) == ' ') offset++;
+        return offset;
     }
 
     static CompletableFuture<Suggestions> complete(SuggestionsBuilder original, int cursor, List<String> values) {

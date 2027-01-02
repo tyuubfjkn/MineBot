@@ -78,7 +78,7 @@ public final class EnglishTripTest {
                     .thenExecuteAfter(3, () -> {
                         slot = manager.task(ID).orElseThrow();
                         bot = manager.body(ID).orElseThrow();
-                        send("mine MB-Trip iron 99");
+                        send("command mine MB-Trip iron 99");
                         send("talk MB-Trip");
                         test.assertValueEqual(model.calls(), 0, "Invalid order reached the model");
                     });
@@ -157,7 +157,7 @@ public final class EnglishTripTest {
                     distractors.add(mob);
                     owner.player.snapTo(Vec3.atBottomCenterOf(ore.north(3 + step).west(2)), 0, 0);
                     int before = owner.messages;
-                    send("status MB-Trip");
+                    send("bot status MB-Trip");
                     test.assertTrue(owner.messages > before && owner.message.contains("pending"), owner.message);
                 });
             }
@@ -196,7 +196,7 @@ public final class EnglishTripTest {
         seq.thenExecute(this::begin).thenExecuteAfter(8, () -> {
             owner.player.snapTo(Vec3.atBottomCenterOf(ore.north(8)), 0, 0);
             owner.player.lookAt(EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(other));
-            if (stop) send("stop MB-Trip");
+            if (stop) send("command stop MB-Trip");
             else bot.level().removeBlock(ore, false);
             test.assertValueEqual(model.reply(), !stop, "Request cancellation");
         }).thenExecuteAfter(30, () -> {
@@ -204,7 +204,7 @@ public final class EnglishTripTest {
             if (!stop) {
                 int before = owner.messages;
                 test.assertTrue(owner.literals.stream().anyMatch(s -> s.contains("target")), owner.message);
-                send("status MB-Trip");
+                send("bot status MB-Trip");
                 test.assertTrue(owner.messages > before && !owner.message.contains("pending"), owner.message);
             }
             for (var p : vein(ore))

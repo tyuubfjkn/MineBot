@@ -20,6 +20,6 @@ public record BridgePreview(UUID owner, Ticket ticket, BlockPos first, BlockPos 
 
     public String describe(String name) {
         return "Bridge " + direction.getName() + " from (" + first.toShortString() + ") to ("
-                + last.toShortString() + "), " + count + " cobblestone. Use /minebot confirm " + name + " within 30 seconds.";
+                + last.toShortString() + "), " + count + " cobblestone. Use /minebot command confirm " + name + " within 30 seconds.";
     }
 }

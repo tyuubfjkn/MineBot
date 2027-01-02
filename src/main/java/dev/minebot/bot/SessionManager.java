@@ -251,7 +251,7 @@ public final class SessionManager {
     public void checkJoin(UUID owner, BotId id) {
         requireThread();
         var binding = registry().binding(owner, id);
-        if (!isUsable(binding)) throw new IllegalArgumentException("Companion frozen. Check /minebot limit.");
+        if (!isUsable(binding)) throw new IllegalArgumentException("Companion frozen. Check /minebot bot status.");
         respawns.requireAvailable(id);
     }
 
@@ -285,7 +285,7 @@ public final class SessionManager {
         UUID owner = player.getUUID();
         if (!registry().canCreate(owner)) throw new IllegalArgumentException("Creation is disabled for this player.");
         if (registry().roster(owner).size() >= registry().limit(owner))
-            throw new IllegalArgumentException("No slots left. Check /minebot limit.");
+            throw new IllegalArgumentException("No slots left. Check /minebot bot status.");
         if (creations.containsKey(owner)) throw new IllegalArgumentException("A registration is already pending.");
         var token = new Creation(UUID.randomUUID(), name);
         var saved = registry().create(owner, name);
@@ -300,7 +300,7 @@ public final class SessionManager {
                 queueJoin(owner, id);
                 player.sendSystemMessage(Component.literal(name + " registered and queued to join."));
             } catch (IllegalArgumentException refused) {
-                player.sendSystemMessage(Component.literal(name + " registered. Check /minebot limit and use /minebot join " + name));
+                player.sendSystemMessage(Component.literal(name + " registered. Check /minebot bot status and use /minebot bot join " + name));
             }
         }, server);
         return "Registering " + name + "…";
@@ -344,8 +344,8 @@ public final class SessionManager {
         if (!announced.add(owner)) return;
         int frozen = registry().roster(owner).size() - registry().limit(owner);
         if (frozen > 0) player.sendSystemMessage(Component.literal(frozen + " companions frozen. "
-                + (data.local ? "Raise /minebot limit " + player.nameAndId().name() + " <number> and join them again."
-                : "Ask the server administrator to raise your /minebot limit.")));
+                + (data.local ? "Raise your registration limit with /minebot admin limit " + player.nameAndId().name() + " <number> and join them again."
+                : "Ask the server administrator to raise your registration limit.")));
     }
 
     private void tryJoin(UUID owner, BotId id) {
@@ -354,7 +354,7 @@ public final class SessionManager {
         } catch (IllegalArgumentException refused) {
             var player = server.getPlayerList().getPlayer(owner);
             if (player != null && CommandAccess.eligible(player)) player.sendSystemMessage(Component.literal(
-                    "Could not join a companion. Check /minebot status and /minebot limit."));
+                    "Could not join a companion. Check /minebot bot status."));
         }
     }
 
@@ -596,7 +596,7 @@ public final class SessionManager {
         boolean notify = pause.isPresent() && pause.get().notifyReady(gaps, requests);
         if (requests.isEmpty() && !notify) return;
         String name = registry().displayName(session.binding.owner(), id);
-        String prompt = notify ? "Ready. Use /minebot resume " + name + "." : "";
+        String prompt = notify ? "Ready. Use /minebot command resume " + name + "." : "";
         String message = (Needs.describe(requests) + " " + prompt).trim();
         session.owner.sendSystemMessage(Component.literal(name + " · " + message));
     }
@@ -699,7 +699,7 @@ public final class SessionManager {
     private void admit(UUID owner, BotId id, boolean reserved) {
         requireThread();
         var binding = data.registry.binding(owner, id);
-        if (!isUsable(binding)) throw new IllegalArgumentException("Companion frozen. Check /minebot limit.");
+        if (!isUsable(binding)) throw new IllegalArgumentException("Companion frozen. Check /minebot bot status.");
         respawns.requireAvailable(id);
         var player = server.getPlayerList().getPlayer(owner);
         if (player == null || CarpetBody.fake(player)) throw new IllegalArgumentException("Owner unavailable");

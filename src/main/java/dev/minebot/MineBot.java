@@ -160,9 +160,10 @@ public final class MineBot implements ModInitializer {
         return local != null && local.present(source);
     }
 
-    public static boolean handleLocal(ServerPlayer source, Order order, Consumer<SessionManager> continuation) {
+    public static boolean handleLocal(ServerPlayer source, Order order, Consumer<String> accepted,
+                                      Consumer<SessionManager> continuation) {
         var local = LOCAL.get(source.level().getServer());
-        return local == null || local.handle(source, order, continuation);
+        return local == null || local.handle(source, order, accepted, continuation);
     }
 
     public static boolean cancelLocalJoin(ServerPlayer source) {

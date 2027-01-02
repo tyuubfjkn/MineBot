@@ -41,6 +41,7 @@ final class LocalSessions {
     private ServerPlayer requester;
     private Order pending;
     private Consumer<SessionManager> ready;
+    private Consumer<String> accepted;
     private boolean checked;
     private CompletableFuture<SessionManager.Prepared> loading;
 
@@ -121,7 +122,7 @@ final class LocalSessions {
         if ((firstJoin(command) || command.operation().equals("create"))
                 && (command.targets(ownerName) || command.selector().equalsIgnoreCase(ownerName)))
             throw new IllegalArgumentException("Companion name conflicts with your player name. "
-                    + "Use /minebot create <anotherName>.");
+                    + "Use /minebot bot create <anotherName>.");
     }
 
     private boolean requiresStore() {
@@ -131,14 +132,14 @@ final class LocalSessions {
                 || pending.operation().equals("model") && !Set.of("status", "test", "off").contains(pending.setting());
     }
 
-    boolean handle(ServerPlayer source, Order order, Consumer<SessionManager> continuation) {
+    boolean handle(ServerPlayer source, Order order, Consumer<String> success, Consumer<SessionManager> continuation) {
         if (!owner(source)) return true;
         if (MineBot.sessions(server).isPresent()) return false;
         if (requester != null && pending != null) {
             if (requester == source && order.stopping()
                     && (order.all() || order.targets(pending.selector()))) {
                 cancel();
-                source.sendSystemMessage(Component.literal("Companion request cancelled."));
+                success.accept("Companion request cancelled.");
             } else source.sendSystemMessage(Component.literal("Preparing MineBot. Please try again shortly."));
             return true;
         }
@@ -146,6 +147,7 @@ final class LocalSessions {
         if (requester == null) start(source);
         pending = order;
         ready = continuation;
+        accepted = success;
         return true;
     }
 
@@ -185,7 +187,7 @@ final class LocalSessions {
             if (data == null) {
                 loading = null;
                 if (requiresStore()) return; // A create arrived during the read-only existence check.
-                if (command != null) source.sendSystemMessage(Component.literal(emptyResponse(command)));
+                if (command != null) emptyResponse(source, command);
                 cancel();
                 return;
             }
@@ -194,6 +196,7 @@ final class LocalSessions {
             requester = null;
             pending = null;
             ready = null;
+            accepted = null;
             earlyVisitors.forEach(manager::visitor);
             earlyVisitors.clear();
         } catch (RuntimeException unavailable) {
@@ -207,15 +210,25 @@ final class LocalSessions {
         if (continuation != null && owner(source)) continuation.accept(manager);
     }
 
-    private String emptyResponse(Order command) {
-        return switch (command.operation()) {
+    private void emptyResponse(ServerPlayer source, Order command) {
+        String quota = "Registered 0 / 1 · Frozen 0 · Available 1";
+        String first = "No registered companions. Use /minebot bot join MineBot or /minebot bot create <name>.";
+        String response = switch (command.operation()) {
             case "limit" -> command.selector().isEmpty() || command.selector().equalsIgnoreCase(host.name())
-                    || command.selector().equalsIgnoreCase(host.id().toString())
-                    ? "Registered 0 / 1 · Frozen 0 · Available 1" : "Use the original host's name.";
-            case "model" -> "Model off. Use /minebot model setup.";
-            case "work" -> "Work area off. Join a companion first.";
-            default -> "No registered companions. Use /minebot join MineBot or /minebot create <name>.";
+                    || command.selector().equalsIgnoreCase(host.id().toString()) ? quota : null;
+            case "status" -> command.all() && (command.value().isEmpty() || command.value().equals("1"))
+                    ? "Online 0 · " + quota + " · Page 1/1\n" + first : null;
+            case "model" -> command.setting().equals("status") ? "Model off. Use /minebot config model setup." : null;
+            case "work" -> command.setting().equals("status") ? "Work area off. Join a companion first." : null;
+            default -> null;
         };
+        if (response != null) accepted.accept(response);
+        else source.sendSystemMessage(Component.literal(switch (command.operation()) {
+            case "limit" -> "Use the original host's name.";
+            case "model" -> "Model off. Use /minebot config model setup.";
+            case "work" -> "Work area off. Join a companion first.";
+            default -> first;
+        }));
     }
 
     private static CompletableFuture<SessionManager.Prepared> prepare(Path world, UUID owner, Path skins, boolean create) {
@@ -260,6 +273,7 @@ final class LocalSessions {
         if (requester == null) return;
         requester = null;
         ready = null;
+        accepted = null;
         pending = null;
         lease.releaseAfter(loading == null ? CompletableFuture.completedFuture(null) : discard(loading));
         loading = null;

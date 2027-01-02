@@ -168,7 +168,7 @@ class PendingRequestsTest implements PendingRequests.Access {
         assertTrue(slot.pending().isEmpty());
         assertTrue(slot.isCurrent(follow));
         assertEquals(1, notices.size());
-        assertTrue(notices.getFirst().contains("/minebot follow <name>"));
+        assertTrue(notices.getFirst().contains("/minebot command follow <name>"));
         assertTrue(requests.status(slot).contains("timed out"));
         assertTrue(notices.getFirst().contains("timed out"));
         var s = stats.snapshot();
@@ -323,7 +323,7 @@ class PendingRequestsTest implements PendingRequests.Access {
         assertEquals(before + attempts, sent.size());
         assertEquals(messages + 1, notices.size());
         assertEquals(" · " + reason, requests.status(slot));
-        assertEquals(reason + " Try a fixed command such as /minebot follow <name> or /minebot stop <name>.", notices.getLast());
+        assertEquals(reason + " Try a fixed command such as /minebot command follow <name> or /minebot command stop <name>.", notices.getLast());
     }
 
     @Test void noRetryForAuthBudgetBadDataOrObsoleteOrders() {

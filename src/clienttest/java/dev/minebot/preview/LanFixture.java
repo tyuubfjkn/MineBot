@@ -94,8 +94,8 @@ final class LanFixture {
                 "guest did not join via the normal callback");
         check(guest.permissions().hasPermission(Permissions.COMMANDS_MODERATOR), "guest cheats unavailable");
         check(panel(guest) == null, "guest acquired host controls");
-        for (String tail : List.of("work preview", "rename MineBot Stolen", "limit " + host.nameAndId().name() + " 0",
-                "model setup", "stop all"))
+        for (String tail : List.of("config work preview", "bot rename MineBot Stolen", "admin limit " + host.nameAndId().name() + " 0",
+                "config model setup", "command stop all"))
             guest.connection.handleChatCommand(new ServerboundChatCommandPacket("minebot " + tail));
         check(Class.forName("dev.minebot.panel.PanelServer").getMethod("takeSetup", MinecraftServer.class)
                 .invoke(null, server) == null, "guest requested host model setup");

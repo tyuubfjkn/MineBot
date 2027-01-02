@@ -236,12 +236,12 @@ public final class CarpetBody {
             var camp = binding.camp();
             boolean nearby = BotRegistry.atOwner(binding);
             BlockPos pos = nearby ? WorldWatch.localCamp(owner).orElseThrow(() -> {
-                refusal = "No safe ground nearby. Find open ground and retry /minebot join <name>.";
+                refusal = "No safe ground nearby. Find open ground and retry /minebot bot join <name>.";
                 return new IllegalStateException("No safe ground");
             })
                     : new BlockPos(camp.x(), camp.y(), camp.z());
             if (!nearby && !clearSpawn(body.level(), pos)) {
-                refusal = "No safe ground at camp. Clear the landing and retry /minebot join <name>.";
+                refusal = "No safe ground at camp. Clear the landing and retry /minebot bot join <name>.";
                 throw new IllegalStateException("Camp unavailable");
             }
             body.snapTo(Vec3.atBottomCenterOf(pos), 0, 0);
@@ -313,7 +313,7 @@ public final class CarpetBody {
         var box = body.getBoundingBox();
         for (var other : level.players()) {
             if (box.intersects(other.getBoundingBox())) {
-                refusal = "The landing is occupied. Clear it and retry /minebot join <name>.";
+                refusal = "The landing is occupied. Clear it and retry /minebot bot join <name>.";
                 if (respawn) throw new Waiting("waiting for an unoccupied spawn", true);
                 throw new Retry("spawn occupied");
             }

@@ -31,9 +31,12 @@ import net.minecraft.world.level.storage.LevelResource;
 /** Opt-in chat completion and command packet checks on a private, disposable survival connection. */
 public final class CommandProbe implements ClientModInitializer {
     private static final String NAME = "MineBotTab";
-    private static final String[] EMPTY = "help join create status skin work model limit".split(" ");
-    private static final String[] FULL = ("help join talk status stop follow wait return retreat resume "
-            + "leave rename resetname skin mine deliver bridge confirm work model limit").split(" ");
+    private static final String[] EMPTY = {"help", "bot", "config", "admin"};
+    private static final String[] FULL = {"help", "bot", "config", "admin", "talk", "command"};
+    private static final String[] ACTIONS = {"follow", "wait", "return", "retreat", "mine", "deliver",
+            "bridge", "confirm", "resume", "stop"};
+    private static final String[] FULL_BOT = {"join", "leave", "status", "rename", "resetname", "skin"};
+    private record Inspection(Object manager, long commands) {}
     private record Step(String label, BooleanSupplier done) {}
     private final ArrayDeque<Step> steps = new ArrayDeque<>();
     private Path root, world;
@@ -43,6 +46,10 @@ public final class CommandProbe implements ClientModInitializer {
     private String replies = "";
     private long started;
     private boolean sent, ended;
+    private static final String CANARY = "MBSyntheticProbeOnly";
+    private boolean echoedCanary;
+    private int migrationHints = -1; // Client thread only.
+    private long commandsBefore; // Server thread only.
     private Object followTicket; // Server thread only.
 
     @Override
@@ -52,7 +59,12 @@ public final class CommandProbe implements ClientModInitializer {
         if (!marked()) return;
         started = System.nanoTime();
         ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
-            if (target != null && !overlay && sent) replies += "\n" + message.getString();
+            if (target == null) return;
+            String text = message.getString();
+            if (text.contains(CANARY)) echoedCanary = true;
+            if (overlay) return;
+            if (sent) replies += "\n" + text;
+            if (migrationHints >= 0 && text.contains("/minebot bot status")) migrationHints++;
         });
         ClientTickEvents.END_CLIENT_TICK.register(this::tick);
     }
@@ -89,6 +101,7 @@ public final class CommandProbe implements ClientModInitializer {
         if (ended) return;
         String result = "TAB_PROBE_PASS tab";
         try {
+            check(!echoedCanary, "setup input echoed in game feedback");
             check(System.nanoTime() - started < (target == null ? 180L : 20L) * 1_000_000_000, "timeout");
             if (world == null) {
                 if (ProbeApi.screen(mc) instanceof TitleScreen && !ProbeApi.hasOverlay(mc) && mc.isGameLoadFinished())
@@ -129,80 +142,132 @@ public final class CommandProbe implements ClientModInitializer {
         server("host", () -> host());
         tab(mc, "", EMPTY);
         tab(mc, "ta");
-        tab(mc, "cr", "create");
+        tab(mc, "cr");
         tab(mc, "help ", EMPTY);
+        tab(mc, "bot ", "create", "join", "status", "skin");
+        tab(mc, "bot cr", "create");
+        tab(mc, "config ", "model", "work");
+        tab(mc, "admin ", "limit");
+        tab(mc, "command ");
         tab(mc, "talk ");
-        tab(mc, "join ", "MineBot");
-        tab(mc, "model ", "setup", "status", "test", "interval", "limit", "off");
-        tab(mc, "work ", "preview", "confirm", "status", "off");
-        tab(mc, "skin ", "list");
-        tab(mc, "limit ", host);
-        tab(mc, "limit " + host + " ", "0", "1", "2", "255", "reset");
-        send(mc, "status", "No registered companions");
-        send(mc, "limit", "Registered 0 / 1");
+        tab(mc, "bot join ", "MineBot");
+        tab(mc, "config model ", "setup", "status", "test", "interval", "limit", "off");
+        tab(mc, "config work ", "preview", "confirm", "status", "off");
+        tab(mc, "bot skin ", "list");
+        tab(mc, "admin limit ", host);
+        tab(mc, "admin limit " + host + " ", "0", "1", "2", "255", "reset");
+        send(mc, "bot status", "Registered 0 / 1");
+        send(mc, "admin limit", "Registered 0 / 1");
         server("empty queries", () -> check(target.getPlayerList().getPlayers().size() == 1
                 && Files.notExists(world.resolve("minebot/local.json")), "query registered a companion"));
-        send(mc, "limit " + host + " 2", "Registered 0 / 2");
-        send(mc, "create Atlas", "Atlas registered and queued");
+        send(mc, "admin limit " + host + " 2", "Registered 0 / 2");
+        send(mc, "bot create Atlas", "Atlas registered and queued");
         steps.add(new Step("Atlas online", () -> mc.level.players().size() == 2));
-        send(mc, "create stop", "stop registered and queued");
+        send(mc, "bot create stop", "stop registered and queued");
         steps.add(new Step("stop online", () -> mc.level.players().size() == 3));
 
         tab(mc, "", FULL);
         tab(mc, "ta", "talk");
         tab(mc, "cr");
+        tab(mc, "fo");
+        tab(mc, "st");
         tab(mc, "help ", FULL);
-        tab(mc, "skin ", "list", "set", "status", "reset");
+        tab(mc, "command ", ACTIONS);
+        tab(mc, "bot ", FULL_BOT);
+        tab(mc, "bot cr");
+        tab(mc, "config ", "model", "work");
+        tab(mc, "admin ", "limit");
+        tab(mc, "bot skin ", "list", "set", "status", "reset");
         tab(mc, "talk ", "Atlas", "stop", "all");
-        tab(mc, "follow s", "stop");
-        tab(mc, "follow Atlas,s", "stop");
-        tab(mc, "follow Atlas, ");
+        tab(mc, "command follow s", "stop");
+        tab(mc, "command follow Atlas,s", "stop");
+        tab(mc, "command follow Atlas, ");
         tab(mc, "talk Atlas ");
-        tab(mc, "mine Atlas ", "iron");
-        tab(mc, "skin set ", "Atlas", "stop");
-        tab(mc, "confirm ", "Atlas", "stop");
-        tab(mc, "limit ", host);
+        tab(mc, "command mine Atlas ", "iron");
+        tab(mc, "bot skin set ", "Atlas", "stop");
+        tab(mc, "command confirm ", "Atlas", "stop");
+        tab(mc, "admin limit ", host);
         server("live permissions", this::permissions);
-        send(mc, "follow stop", "stop is online and running follow");
-        send(mc, "status Atlas", "Idle");
+        send(mc, "help command", "follow");
+        server("command count before grouped and legacy inputs", () -> commandsBefore = inspect().commands());
+        // Each leaf is valid in another group. A disabled model alone cannot prove that /ai skipped talk.
+        send(mc, "bot follow Atlas", "/minebot ");
+        send(mc, "command status Atlas", "/minebot ");
+        packet(mc, "legacy free text", "ai Atlas {Is this place safe?}", "/minebot talk");
+        packet(mc, "inline setup token", "minebot config model setup token=" + CANARY, "/minebot config model setup");
+        server("rejected packets never entered routing", () -> check(inspect().commands() == commandsBefore,
+                "unexpected route for wrong group, /ai or inline setup"));
+
+        // A parsed legacy query fails during lookup. The grouped follow reply fences off its feedback.
+        steps.add(new Step("start counting migration hints", () -> {
+            migrationHints = 0;
+            return true;
+        }));
+        send(mc, "status Missing", "Unknown or unavailable companion");
+        send(mc, "command follow stop", "stop is online and running follow");
+        steps.add(new Step("failed alias kept the hint available", () -> {
+            check(migrationHints == 0, "migration hint before first successful alias");
+            return true;
+        }));
+        send(mc, "status Atlas", "Atlas is online", "Idle", "/minebot bot status");
+        send(mc, "status Atlas", "Atlas is online", "Idle");
+        // A distinct reply on the same connection follows any feedback from both aliases.
+        send(mc, "bot status stop", "stop is online", "Following");
+        steps.add(new Step("single migration hint", () -> {
+            check(migrationHints == 1, "expected one migration hint, got " + migrationHints);
+            migrationHints = -1;
+            return true;
+        }));
+        // RunStats counts the failed lookup as well as the four successful routes.
+        server("one execution per grouped and flat input", () -> check(inspect().commands() == commandsBefore + 5,
+                "wrong routed command count"));
         server("capture follow", () -> followTicket = activeFollow());
-        send(mc, "Atlas follow", "Tab for more");
-        send(mc, "tlak Atlas hello", "Tab for more");
-        send(mc, "follow", "Use /minebot follow");
-        send(mc, "talk Atlas", "Use /minebot talk");
+        send(mc, "Atlas follow", "/minebot ");
+        send(mc, "tlak Atlas hello", "/minebot ");
+        send(mc, "command follow", "/minebot command follow");
+        send(mc, "talk Atlas", "/minebot talk");
         send(mc, "talk Atlas 你好， stop 还在跟随吗？", "AI unavailable");
-        send(mc, "wait stop, Atlas", "Use /minebot wait");
-        send(mc, "wait stop,Missing", "Unknown or unavailable companion");
-        send(mc, "wait @a", "Use /minebot wait");
-        send(mc, "limit Atlas 0", "unambiguous player name");
-        send(mc, "status stop", "Following");
-        send(mc, "status Atlas", "Idle");
+        send(mc, "command wait stop, Atlas", "/minebot command wait");
+        send(mc, "command wait stop,Missing", "Unknown or unavailable companion");
+        send(mc, "command wait @a", "/minebot command wait");
+        send(mc, "admin limit Atlas 0", "unambiguous player name");
+        send(mc, "bot status stop", "Following");
+        send(mc, "bot status Atlas", "Idle");
         server("invalid orders", () -> check(activeFollow() == followTicket, "follow task replaced"));
 
-        send(mc, "rename Atlas " + host, "Companion name set to " + host);
-        tab(mc, "status ", host, "stop", "all");
-        tab(mc, "limit ", host);
-        send(mc, "limit " + host + " 4", "Registered 2 / 4");
-        send(mc, "limit", "Registered 2 / 4");
-        tab(mc, "cr", "create");
-        send(mc, "status " + host, host + " is online");
-        send(mc, "resetname " + host, "Companion name set to Atlas");
-        send(mc, "status Atlas", "Idle");
-        send(mc, "stop Atlas,stop", "stop is online and stopped");
-        send(mc, "leave stop", "leave requested");
+        send(mc, "bot rename Atlas " + host, "Companion name set to " + host);
+        tab(mc, "bot status ", host, "stop", "all");
+        tab(mc, "admin limit ", host);
+        send(mc, "admin limit " + host + " 4", "Registered 2 / 4");
+        send(mc, "bot status", "Registered 2 / 4");
+        tab(mc, "cr");
+        tab(mc, "bot cr", "create");
+        send(mc, "bot status " + host, host + " is online");
+        send(mc, "bot resetname " + host, "Companion name set to Atlas");
+        send(mc, "bot status Atlas", "Idle");
+        send(mc, "command stop Atlas,stop", "Atlas is online and stopped", "stop is online and stopped");
+        send(mc, "command follow stop", "stop is online and running follow");
+        send(mc, "stop all", "Atlas is online and stopped", "stop is online and stopped");
+        send(mc, "bot leave stop", "leave requested");
         steps.add(new Step("stop offline", () -> mc.level.players().size() == 2));
         tab(mc, "talk ", "Atlas", "all");
-        tab(mc, "status ", "Atlas", "stop", "all");
+        tab(mc, "bot status ", "Atlas", "stop", "all");
+        server("free command metrics", this::inspect);
     }
 
-    private void send(Minecraft mc, String tail, String expected) {
-        steps.add(new Step("command " + tail.split(" ")[0] + " #" + steps.size(), () -> {
+    private void send(Minecraft mc, String tail, String... expected) {
+        packet(mc, "command " + tail, "minebot " + tail, expected);
+    }
+
+    private void packet(Minecraft mc, String label, String command, String... expected) {
+        steps.add(new Step(label + " #" + steps.size(), () -> {
             if (!sent) {
                 replies = "";
                 sent = true;
-                mc.getConnection().sendCommand("minebot " + tail);
+                mc.getConnection().sendCommand(command);
             }
-            return replies.contains(expected);
+            for (var text : expected) if (!replies.contains(text)) return false;
+            return true;
         }));
     }
 
@@ -222,8 +287,8 @@ public final class CommandProbe implements ClientModInitializer {
                         var expected = new HashSet<String>();
                         for (String value : values) expected.add(prefix + value);
                         for (var item : result.getList())
-                            check(expected.remove(item.apply(input)), "unexpected completion or replacement range");
-                        check(expected.isEmpty(), "missing " + expected.size() + " completions");
+                            check(expected.remove(item.apply(input)), "unexpected completion " + item.apply(input));
+                        check(expected.isEmpty(), "missing completions " + expected);
                     });
             return completed();
         }));
@@ -257,12 +322,13 @@ public final class CommandProbe implements ClientModInitializer {
         var actors = target.getPlayerList().getPlayers();
         check(actors.size() == 3, "expected two companions");
         for (var actor : actors) {
-            for (String op : List.of("", "limit ", "talk ")) {
+            for (String op : List.of("", "admin ", "admin limit ", "talk ")) {
                 var result = CommandProbeApi.server(actor, reader("/minebot " + op)).getNow(null);
                 check(result != null, "incomplete server suggestions");
                 var expected = actor != host ? Set.of() : switch (op) {
                     case "" -> Set.of(FULL);
-                    case "limit " -> Set.of(host.nameAndId().name());
+                    case "admin " -> Set.of("limit");
+                    case "admin limit " -> Set.of(host.nameAndId().name());
                     default -> Set.of("Atlas", "stop", "all");
                 };
                 var actual = new HashSet<String>();
@@ -273,7 +339,7 @@ public final class CommandProbe implements ClientModInitializer {
     }
 
     /** Probe JAR has no mod compile dependency. Inspect public counters and ticket identity on the server only. */
-    private Object activeFollow() {
+    private Inspection inspect() {
         try {
             var manager = ((Optional<?>) Class.forName("dev.minebot.MineBot")
                     .getMethod("sessions", MinecraftServer.class).invoke(null, target)).orElseThrow();
@@ -283,6 +349,15 @@ public final class CommandProbe implements ClientModInitializer {
                 var counts = snapshot.getClass().getMethod(field).invoke(snapshot);
                 check((long) counts.getClass().getMethod("attempts").invoke(counts) == 0, "unexpected " + field);
             }
+            return new Inspection(manager, (long) snapshot.getClass().getMethod("commands").invoke(snapshot));
+        } catch (ReflectiveOperationException failure) {
+            throw new ProbeFailure("model metrics inspection failed");
+        }
+    }
+
+    private Object activeFollow() {
+        var manager = inspect().manager();
+        try {
             var registry = manager.getClass().getMethod("registry").invoke(manager);
             var ids = (List<?>) registry.getClass().getMethod("resolve", UUID.class, String.class)
                     .invoke(registry, owner, "stop");
@@ -291,7 +366,7 @@ public final class CommandProbe implements ClientModInitializer {
                     .invoke(manager, id)).orElseThrow();
             return ((Optional<?>) slot.getClass().getMethod("active").invoke(slot)).orElseThrow();
         } catch (ReflectiveOperationException failure) {
-            throw new ProbeFailure("task and metrics inspection failed");
+            throw new ProbeFailure("follow task inspection failed");
         }
     }
 }

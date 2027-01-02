@@ -120,7 +120,7 @@ public final class BridgeTest {
             test.assertTrue(other.text.endsWith("Ready"), other.text);
             command(test, owner, "confirm", 0);
             command(test, owner, "resume", 1);
-            test.assertTrue(owner.message.contains("5 cobblestone") && owner.message.contains("/minebot confirm MB-Span")
+            test.assertTrue(owner.message.contains("5 cobblestone") && owner.message.contains("/minebot command confirm MB-Span")
                     && !owner.message.endsWith(".."), owner.message);
             command(test, owner, "status", 1);
             test.assertTrue(owner.message.contains("Awaiting confirmation") && owner.message.contains("Bridge 0/5"),
@@ -206,7 +206,7 @@ public final class BridgeTest {
     }
 
     private static void refusedPreview(GameTestHelper test, Viewer owner, int length) {
-        int result = MineBotCommand.dispatch(owner.player, "bridge MB-Span " + length);
+        int result = MineBotCommand.dispatch(owner.player, "command bridge MB-Span " + length);
         test.assertTrue(result == 0 && owner.message.contains("cobblestone"), "Expected stock refusal: " + owner.message);
     }
 
@@ -377,7 +377,7 @@ public final class BridgeTest {
                         test.assertTrue(owner.message.contains("3 cobblestone")
                                 && owner.message.contains(lip.east(3).toShortString())
                                 && owner.message.contains(lip.east(5).toShortString())
-                                && owner.message.contains("/minebot confirm MB-Span"), owner.message);
+                                && owner.message.contains("/minebot command confirm MB-Span"), owner.message);
                     }).thenExecuteAfter(15, () -> {
                         check(2, 3);
                         command(test, owner, "confirm", 1);

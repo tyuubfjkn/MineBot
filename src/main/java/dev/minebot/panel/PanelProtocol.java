@@ -62,7 +62,7 @@ public final class PanelProtocol {
             if (state == null || state.host()) return CLEAR;
             // A chat-only alias must not remove a member from the count or hide the emergency stop.
             return new Update(state.entries().stream().map(e -> valid(e) ? e : new PanelState.Entry(
-                    validName(e.name()) ? e.name() : "-", validStatus(e.status()) ? e.status() : "Use /minebot status",
+                    validName(e.name()) ? e.name() : "-", validStatus(e.status()) ? e.status() : "Use /minebot bot status",
                     e.online(), e.alert())).toList());
         }
 

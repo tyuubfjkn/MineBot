@@ -1,18 +1,24 @@
 package dev.minebot.command;
 
 import dev.minebot.bot.BotRegistry;
+import dev.minebot.model.IntentInput;
 import dev.minebot.skin.SkinCatalog;
 import java.text.Normalizer;
 import java.util.List;
-import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
 /** A syntax-checked order. Selectors are still untrusted until resolved in the caller's world. */
 public record Order(String operation, String selector, String setting, String value) {
-    public static final List<String> OPERATIONS = List.of("help", "join", "create", "talk", "status", "stop",
-            "follow", "wait", "return", "retreat", "resume", "leave", "rename", "resetname", "skin",
-            "mine", "deliver", "bridge", "confirm", "work", "model", "limit");
+    static final List<String> GROUPS = List.of("talk", "command", "bot", "config", "admin", "help");
+    static final Map<String, List<String>> CHILDREN = Map.of(
+            "command", List.of("follow", "wait", "return", "retreat", "mine", "deliver", "bridge", "confirm", "resume", "stop"),
+            "bot", List.of("create", "join", "leave", "status", "rename", "resetname", "skin"),
+            "config", List.of("model", "work"),
+            "admin", List.of("limit"));
+    public static final List<String> OPERATIONS = GROUPS.stream()
+            .flatMap(group -> CHILDREN.getOrDefault(group, List.of(group)).stream()).toList();
     static final Set<String> SINGLE = Set.of("create", "resume", "rename", "resetname", "skin", "confirm");
     static final List<String> MODEL = List.of("setup", "status", "test", "interval", "limit", "off");
     static final List<String> WORK = List.of("preview", "confirm", "status", "off");
@@ -42,19 +48,22 @@ public record Order(String operation, String selector, String setting, String va
         if (tail == null || tail.codePoints().anyMatch(c -> Character.isISOControl(c)
                 || Character.getType(c) == Character.SURROGATE)) throw usage("");
         if (PRIVATE.matcher(tail).find()) throw new IllegalArgumentException(
-                "Keep private credentials out of chat. Use /minebot model setup.");
-        String text = tail.strip();
+                "Keep private credentials out of chat. Use /minebot config model setup.");
+        String text = tail.stripLeading();
         if (text.isEmpty()) return new Order("help", "", "", "");
-        String[] words = text.split(" +", 5);
-        String op = words[0];
+        String[] words = text.stripTrailing().split(" +", 6);
+        var children = CHILDREN.get(words[0]);
+        int start = children == null ? 0 : 1;
+        if (children != null && (words.length < 2 || !children.contains(words[1]))) throw usage("");
+        String op = words[start];
         if (!OPERATIONS.contains(op)) throw usage("");
-        int n = words.length;
-        String first = n > 1 ? words[1] : "";
-        String next = n > 2 ? words[2] : "";
-        String last = n > 3 ? words[3] : "";
+        int n = words.length - start;
+        String first = n > 1 ? words[start + 1] : "";
+        String next = n > 2 ? words[start + 2] : "";
+        String last = n > 3 ? words[start + 3] : "";
         switch (op) {
             case "help" -> {
-                if (n > 2 || n == 2 && !OPERATIONS.contains(first)) throw usage(op);
+                if (n > 2 || n == 2 && !GROUPS.contains(first) && !OPERATIONS.contains(first)) throw usage(op);
                 return new Order(op, "", "", first);
             }
             case "limit" -> {
@@ -86,7 +95,14 @@ public record Order(String operation, String selector, String setting, String va
             }
             case "talk" -> {
                 if (n < 3) throw usage(op);
-                return new Order(op, target(op, first), "", text.split(" +", 3)[2]);
+                int afterName = text.indexOf(first, op.length()) + first.length();
+                String message = text.substring(afterName + 1);
+                try {
+                    IntentInput.talk(message);
+                } catch (IllegalArgumentException invalid) {
+                    throw usage("talk");
+                }
+                return new Order(op, target(op, first), "", message);
             }
             case "rename" -> {
                 if (n != 3) throw usage(op);
@@ -107,6 +123,16 @@ public record Order(String operation, String selector, String setting, String va
                 return new Order(op, target(op, first), "", "");
             }
         }
+    }
+
+    enum Syntax { CURRENT, FLAT, AI }
+
+    /** Called only on parsed input. The emergency shortcut remains current syntax. */
+    Syntax syntax(String root, String tail) {
+        if (root.equals("ai")) return Syntax.AI;
+        if (operation.equals("stop") && all()) return Syntax.CURRENT;
+        if (operation.equals("help")) return !value.isEmpty() && !GROUPS.contains(value) ? Syntax.FLAT : Syntax.CURRENT;
+        return GROUPS.contains(tail.stripLeading().split(" +", 2)[0]) ? Syntax.CURRENT : Syntax.FLAT;
     }
 
     /** The migration path must never turn a formerly free command into a model request. */
@@ -139,7 +165,7 @@ public record Order(String operation, String selector, String setting, String va
                 default -> throw usage("talk");
             };
         } catch (IllegalArgumentException unknown) {
-            throw new IllegalArgumentException("Use /minebot talk " + name + " " + message);
+            throw usage("talk");
         }
     }
 
@@ -162,26 +188,34 @@ public record Order(String operation, String selector, String setting, String va
         if (value < low || value > high) throw usage(op);
     }
 
-    private static IllegalArgumentException usage(String op) {
-        return new IllegalArgumentException(help(op));
+    static final class Usage extends IllegalArgumentException {
+        final String topic;
+        Usage(String topic) {
+            super(help(topic));
+            this.topic = topic;
+        }
     }
 
+    private static Usage usage(String op) { return new Usage(op); }
+
     public static String help(String op) {
-        if (op.isEmpty()) return "/minebot join MineBot · /minebot status · /minebot stop all\n"
-                + "/minebot talk Atlas <message> · /minebot help <operation> · Tab for more";
-        return "Use /minebot " + switch (op.toLowerCase(Locale.ROOT)) {
-            case "help" -> "help [operation]";
-            case "status" -> "status [name|all [page]]";
-            case "limit" -> "limit [player|UUID [0..255|reset]]";
-            case "talk" -> "talk <name> <message>. Example: /minebot talk Atlas 帮我挖三块铁矿";
-            case "work" -> "work preview|confirm|status|off";
-            case "model" -> "model setup|test|status|off|interval <5..60>|limit <1..1000>";
-            case "skin" -> "skin list|status <name>|reset <name>|set <name> <skin>";
-            case "rename" -> "rename <name> <newName>";
-            case "mine" -> "mine <name> iron <1..8>";
-            case "bridge" -> "bridge <name> <1..5>";
-            case "join" -> "join MineBot or /minebot join <name[,name…]|all>";
-            default -> op + (SINGLE.contains(op) ? " <name>" : " <name[,name…]|all>");
+        if (!OPERATIONS.contains(op)) return "Use /minebot help.";
+        var prefix = CHILDREN.entrySet().stream().filter(e -> e.getValue().contains(op))
+                .map(e -> e.getKey() + " ").findFirst().orElse("");
+        return "Use /minebot " + prefix + op + switch (op) {
+            case "help" -> " [group]";
+            case "status" -> " [name|all [page]]";
+            case "limit" -> " [player|UUID [0..255|reset]]";
+            case "talk" -> " <name> <message>. Try /minebot talk Atlas Is it safe here? Model requests may cost money.";
+            case "work" -> " preview|confirm|status|off";
+            case "model" -> " setup|status|test|off|interval <5..60>|limit <1..1000>. A test may cost money.";
+            case "skin" -> " list|status <name>|reset <name>|set <name> <skin>";
+            case "rename" -> " <name> <newName>";
+            case "mine" -> " <name> iron <1..8>";
+            case "bridge" -> " <name> <1..5>";
+            case "join" -> " MineBot or /minebot bot join <name[,name…]|all>";
+            case "resume" -> " <name>. Resuming an AI task may cost money.";
+            default -> SINGLE.contains(op) ? " <name>" : " <name[,name…]|all>";
         };
     }
 }

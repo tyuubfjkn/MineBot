@@ -31,14 +31,14 @@ class LocalIdentityTest {
         };
         try (var profiles = ProfileStore.open(world)) {
             var registry = BotRegistry.load(file, world.getFileName().toString(), profiles, guard);
-            var rename = Order.parse("rename MineBot ProbeHost");
+            var rename = Order.parse("bot rename MineBot ProbeHost");
             var id = registry.resolve(host.id(), rename.selector()).getFirst();
             var internal = registry.binding(host.id(), id);
             registry.renameAsync(host.id(), id, rename.value()).toCompletableFuture().join();
-            var limit = Order.parse("limit ProbeHost 4");
+            var limit = Order.parse("admin limit ProbeHost 4");
             assertEquals(host.name(), limit.selector());
             registry.setLimit(host.id(), Integer.parseInt(limit.value())).toCompletableFuture().join();
-            var status = Order.parse("status ProbeHost");
+            var status = Order.parse("bot status ProbeHost");
             assertEquals(List.of(id), registry.resolve(host.id(), status.selector()));
             assertEquals(4, registry.limit(host.id()));
             assertEquals(internal, registry.binding(host.id(), id));

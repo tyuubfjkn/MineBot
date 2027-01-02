@@ -197,7 +197,7 @@ public final class AgentRun {
         for (var run : runs) run.clock.interval(seconds);
     }
 
-    boolean assigned(BotId id) { return current.containsKey(id); }
+    public boolean assigned(BotId id) { return current.containsKey(id); }
 
     public String status(BotId id) {
         var m = current.get(id);
@@ -236,8 +236,8 @@ public final class AgentRun {
         IntentInput.talk(text);
         var transport = client.get();
         if (!transport.allowed(owner))
-            throw new IllegalArgumentException("AI unavailable. Use /minebot model setup or contact the server owner.");
-        if (transport.exhausted()) throw new IllegalArgumentException("No requests left. Check /minebot model limit.");
+            throw new IllegalArgumentException("AI unavailable. Use /minebot config model setup or contact the server owner.");
+        if (transport.exhausted()) throw new IllegalArgumentException("No requests left. Check /minebot config model limit.");
         if (targets.isEmpty() || targets.size() > 255 || new HashSet<>(targets).size() != targets.size())
             throw new IllegalArgumentException("Choose online companions.");
         for (var id : targets) {
@@ -424,7 +424,7 @@ public final class AgentRun {
         if (run.flight != null || run.awaiting || !run.clock.due() || !runs.contains(run)
                 || run.members.values().stream().noneMatch(this::active)) return false;
         if (run.transport.exhausted()) {
-            stop(run, "Local request limit reached. Check /minebot model limit.");
+            stop(run, "Local request limit reached. Check /minebot config model limit.");
             return false;
         }
         if (!run.transport.available()) return false;
@@ -503,7 +503,7 @@ public final class AgentRun {
                     access.suspend(member.id);
                 }
                 if (paused) access.tell(run.owner,
-                        "Paused after three rounds without progress. Check the site and use /minebot resume <name>.");
+                        "Paused after three rounds without progress. Check the site and use /minebot command resume <name>.");
                 if (eligible.isEmpty()) return;
             }
             switch (choice.kind()) {

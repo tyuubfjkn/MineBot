@@ -2,14 +2,16 @@ package dev.minebot.command;
 
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.tree.ArgumentCommandNode;
+import dev.minebot.bot.BotId;
 import dev.minebot.bot.BotRegistry;
 import dev.minebot.bot.ProfileStore;
-import dev.minebot.command.MineBotCommand.ModelAccess;
+import dev.minebot.command.CommandMenu.ModelAccess;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Predicate;
 import net.minecraft.commands.CommandSourceStack;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -17,6 +19,46 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class OrderTest {
     private static final ModelAccess NO_MODEL = new ModelAccess(false, false);
+
+    @Test void groupedAndFlatCommandsReachExactlyTheSameLeaf() {
+        assertEquals("stop", Order.parse("command follow stop").selector());
+        for (String group : List.of("command", "bot", "config", "admin")) {
+            var samples = switch (group) {
+                case "command" -> List.of("follow stop", "wait bot", "return Nova,stop", "retreat all",
+                        "mine help iron 8", "deliver Nova", "bridge command 5", "confirm config", "resume admin", "stop all");
+                case "bot" -> List.of("join MineBot", "leave all", "create stop", "status all 2",
+                        "rename MineBot stop", "resetname Nova", "skin set stop Alex");
+                case "config" -> List.of("work confirm", "model limit 1000", "model setup");
+                default -> List.of("limit Alex 0", "limit Alex 255", "limit Alex reset", "limit Alex", "limit");
+            };
+            assertEquals(group, Order.parse("help " + group).value());
+            for (var sample : samples) {
+                var expected = Order.parse(sample);
+                assertEquals(expected, Order.parse(group + "   " + sample), sample);
+                for (var wrong : List.of("command", "bot", "config", "admin")) {
+                    if (!wrong.equals(group)) assertThrows(IllegalArgumentException.class,
+                            () -> Order.parse(wrong + " " + sample), wrong + " " + sample);
+                }
+            }
+        }
+    }
+
+    @Test void explicitTalkPreservesTheBodyEvenWhenItLooksLikeAnOrder() {
+        String body = "command   follow  {stop}  好吗？  ";
+        assertEquals(new Order("talk", "command,bot", "", body), Order.parse("talk command,bot " + body));
+    }
+
+    @Test void invalidGroupsNeverFallBackToTalkOrEchoArguments() {
+        for (var tail : List.of("command", "bot", "config", "admin", "bot talk Nova SECRET",
+                "command talk Nova SECRET", "command command follow stop", "bot status all 0",
+                "command follow @p", "admin limit Alex 256", "bot create all", "config model setup SECRET",
+                "config model setup token=SECRET", "talk Nova Bearer SECRET", "talk Nova api_key SECRET",
+                "talk Nova 密钥：SECRET", "talk Nova " + "a".repeat(4097), "help bot follow")) {
+            var failure = assertThrows(IllegalArgumentException.class, () -> Order.parse(tail), tail);
+            assertTrue(failure.getMessage().contains("/minebot "), tail);
+            assertFalse(failure.getMessage().contains("SECRET"), tail);
+        }
+    }
 
     @Test void stopKeepsEveryTargetWithADifferentRegistrationKey() {
         for (String verb : List.of("stop ", "leave ")) {
@@ -55,6 +97,24 @@ class OrderTest {
                         && arg.getCustomSuggestions() != null));
     }
 
+    private static CommandMenu menu(BotRegistry registry, UUID owner, boolean local, boolean pending,
+                                    ModelAccess model, Predicate<BotId> online) {
+        return CommandMenu.forPlayer(registry, owner, local, local || registry.limitAdministrator(owner),
+                pending, model, online, id -> true);
+    }
+
+    @Test void acceptingTheFirstJoinMayHideItFromTabButMustStillExplainItsReplacement() {
+        var registering = menu(null, UUID.randomUUID(), true, true, NO_MODEL, id -> false);
+        assertFalse(registering.children("bot").contains("join"));
+        assertFalse(registering.syntaxError("join").contains("/minebot bot join"));
+        assertTrue(registering.usage("join").contains("/minebot bot join MineBot"));
+        assertTrue(registering.usage("create").contains("/minebot bot create"));
+        for (String tail : List.of("stop all", "command stop all", "talk bot hello", "help bot", "bot status"))
+            assertEquals(Order.Syntax.CURRENT, Order.parse(tail).syntax("minebot", tail));
+        for (String tail : List.of("join MineBot", "help join", "stop Nova", "limit", "resume Nova"))
+            assertEquals(Order.Syntax.FLAT, Order.parse(tail).syntax("minebot", tail));
+    }
+
     @Test void dedicatedSuggestionsRespectCreationRightsAndLiveLimits(@TempDir Path world) throws IOException {
         UUID creator = UUID.randomUUID(), visitor = UUID.randomUUID();
         var file = Files.writeString(world.resolve("bots.json"), """
@@ -62,16 +122,26 @@ class OrderTest {
                 """.formatted(creator, visitor));
         try (var store = ProfileStore.open(world)) {
             var registry = BotRegistry.load(file, "fixture", store, (b, name) -> BotRegistry.Verdict.VERIFIED);
-            assertEquals(List.of("help", "status", "limit"),
-                    MineBotCommand.operations(registry, visitor, false, false, NO_MODEL, id -> false));
-            var before = MineBotCommand.operations(registry, creator, false, false, NO_MODEL, id -> false);
+            assertEquals(List.of("status", "limit", "help"),
+                    menu(registry, visitor, false, false, NO_MODEL, id -> false).operations());
+            var admin = menu(registry, visitor, false, false, NO_MODEL, id -> false);
+            assertEquals(List.of("bot", "admin", "help"), admin.groups());
+            assertTrue(admin.help("admin").contains("/minebot admin limit"));
+            var ordinary = menu(registry, UUID.randomUUID(), false, false, NO_MODEL, id -> false);
+            assertEquals(List.of("bot", "help"), ordinary.groups());
+            assertEquals(List.of("status"), ordinary.children("bot"));
+            assertFalse(ordinary.help("").contains("admin"));
+            assertFalse(ordinary.help("bot").contains("create"));
+            for (var topic : List.of("command", "admin", "limit", "talk", "model", "config"))
+                assertThrows(IllegalArgumentException.class, () -> ordinary.help(topic), topic);
+            var before = menu(registry, creator, false, false, NO_MODEL, id -> false).operations();
             assertTrue(before.contains("create"));
             assertFalse(before.contains("join"));
-            var pending = MineBotCommand.operations(registry, creator, false, true, NO_MODEL, id -> false);
+            var pending = menu(registry, creator, false, true, NO_MODEL, id -> false).operations();
             assertFalse(pending.contains("create"));
             assertTrue(pending.containsAll(List.of("stop", "leave")));
             registry.setLimit(creator, 0).toCompletableFuture().join();
-            assertFalse(MineBotCommand.operations(registry, creator, false, false, NO_MODEL, id -> false)
+            assertFalse(menu(registry, creator, false, false, NO_MODEL, id -> false).operations()
                     .contains("create"));
         }
     }
@@ -84,21 +154,28 @@ class OrderTest {
         try (var store = ProfileStore.open(world)) {
             var registry = BotRegistry.load(file, "fixture", store, (b, name) -> BotRegistry.Verdict.VERIFIED);
             var bot = registry.create(owner, "Tin").toCompletableFuture().join();
-            var viewer = MineBotCommand.operations(registry, owner, false, false,
-                    new ModelAccess(true, false), bot::equals);
+            var remote = CommandMenu.forPlayer(registry, owner, false, false, false,
+                    new ModelAccess(true, false), bot::equals, id -> false);
+            assertEquals(List.of("wait", "stop"), remote.children("command"));
+            assertFalse(remote.help("command").contains("follow"));
+            assertTrue(remote.help("config").contains("/minebot config model status"));
+            for (String hidden : List.of("setup", "off", "test", "confirm", "preview"))
+                assertFalse(remote.help("config").contains(hidden), hidden);
+            var viewer = menu(registry, owner, false, false,
+                    new ModelAccess(true, false), bot::equals).operations();
             assertTrue(viewer.containsAll(List.of("model", "follow")));
             assertFalse(viewer.contains("talk"), "Viewing status does not grant model use");
-            var user = MineBotCommand.operations(registry, owner, false, false,
-                    new ModelAccess(false, true), bot::equals);
+            var user = menu(registry, owner, false, false,
+                    new ModelAccess(false, true), bot::equals).operations();
             assertTrue(user.contains("talk"));
             assertFalse(user.contains("model"), "Model use does not grant status access");
-            var denied = MineBotCommand.operations(registry, owner, false, false, NO_MODEL, bot::equals);
+            var denied = menu(registry, owner, false, false, NO_MODEL, bot::equals).operations();
             assertFalse(denied.contains("talk"));
             assertFalse(denied.contains("model"));
-            var offline = MineBotCommand.operations(registry, owner, false, false,
-                    new ModelAccess(true, true), id -> false);
+            var offline = menu(registry, owner, false, false,
+                    new ModelAccess(true, true), id -> false).operations();
             assertFalse(offline.contains("talk"));
-            var host = MineBotCommand.operations(registry, owner, true, false, NO_MODEL, bot::equals);
+            var host = menu(registry, owner, true, false, NO_MODEL, bot::equals).operations();
             assertTrue(host.containsAll(List.of("model", "talk")));
         }
     }
@@ -172,7 +249,8 @@ class OrderTest {
         for (String old : List.of("Nova {follow me}", "Nova {Please follow me.}", "Nova {talk buy supplies}",
                 "Nova {stop all}", "Nova {你好吗？}")) {
             var advice = assertThrows(IllegalArgumentException.class, () -> Order.legacy(old));
-            assertTrue(advice.getMessage().contains("/minebot talk Nova "), old);
+            assertTrue(advice.getMessage().contains("/minebot talk "), old);
+            assertFalse(advice.getMessage().contains("Nova"), old);
         }
     }
 }
