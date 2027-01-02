@@ -24,6 +24,9 @@ import org.slf4j.LoggerFactory;
 
 /** One session. Hook dispatch uses object identity, never an actor-supplied UUID or name. */
 public final class SurvivalRestore {
+    /** Monotonic diagnostics for a single verified replacement. Disabled in ordinary worlds. */
+    public record Timing(long order, long verifiedAt, long selectedAt, long placingAt) {}
+    private static final boolean TRACE_TIMING = Boolean.getBoolean("minebot.respawnTiming");
     private static final Map<ServerPlayer, SurvivalRestore> LIVE =
             Collections.synchronizedMap(new IdentityHashMap<>());
     private final BodySave save;
@@ -34,6 +37,9 @@ public final class SurvivalRestore {
     private boolean paying;
     private boolean paid;
     private String spawnReason = "";
+    private long verifiedAt;
+    private long selectedAt;
+    private Timing timing;
     private CompletableFuture<BodySave.Admission> admission;
     private CompletableFuture<Void> settlement;
     private ServerPlayer player;
@@ -51,7 +57,9 @@ public final class SurvivalRestore {
         admission = CompletableFuture.supplyAsync(() -> {
             previous.join(); // Worker only. Rejoin is ordered behind the previous verified removal.
             try {
-                return save.claimExpected(expectedDeath);
+                var claim = save.claimExpected(expectedDeath);
+                if (TRACE_TIMING && claim.respawn()) verifiedAt = System.nanoTime();
+                return claim;
             } catch (IOException ex) {
                 throw new UncheckedIOException(ex);
             }
@@ -76,7 +84,15 @@ public final class SurvivalRestore {
         return admission.getNow(null).tag().getBoolean(BodySave.KEEP_RULE).orElseThrow();
     }
 
-    public void spawnReason(String reason) { spawnReason = reason; }
+    public void spawnReason(String reason) {
+        spawnReason = reason;
+        if (TRACE_TIMING) selectedAt = System.nanoTime();
+    }
+
+    public static Timing timing(ServerPlayer player) {
+        var state = LIVE.get(player);
+        return state == null || state.died() ? null : state.timing;
+    }
 
     static String spawnReason(ServerPlayer player) {
         var state = LIVE.get(player);
@@ -137,7 +153,10 @@ public final class SurvivalRestore {
                 || intent && (!paid || !anchor.isDone() || anchor.isCompletedExceptionally())
                 || admission.getNow(null).respawn() != respawn)
             throw new IllegalStateException("Invalid placement");
-        save.placed(admission.getNow(null));
+        var claim = admission.getNow(null);
+        save.placed(claim);
+        if (TRACE_TIMING && respawn)
+            timing = new Timing(claim.death().order(), verifiedAt, selectedAt, System.nanoTime());
         player = bot;
         admission = null;
         LIVE.put(bot, this);

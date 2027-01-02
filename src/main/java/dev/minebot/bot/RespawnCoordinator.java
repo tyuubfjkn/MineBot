@@ -61,6 +61,7 @@ public final class RespawnCoordinator {
         Mode mode;
         boolean removing;
         boolean joining;
+        boolean requested;
         boolean blocked;
         boolean ownerAway;
         int retry;
@@ -79,12 +80,12 @@ public final class RespawnCoordinator {
             reason = removing ? "waiting for removal and save verification" : "waiting for owner";
         }
 
-        boolean waiting() { return !blocked && mode == Mode.AUTO; }
+        boolean waiting() { return !blocked && (mode == Mode.AUTO || mode == Mode.MANUAL && requested); }
 
         String status() {
             if (mode == Mode.HARDCORE) return "dead (hardcore mode, revival disabled)";
             if (blocked) return reason;
-            if (mode == Mode.MANUAL) return "offline after death";
+            if (mode == Mode.MANUAL && !requested) return "offline after death";
             return "respawning, " + reason;
         }
     }
@@ -168,6 +169,21 @@ public final class RespawnCoordinator {
     public boolean waiting(BotId id) {
         var entry = entries.get(id);
         return !closed && entry != null && entry.waiting();
+    }
+
+    /** Explicitly rejoin a dead companion in its original turn. Disk stays MANUAL until admission. */
+    boolean request(Binding binding) {
+        var entry = entries.get(binding.id());
+        if (entry == null) return false;
+        if (closed || !entry.binding.equals(binding) || entry.blocked || entry.mode == Mode.HARDCORE)
+            throw new IllegalArgumentException("Companion recovery unavailable.");
+        if (entry.mode == Mode.MANUAL && !entry.requested) {
+            entry.requested = true;
+            entry.next = clock;
+            entry.retry = 0;
+            entry.reason = "waiting for a turn at your spawn";
+        }
+        return true;
     }
 
     public void tick() {
@@ -258,10 +274,11 @@ public final class RespawnCoordinator {
     UUID starting(Binding binding) {
         var entry = entries.get(binding.id());
         if (entry == null) return null;
-        if (!entry.binding.equals(binding) || entry.removing || entry.blocked || entry.mode == Mode.HARDCORE)
+        if (!entry.binding.equals(binding) || entry.removing || !entry.joining || !entry.waiting())
             throw new IllegalArgumentException("Companion recovery unavailable.");
         // Do not publish AUTO while the new claim is still queued. An unused claim publishes its final mode once.
         if (entry.mode == Mode.MANUAL) entry.mode = Mode.AUTO;
+        entry.requested = false;
         entry.publication = null;
         entry.cancellation = null;
         entry.joining = true;
@@ -322,6 +339,7 @@ public final class RespawnCoordinator {
     public CompletableFuture<Void> cancel(BotId id) {
         var entry = entries.get(id);
         if (entry == null || entry.mode == Mode.HARDCORE) return CompletableFuture.completedFuture(null);
+        entry.requested = false;
         if (entry.cancellation != null) return entry.cancellation;
         if (entry.mode == Mode.MANUAL) return CompletableFuture.completedFuture(null);
         entry.mode = Mode.MANUAL;

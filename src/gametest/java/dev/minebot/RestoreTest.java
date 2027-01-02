@@ -48,6 +48,7 @@ public final class RestoreTest {
     private final BotId ID = new BotId(UUID.randomUUID());
     private final BotId RIVAL = new BotId(UUID.randomUUID());
     private final BotId BED_ID = new BotId(UUID.randomUUID());
+    private boolean nearDeadline;
 
     static String botName(BotId id) {
         return "MB-" + id.value().toString().replace("-", "").substring(0, 13);
@@ -173,14 +174,26 @@ public final class RestoreTest {
     // Freezing GameTest time still runs Fabric's server tick, spending the anchor retry budget.
     // Only these independent disk workers can finish without the server. Never wait here for
     // player removal, chunk loading, placement or a callback scheduled on the server.
-    private static void awaitRestoreIO(GameTestHelper test, SessionManager manager, BotId id) {
+    private void awaitRestoreIO(GameTestHelper test, SessionManager manager, BotId id) {
         awaitWorker(test, "Logout verification", pending(manager, id));
         if (manager.state(id) != SessionManager.State.JOINING) return;
         var session = ((Map<?, ?>) field(manager, "sessions")).get(id);
         var attempt = field(session, "attempt");
         // CarpetBody holds the claim and anchor-intent futures, separate from its placement result.
         awaitWorker(test, "Restore admission", (CompletableFuture<?>) field(attempt, "admission"));
-        awaitWorker(test, "Anchor receipt", (CompletableFuture<?>) field(attempt, "receipt"));
+        var receipt = (CompletableFuture<?>) field(attempt, "receipt");
+        awaitWorker(test, "Anchor receipt", receipt);
+        if (!nearDeadline && receipt != null && !(boolean) field(attempt, "charged")) {
+            // The real INTENT just completed. Model a slow worker with one tick left before timeout.
+            try {
+                var waits = attempt.getClass().getDeclaredField("ticks");
+                waits.setAccessible(true);
+                waits.setInt(attempt, 99);
+                nearDeadline = true;
+            } catch (ReflectiveOperationException failure) {
+                throw new AssertionError(failure);
+            }
+        }
     }
 
     private static void awaitWorker(GameTestHelper test, String phase, CompletableFuture<?> work) {
@@ -404,6 +417,9 @@ public final class RestoreTest {
                 sequence.thenWaitUntil(() -> test.assertValueEqual(nether.getBlockState(point)
                                 .getValue(RespawnAnchorBlock.CHARGE), 1, "Waiting for debit"))
                         .thenExecute(() -> {
+                            test.assertTrue(nearDeadline, "Did not exercise the last pre-debit tick");
+                            test.assertValueEqual(manager.state(ID), SessionManager.State.JOINING,
+                                    "Payment inherited the pre-debit timeout");
                             test.assertTrue(manager.body(ID).isEmpty(), "Controllable before payment confirmation");
                             for (var pos : BlockPos.betweenClosed(point.offset(-2, 0, -2), point.offset(2, 3, 2)))
                                 if (!pos.equals(point)) nether.setBlock(pos, Blocks.STONE.defaultBlockState(),
@@ -535,8 +551,16 @@ public final class RestoreTest {
                     test.assertValueEqual(next.inactiveReason(owner.getUUID(), RIVAL).orElse(""), "offline after death",
                             "Freeze cancelled automatic recovery");
                     test.assertValueEqual(next.state(ID), SessionManager.State.OFFLINE, "Explicit leave persisted");
-                    next.join(owner.getUUID(), ID);
-                });
+                    var point = owner.getRespawnConfig().respawnData().pos();
+                    var nether = server.getLevel(Level.NETHER);
+                    nether.setBlockAndUpdate(point, Blocks.RESPAWN_ANCHOR.defaultBlockState()
+                            .setValue(RespawnAnchorBlock.CHARGE, 1));
+                    // RIVAL died first. Request both manual recoveries in the opposite order.
+                    next.queueJoin(owner.getUUID(), ID);
+                    next.queueJoin(owner.getUUID(), RIVAL);
+                }).thenExecuteAfter(1, () -> test.assertFalse(next.state(ID) == SessionManager.State.JOINING
+                                && next.state(RIVAL) == SessionManager.State.JOINING,
+                        "Manual recoveries competed for the last charge"));
             }
             sequence.thenWaitUntil(() -> test.assertTrue(next.body(ID).isPresent(),
                             "Recovery after restart" + progress(next, owner, ID)))
@@ -545,7 +569,12 @@ public final class RestoreTest {
                         test.assertTrue(body != previous && body.getUUID().equals(previous.getUUID()), "Stable identity");
                         test.assertValueEqual(server.getPlayerList().getPlayers().stream()
                                 .filter(player -> player.getUUID().equals(body.getUUID())).count(), 1L, "Single body");
-                        if (cancel) restart(test, owner, next, fixture, false);
+                        if (cancel) {
+                            test.assertTrue(next.body(RIVAL).filter(bot -> bot.level() == server.getLevel(Level.NETHER))
+                                    .isPresent() && body.level() == level, "Manual joins bypassed death order");
+                            next.leave(owner.getUUID(), RIVAL);
+                            restart(test, owner, next, fixture, false);
+                        }
                         else test.succeed();
                     });
         });

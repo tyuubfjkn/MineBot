@@ -191,6 +191,39 @@ class RespawnCoordinatorTest {
         assertEquals(List.of(id, second.id()), attempts);
     }
 
+    @Test void laterManualDeathCannotBypassAnEarlierPendingVerification() {
+        var second = new Binding(new BotId(UUID.randomUUID()), binding.owner(), UUID.randomUUID(), "MB-Other",
+                binding.camp());
+        var entries = new java.util.LinkedHashMap<Binding, Death>();
+        entries.put(binding, death);
+        entries.put(second, new Death(UUID.randomUUID(), Mode.MANUAL));
+        var attempts = new ArrayList<BotId>();
+        var access = new RespawnCoordinator.Access(b -> true, b -> true, (owner, bot) -> attempts.add(bot),
+                bot -> true, (b, text) -> notices.add(text), () -> false);
+        var coordinator = new RespawnCoordinator(world, new RespawnCoordinator.Snapshot(entries),
+                Runnable::run, pending, access);
+        var verifying = new CompletableFuture<Void>();
+        pending.put(id, verifying);
+        coordinator.tick();
+        assertThrows(IllegalArgumentException.class, () -> coordinator.starting(second),
+                "Direct rejoin took a turn without the coordinator's reservation");
+        assertTrue(coordinator.request(second));
+        coordinator.tick();
+        assertTrue(attempts.isEmpty(), "Manual rejoin bypassed verification");
+        verifying.complete(null);
+        coordinator.tick();
+        assertEquals(List.of(id), attempts);
+        coordinator.failed(id, new RespawnCoordinator.Retry("Waiting for the landing"));
+        coordinator.tick();
+        assertEquals(List.of(id), attempts, "Manual rejoin bypassed retry");
+        for (int tick = 1; tick < 20; tick++) coordinator.tick();
+        assertEquals(List.of(id, id), attempts);
+        coordinator.placed(id, "at your respawn anchor");
+        coordinator.tick();
+        coordinator.tick();
+        assertEquals(List.of(id, id, second.id()), attempts);
+    }
+
     @Test void stalePlacementCannotAcknowledgeOrOrphanLeaveBeforeSettlement() {
         var coordinator = coordinator(new RespawnCoordinator.Snapshot(Map.of(binding, death)));
         coordinator.tick();

@@ -89,9 +89,11 @@ final class LoadedRespawnTiming {
             long nanos = System.nanoTime() - start;
             elapsed[completed++] = nanos;
             readyTick = tick;
+            var marks = milestones(bot, completed, nanos);
             System.out.printf(Locale.ROOT, "MBTiming sample=%d deathTick=%d removedBy=%d joinedBy=%d readyTick=%d "
-                            + "ticks=%d elapsedMs=%.6f within1s=%b pos=%s%n", completed, deathTick, removedTick,
-                    joinedTick, tick, tick - deathTick, nanos / 1e6, nanos <= 1_000_000_000L, bot.blockPosition());
+                            + "ticks=%d elapsedMs=%.6f within1s=%b verifiedMs=%.6f selectedMs=%.6f placingMs=%.6f pos=%s%n",
+                    completed, deathTick, removedTick, joinedTick, tick, tick - deathTick, nanos / 1e6,
+                    nanos <= 1_000_000_000L, marks[0] / 1e6, marks[1] / 1e6, marks[2] / 1e6, bot.blockPosition());
             victim = null;
             return null;
         }
@@ -165,6 +167,24 @@ final class LoadedRespawnTiming {
 
     private Object lookup(Object manager, String method) throws ReflectiveOperationException {
         return ((Optional<?>) manager.getClass().getMethod(method, id.getClass()).invoke(manager, id)).orElse(null);
+    }
+
+    private long[] milestones(ServerPlayer bot, int sample, long elapsed) {
+        try {
+            var timing = Class.forName("dev.minebot.bot.SurvivalRestore")
+                    .getMethod("timing", ServerPlayer.class).invoke(null, bot);
+            check(timing != null, "missing respawn diagnostics");
+            var type = timing.getClass();
+            long order = (long) type.getMethod("order").invoke(timing);
+            long verified = (long) type.getMethod("verifiedAt").invoke(timing) - start;
+            long selected = (long) type.getMethod("selectedAt").invoke(timing) - start;
+            long placing = (long) type.getMethod("placingAt").invoke(timing) - start;
+            check(order == sample && verified > 0 && verified <= selected && selected <= placing && placing <= elapsed,
+                    "missing, stale or out-of-order respawn milestones for sample " + sample);
+            return new long[] { verified, selected, placing };
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException("cannot verify respawn milestones " + failure, failure);
+        }
     }
 
     private void verifyCargo(ServerPlayer bot) {

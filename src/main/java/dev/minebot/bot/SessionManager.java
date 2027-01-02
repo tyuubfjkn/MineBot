@@ -187,7 +187,8 @@ public final class SessionManager {
         this.actions = new WorldActions(this);
         this.agents = new AgentRun(actions, this::model, stats());
         this.respawns = new RespawnCoordinator(server, data.world, data.deaths, io, pending, this::isUsable,
-                this::admit, id -> !sessions.containsKey(id), b -> data.registry.displayName(b.owner(), b.id()));
+                (owner, id) -> admit(owner, id, true), id -> !sessions.containsKey(id),
+                b -> data.registry.displayName(b.owner(), b.id()));
         for (var b : data.deaths.deaths().keySet())
             if (data.registry.frozen(b.owner(), b.id())) respawns.cancel(b.id());
         this.workZone = new WorkZone(this, data.policy, id -> {
@@ -254,7 +255,7 @@ public final class SessionManager {
 
     public void queueJoin(UUID owner, BotId id) {
         checkJoin(owner, id);
-        if (!sessions.containsKey(id) && !respawns.waiting(id)) admissions.offer(owner, id);
+        if (!sessions.containsKey(id) && !respawns.request(registry().binding(owner, id))) admissions.offer(owner, id);
     }
 
     public void cancelAdmissions(UUID owner) {
@@ -671,11 +672,10 @@ public final class SessionManager {
     }
 
     public void join(UUID owner, BotId id) {
-        checkJoin(owner, id);
-        if (!respawns.waiting(id)) admit(owner, id);
+        admit(owner, id, false);
     }
 
-    private void admit(UUID owner, BotId id) {
+    private void admit(UUID owner, BotId id, boolean reserved) {
         requireThread();
         var binding = data.registry.binding(owner, id);
         if (!isUsable(binding)) throw new IllegalArgumentException("Companion frozen. Check /minebot limit.");
@@ -685,6 +685,10 @@ public final class SessionManager {
         var session = new Session(binding, player);
         if (!ownerPresent(session)) throw new IllegalArgumentException("Owner unavailable");
         if (sessions.containsKey(id)) return;
+        if (!reserved && respawns.request(binding)) {
+            admissions.remove(id);
+            return;
+        }
         var nonce = respawns.starting(binding);
         sessions.put(id, session);
         admissions.remove(id);

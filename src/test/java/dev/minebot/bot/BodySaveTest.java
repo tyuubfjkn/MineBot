@@ -125,10 +125,13 @@ class BodySaveTest {
         var id = binding.id();
         var roster = java.util.List.of(binding);
         var pending = new java.util.HashMap<BotId, CompletableFuture<Void>>();
-        var access = new RespawnCoordinator.Access(b -> true, b -> true, (owner, bot) -> fail("debit replayed"),
+        var admitted = new java.util.concurrent.atomic.AtomicBoolean();
+        var access = new RespawnCoordinator.Access(b -> true, b -> true,
+                (owner, bot) -> assertFalse(admitted.getAndSet(true), "Replayed debit"),
                 bot -> true, (b, text) -> assertFalse(text.contains("respawned")), () -> false);
         var coordinator = new RespawnCoordinator(world, RespawnCoordinator.scan(world, roster),
                 Runnable::run, pending, access);
+        coordinator.tick();
         var restore = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), Runnable::run,
                 coordinator.starting(binding));
         restore.anchorIntent("minecraft:the_nether", 35L, 2).join();
@@ -203,10 +206,13 @@ class BodySaveTest {
         var id = binding.id();
         var roster = java.util.List.of(binding);
         var pending = new java.util.HashMap<BotId, CompletableFuture<Void>>();
-        var access = new RespawnCoordinator.Access(b -> true, b -> true, (owner, bot) -> fail("replayed debit"),
+        var admitted = new java.util.concurrent.atomic.AtomicBoolean();
+        var access = new RespawnCoordinator.Access(b -> true, b -> true,
+                (owner, bot) -> assertFalse(admitted.getAndSet(true), "Replayed debit"),
                 bot -> true, (b, text) -> assertFalse(text.contains("respawned")), () -> false);
         var coordinator = new RespawnCoordinator(world, RespawnCoordinator.scan(world, roster),
                 Runnable::run, pending, access);
+        coordinator.tick();
         coordinator.starting(binding);
         var work = new java.util.ArrayDeque<Runnable>();
         var restore = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), work::add, deathId());
@@ -317,10 +323,11 @@ class BodySaveTest {
     @Test void cancelledAdmissionNeverRepublishesAutoEvenWithNoFollowupWorker() throws IOException {
         death(false, true);
         var pending = new java.util.HashMap<BotId, CompletableFuture<Void>>();
-        var access = new RespawnCoordinator.Access(b -> true, b -> true, (owner, id) -> fail(),
-                id -> false, (b, text) -> {}, () -> false);
+        var access = new RespawnCoordinator.Access(b -> true, b -> true, (owner, id) -> assertEquals(binding.id(), id),
+                id -> true, (b, text) -> {}, () -> false);
         var snapshot = RespawnCoordinator.scan(world, java.util.List.of(binding));
         var coordinator = new RespawnCoordinator(world, snapshot, task -> fail("unnecessary follow-up"), pending, access);
+        coordinator.tick();
         coordinator.starting(binding);
         var restore = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), Runnable::run, deathId());
         var cancelled = coordinator.cancel(binding.id());
@@ -351,9 +358,10 @@ class BodySaveTest {
         var pending = new java.util.HashMap<BotId, CompletableFuture<Void>>();
         var jobs = new java.util.ArrayDeque<Runnable>();
         var snapshot = RespawnCoordinator.scan(world, java.util.List.of(binding));
-        var access = new RespawnCoordinator.Access(b -> true, b -> true, (owner, id) -> fail(),
+        var access = new RespawnCoordinator.Access(b -> true, b -> true, (owner, id) -> assertEquals(binding.id(), id),
                 id -> true, (b, text) -> {}, () -> false);
         var coordinator = new RespawnCoordinator(world, snapshot, task -> fail("unexpected follow-up"), pending, access);
+        coordinator.tick();
         coordinator.starting(binding);
         var restore = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), jobs::add, deathId());
         pending.put(binding.id(), coordinator.settle(binding.id(), restore));
@@ -458,7 +466,8 @@ class BodySaveTest {
         var allowed = new java.util.concurrent.atomic.AtomicBoolean(false);
         var offline = new java.util.concurrent.atomic.AtomicBoolean(true);
         var access = new RespawnCoordinator.Access(b -> true, b -> allowed.get(),
-                (owner, id) -> fail("Unexpected automatic join"), id -> offline.get(), (b, message) -> {}, () -> false);
+                (owner, id) -> assertTrue(offline.getAndSet(false), "Duplicate join"), id -> offline.get(),
+                (b, message) -> {}, () -> false);
         var frozen = new RespawnCoordinator(world, RespawnCoordinator.scan(world, roster), Runnable::run, pending, access);
         frozen.tick();
         pending.get(binding.id()).join();
@@ -467,7 +476,10 @@ class BodySaveTest {
         var thawed = new RespawnCoordinator(world, RespawnCoordinator.scan(world, roster), Runnable::run, pending, access);
         thawed.tick();
         assertFalse(thawed.waiting(binding.id()));
-        offline.set(false);
+        assertTrue(offline.get());
+        assertTrue(thawed.request(binding));
+        thawed.tick();
+        assertFalse(offline.get());
         thawed.starting(binding);
         pending.get(binding.id()).join();
         assertEquals(BodySave.Mode.MANUAL, new BodySave(world, binding).death().orElseThrow().mode());

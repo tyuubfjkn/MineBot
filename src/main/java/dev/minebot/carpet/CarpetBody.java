@@ -150,7 +150,11 @@ public final class CarpetBody {
             waitingReason = waiting.getMessage();
             // A loaded obstruction needs just one fresh collision probe per tick. In particular, never
             // release a paid claim to re-enter the vanilla debit path when that obstruction clears.
-            if (waiting.landing) {
+            if (charged) {
+                // The pre-debit timeout applies only to a claim we can still safely cancel.
+                // Renew a missing chunk's 100-tick ticket before expiry while retaining this candidate.
+                ticks = waiting.landing ? 0 : (ticks + 1) % 80;
+            } else if (waiting.landing) {
                 ticks = 0;
                 started = System.nanoTime();
             } else if (++ticks >= 100 || System.nanoTime() - started >= 5_000_000_000L) {
@@ -394,6 +398,7 @@ public final class CarpetBody {
                 || charge.level.getBlockState(charge.pos).getValue(RespawnAnchorBlock.CHARGE) != charge.charges - 1)
             throw new IllegalStateException("Anchor result uncertain");
         charged = true;
+        ticks = 0;
         receipt = restore.anchorPaid();
         restore.spawnReason("at your respawn anchor");
     }
