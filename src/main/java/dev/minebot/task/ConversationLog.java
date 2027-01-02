@@ -248,8 +248,10 @@ final class ConversationLog {
                     transfer = null;
                     throw new IllegalArgumentException("摘要包含敏感信息，已取消转交。");
                 }
-                lines.add("Context transfer · 上一接口有 " + count + " 条偏好和任务摘要。确认后可随下一次请求发给当前接口。"
-                        + "本次不复制对话原文，不覆盖当前任务。请在 30 秒内用 /minebot context confirm <target> 确认。");
+                lines.add("Context transfer · 上一接口有 " + count + " 条偏好和任务摘要。"
+                        + "偏好可能保留你在“记住”后写的原话，包括 show 未显示的部分。"
+                        + "确认后，这些记录可能随后续请求发给新接口。不转交对话记录或权限，也不覆盖当前任务。"
+                        + "如同意，请在 30 秒内用 /minebot context confirm <target> 确认。");
             }
             case "confirm" -> {
                 confirmTransfer(key);

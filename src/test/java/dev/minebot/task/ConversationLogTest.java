@@ -3,6 +3,7 @@ package dev.minebot.task;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.ContextStore;
 import dev.minebot.bot.ContextStore.Key;
+import dev.minebot.model.ModelClient;
 import dev.minebot.model.WorldSummary.Exchange;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -20,6 +21,27 @@ class ConversationLogTest {
     private final Key key = new Key("c".repeat(64), owner, Set.of(id));
     private final ContextStore store = ContextStore.memory();
     private final ConversationLog log = new ConversationLog(store);
+
+    @Test void transferWarnsAboutUnshownVerbatimPreferencesWithoutRevealingThem() {
+        var next = new Key("d".repeat(64), owner, Set.of(id));
+        var materials = List.of("石砖", "白桦木", "火把", "玻璃", "羊毛", "黑曜石");
+        try (var provider = ModelClient.disabled()) {
+            for (String material : materials)
+                log.add(key, new Exchange("记住我喜欢" + material, "收到"), 65536);
+            assertFalse(log.manage(key, "show", "", provider).toString().contains("石砖"));
+            log.providerChanged(key.endpoint(), next.endpoint());
+            String notice = String.join(" ", log.manage(next, "transfer", "", provider));
+
+            assertTrue(notice.contains("6 条"));
+            assertTrue(materials.stream().noneMatch(notice::contains));
+            assertFalse(notice.contains("收到"));
+            assertTrue(store.get(next).notes().isEmpty());
+            assertTrue(notice.contains("记住") && notice.contains("原话") && notice.contains("show"), notice);
+            assertTrue(notice.contains("后续请求") && notice.contains("新接口"), notice);
+            assertTrue(notice.contains("权限") && notice.contains("不覆盖当前任务"), notice);
+            assertTrue(notice.contains("30 秒") && notice.contains("/minebot context confirm <target>"), notice);
+        }
+    }
 
     @Test void transferCannotCrossOwnerWorldOrSession(@TempDir Path world) throws IOException {
         var target = new Key("d".repeat(64), owner, Set.of(id));

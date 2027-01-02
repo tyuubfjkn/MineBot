@@ -143,9 +143,11 @@
 | `/minebot context show Atlas` | 看近期摘要和对话节选。只显示一部分，过滤过的文字可能显示为 `[redacted]` |
 | `/minebot context limit Atlas 16384` | 设上下文上限，填 8192–65536 的整数，默认 65536。本人这份名单在各接口共用设置上限。要改请求次数请用 `config model limit` |
 | `/minebot context compact Atlas` | 在本地把较早的对话缩成话题摘录。原话可能丢失，摘录也只保留到本次会话结束 |
-| `/minebot context transfer Atlas` | 换接口后申请复制上一接口的简短记录。先核对当前接口和伙伴名单 |
-| `/minebot context confirm Atlas` | 在申请后 30 秒内确认，到时即失效。主人、名单和前后两个接口须保持一致。只复制摘要，不复制原话或施工权限 |
+| `/minebot context transfer Atlas` | 换接口后申请转交上一接口的偏好和任务摘要。先核对接口、伙伴名单和[转交范围](api-key.md#换接口时怎样转交摘要) |
+| `/minebot context confirm Atlas` | 在申请后 30 秒内确认，主人、名单和前后两个接口须保持一致。合并允许转交的记录，保留当前任务，不转交对话轮次或施工权限 |
 | `/minebot context clear Atlas` | 清空这份名单在所有接口的对话和摘要，容量设置恢复默认，取消匹配的 AI 任务并丢弃迟到的回复 |
+
+**转交前请留意隐私。** 偏好可能逐字保留“记住”后面的文字，包括 `show` 未显示的内容。确认后，后续请求可能将这些记录发给新接口。
 
 **想让伙伴全部停手，请先用 `/minebot stop all`。** 清空个人提问后，此前被提问暂停的固定指令或另一份名单的任务，仍可能在安全检查通过后继续。继续执行的 AI 任务可能产生新的请求。
 
