@@ -30,13 +30,19 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.server.permissions.Permissions;
 import net.minecraft.world.damagesource.DamageTypes;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.monster.skeleton.Skeleton;
 import net.minecraft.world.entity.projectile.arrow.Arrow;
@@ -139,7 +145,8 @@ public final class PreviewProbe implements ClientModInitializer {
     private Vec3 origin;
     private volatile Vec3 saved;
     private volatile Vec3 clearing;
-    private Vec3 returnPoint; // Server thread only.
+    private Vec3 farSite, returnPoint; // Server thread only.
+    private Entity animalControl;
     private Vec3 catchUpTarget, lastBotSpot; // Sample consecutive server ticks, independently of rendering.
     private int catchUpTicks;
     private volatile int catches;
@@ -832,6 +839,16 @@ public final class PreviewProbe implements ClientModInitializer {
         return position.subtract(clearing).horizontalDistanceSqr() < 0.0001 && position.y() > clearing.y() + 32;
     }
 
+    // World generation can leave animals even with SPAWN_MOBS off. Keep the two measured
+    // sites clear of passive pushes without changing player physics or the skeleton volley.
+    private static void isolateAnimals(Level level, Vec3 site) {
+        var area = new AABB(site, site).inflate(6);
+        for (var mob : level.getEntitiesOfClass(Mob.class, area, m -> m.getType().getCategory() == MobCategory.CREATURE)) {
+            log("natural fixture isolated " + mob.getType() + " at " + mob.position() + " near " + site);
+            mob.discard();
+        }
+    }
+
     private Vec3 farClearing(ServerPlayer host, ServerPlayer bot) {
         var level = host.level();
         for (var column : BlockPos.spiralAround(BlockPos.containing(clearing), 28, Direction.EAST, Direction.SOUTH)) {
@@ -1052,6 +1069,10 @@ public final class PreviewProbe implements ClientModInitializer {
             check(host.gameMode() == GameType.SURVIVAL && players.isOp(host.nameAndId()) == cheats,
                     "unexpected survival host permissions");
             Fixture action = request.getAndSet(null);
+            if (natural && clearing != null) {
+                isolateAnimals(server.overworld(), clearing);
+                if (farSite != null) isolateAnimals(server.overworld(), farSite);
+            }
             if (catchUpTarget != null) {
                 check(bot != null && bot == originalBody && bot.connection == originalConnection
                                 && originalConnection.player == bot && server.overworld().getEntity(identity) == bot
@@ -1081,6 +1102,7 @@ public final class PreviewProbe implements ClientModInitializer {
             } else if (action == Fixture.AIR) {
                 check(host.level() == server.overworld() && bot == null && !host.level().isFlat(), "unexpected spawn");
                 clearing = findClearing(host);
+                isolateAnimals(server.overworld(), clearing);
                 log("server selected natural grass pair " + clearing);
                 host.setNoGravity(true);
                 host.setDeltaMovement(Vec3.ZERO);
@@ -1096,6 +1118,9 @@ public final class PreviewProbe implements ClientModInitializer {
             } else if (action == Fixture.BACK) {
                 check(bot != null && bot.level() == server.overworld() && host.level().dimension() == Level.NETHER,
                         "unsafe host return");
+                check(animalControl != null && animalControl.getRemovalReason() == Entity.RemovalReason.DISCARDED,
+                        "control cow survived in the overworld while host was in the Nether");
+                log("verified natural fixture isolated control cow while host was in the Nether");
                 check(host.teleport(new TeleportTransition(server.overworld(), returnPoint, Vec3.ZERO,
                         0, 0, TeleportTransition.PLACE_PORTAL_TICKET)) != null, "overworld return rejected");
             }
@@ -1125,7 +1150,9 @@ public final class PreviewProbe implements ClientModInitializer {
                 } else if (action == Fixture.FAR_HOST) {
                     originalBody = bot;
                     originalConnection = bot.connection;
-                    expectCatchUp(host, bot, farClearing(host, bot));
+                    farSite = farClearing(host, bot);
+                    isolateAnimals(server.overworld(), farSite);
+                    expectCatchUp(host, bot, farSite);
                     host.setDeltaMovement(Vec3.ZERO);
                     // Clear the client's velocity too, so the precise landing check also holds mid-stride.
                     host.connection.teleport(catchUpTarget.x(), catchUpTarget.y(), catchUpTarget.z(),
@@ -1162,6 +1189,13 @@ public final class PreviewProbe implements ClientModInitializer {
                     returnPoint = host.position();
                     check(host.teleport(toNether(server)) != null, "host Nether teleport rejected");
                     check(LanFixture.work(host).equals("Off"), "host work survived dimension change");
+                    // Exercise the next overworld sweep even on runs with no wild animals.
+                    animalControl = BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.withDefaultNamespace("cow"))
+                            .create(server.overworld(), EntitySpawnReason.EVENT);
+                    check(animalControl instanceof Mob, "control cow creation failed");
+                    animalControl.snapTo(clearing.add(0, 3, 0), 0, 0);
+                    check(server.overworld().addFreshEntity(animalControl) && !animalControl.isRemoved(),
+                            "control cow admission failed");
                 } else if (action == Fixture.REAUTHORIZE) {
                     LanFixture.allowWork(host);
                 } else if (action == Fixture.STAND_NEAR || action == Fixture.ALLOW_WORK || action == Fixture.BRIDGE) {
