@@ -35,7 +35,7 @@
   "minebot.model.newKey": "Use the newly entered key",
   "minebot.model.changed": "URL changed. Verify this destination before sending your key.",
   "minebot.model.previous": "Previous model",
-  "minebot.model.usage": "Used %s / %s · %s left after switching",
+  "minebot.model.usage": "At opening, %s used · New limit %s · Estimated remaining %s",
   "minebot.model.limit": "Limit (1–1000)",
   "minebot.model.review": "Check target",
   "minebot.model.invalid": "Check HTTPS URL, model, key and limit (1–1000).",

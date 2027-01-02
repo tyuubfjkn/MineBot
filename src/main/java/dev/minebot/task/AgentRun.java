@@ -74,6 +74,7 @@ public final class AgentRun {
         final Run run;
         Member previous;
         FixedOrder fixed;
+        boolean unresolvedHold;
         long revision;
         Progress progress = Progress.idle();
         boolean installed, stalled, rechecking, needsPlan, progressed, followDisabled, includesFollow;
@@ -316,6 +317,8 @@ public final class AgentRun {
         runs.add(run);
         for (var m : List.copyOf(run.members.values())) {
             var old = current.put(m.id, m);
+            // Holds belong to each ticket, even if an intervening question changes the recipient set.
+            m.unresolvedHold = intent == TalkIntent.UNCLEAR || old != null && old.unresolvedHold;
             if (old != null) {
                 old.revision++;
                 if (!old.installed) {
@@ -609,8 +612,10 @@ public final class AgentRun {
                     }
                 }
                 case REPLY -> {
+                    boolean continuing = TalkIntent.keepsGoing(run.goal);
                     for (var member : eligible) {
                         if (member.needsPlan || run.negated && !member.installed) retire(member);
+                        else if (member.unresolvedHold && !continuing) run.awaiting = true;
                         else if (!member.installed) restore(member);
                         else if (member.rechecking) {
                             if (!access.resume(run.id, member.id)) retire(member);

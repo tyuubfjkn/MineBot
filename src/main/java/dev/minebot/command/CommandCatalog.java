@@ -13,7 +13,7 @@ record CommandCatalog(String syntax, String description) {
     static final List<CommandCatalog> FORMS = List.of(
             form("stop all", "急停自己的全部伙伴，取消排队召唤，无需模型。"),
             form("help [group]", "查看所有用法，或只查一个分组。"),
-            form("talk <target> <message>", "向在线伙伴聊天或委托任务。需要模型使用权，请求可能计费。明确叫停无需模型。"),
+            form("talk <target> <message>", "对在线伙伴说“停”无需模型。聊天、委托任务需要模型使用权，请求可能计费。"),
             form("command stop <target>", "停止自己的伙伴并废弃旧计划，也可取消召唤。"),
             form("command wait <target>", "中止动作，让在线伙伴原地待命。"),
             form("command follow <target>", "持续跟随。仅主人处于生存模式时可用。"),

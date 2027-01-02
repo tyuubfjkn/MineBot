@@ -9,10 +9,12 @@ import java.util.regex.Pattern;
 enum TalkIntent {
     STOP, QUESTION, ORDER, WITHDRAW, UNCLEAR, CHAT;
 
+    private static final String ACTIVITY = "(?:跟(?:着我|我|随我?|上来)?|挖(?:掘)?(?:矿石?|铁(?:矿石?)?)?|"
+            + "采(?:集)?(?:矿石?|铁(?:矿石?)?)|搭(?:建)?桥|建桥|施工|工作|移动)";
     private static final Pattern STOP_ONLY = Pattern.compile(
             "(?:请|麻烦|先|马上|立刻|现在|给我|你)*+(?:停|停下|停手|停工|停止|暂停|打住|别动|等一下|等等|等一等|原地待命"
-            + "|停下来|停一下|取消|取消任务|停止工作|停止跟随|停止任务|停止挖掘|停止施工"
-            + "|(?:不要|别)(?:再)?(?:跟(?:着我|我|随我?|上来)?|挖(?:矿|铁矿)?|搭桥|动|做))"
+            + "|停下来|停一下|取消|(?:停止|暂停|取消)(?:任务|当前任务|" + ACTIVITY + ")"
+            + "|(?:不要|别)(?:再)?(?:动|做|" + ACTIVITY + "))"
             + "(?:了|吧|啊)?|(?:please )?(?:stop(?: now| following(?: me)?| mining| building| working)?"
             + "|pause|wait(?: here| a moment)?|hold on|cancel(?: the task)?|stay here)(?:,? please)?");
     private static final Pattern KEEP_GOING = Pattern.compile(

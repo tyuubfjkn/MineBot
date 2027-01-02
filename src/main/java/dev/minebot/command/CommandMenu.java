@@ -39,8 +39,8 @@ record CommandMenu(List<String> operations, boolean local, boolean hasUsableComp
                 case "skin" -> creator || !roster.isEmpty();
                 case "stop", "leave" -> pending || !roster.isEmpty();
                 case "model" -> local || model.viewStatus();
-                // The original host can discover setup through talk while the local model is off.
-                case "talk" -> active && (local || model.use());
+                // A local stop remains available to the owner even with no provider or budget.
+                case "talk" -> active;
                 case "work" -> local || !roster.isEmpty();
                 case "wait" -> active;
                 default -> nearby;

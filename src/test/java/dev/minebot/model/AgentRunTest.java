@@ -31,12 +31,15 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
     private final List<Map<BotId,List<Step>>> installs = new ArrayList<>();
     private final Set<BotId> denied = new HashSet<>(), suspended = new HashSet<>();
     private final RunStats stats = new RunStats();
-    private final AgentRun agent = new AgentRun(this, () -> this, stats);
+    private int providerReads;
+    private boolean offline;
+    private AgentRun.FixedOrder fixed;
+    private final AgentRun agent = new AgentRun(this, () -> { providerReads++; return this; }, stats);
     private int ore = 8, bridge = 5;
     private int captures;
     private boolean capacity = true, exhausted, failInstall, failResume;
 
-    @Override public boolean allowed(UUID owner) { return OWNER.equals(owner); }
+    @Override public boolean allowed(UUID owner) { return !offline && OWNER.equals(owner); }
     @Override public boolean available() { return capacity; }
     @Override public boolean exhausted() { return exhausted; }
     @Override public CompletableFuture<AgentDecision> decide(UUID owner, UUID id, WorldSummary summary) {
@@ -58,7 +61,18 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
     @Override public Progress progress(UUID run, BotId id) {
         return run.equals(jobs.get(id)) ? progress.get(id) : Progress.idle();
     }
-    @Override public AgentRun.FixedOrder suspend(BotId id) { suspended.add(id); return null; }
+    @Override public boolean hasOrder(BotId id) { return id.equals(A) && fixed != null; }
+    @Override public AgentRun.FixedOrder suspend(BotId id) {
+        suspended.add(id);
+        return hasOrder(id) ? fixed : null;
+    }
+    private void fixedOrder(String action) {
+        fixed = new AgentRun.FixedOrder() {
+            @Override public Progress progress() { return new Progress(1, Phase.RUNNING, action, 0, 0, 0, 0); }
+            @Override public boolean safeToResume() { return fixed == this && !failResume; }
+            @Override public void cancel() { if (fixed == this) fixed = null; }
+        };
+    }
     @Override public boolean resume(UUID run, BotId id) {
         suspended.remove(id);
         return !failResume && Objects.equals(run, jobs.get(id));
@@ -94,6 +108,82 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
     }
     private void ticks(int n) { for (int i = 0; i < n; ++i) agent.tick(); }
     private void talk(String goal) { agent.talk(OWNER, List.of(A), goal); }
+
+    @Test void qualifiedStopsNeverConsultTheProviderEvenWithPendingOrFixedOrders() {
+        for (String phrase : List.of("停止跟随我", "停止挖矿", "别再挖铁了", "请暂停挖铁矿！", "停止搭桥")) {
+            for (int state = 0; state < 3; state++) {
+                fixedOrder(phrase.contains("跟") ? "follow" : phrase.contains("桥") ? "bridge" : "mine_iron");
+                if (state == 1) talk("你在干什么");
+                if (state == 2) {
+                    talk("跟着我");
+                    reply(plan(FOLLOW));
+                }
+                exhausted = state == 1;
+                offline = state == 2;
+                int reads = providerReads, calls = sent.size();
+                String receipt = agent.talk(OWNER, List.of(A), phrase);
+                assertEquals(reads, providerReads, phrase);
+                assertTrue(receipt.contains("已停止"));
+                if (state == 1) assertTrue(pending.getLast().isCancelled());
+                ticks(250);
+                assertEquals(calls, sent.size());
+                assertNull(fixed);
+                assertTrue(jobs.isEmpty());
+                assertFalse(agent.assigned(A));
+                exhausted = offline = false;
+            }
+        }
+    }
+
+    @Test void ambiguitySurvivesQuestionsOverFixedOrders() { checkAmbiguousHold(true); }
+    @Test void ambiguitySurvivesQuestionsOverAgentOrders() { checkAmbiguousHold(false); }
+
+    @Test void aSharedQuestionOnlyReleasesTeammatesWithoutAnUnresolvedHold() {
+        agent.talk(OWNER, BOTH, "跟随我");
+        reply(plan(FOLLOW));
+        UUID original = jobs.get(A);
+        talk("换一个");
+        agent.talk(OWNER, BOTH, "你们在做什么？");
+        reply(REPLY);
+        assertTrue(agent.suspended(A));
+        assertFalse(agent.suspended(B));
+        assertEquals(original, jobs.get(B));
+        talk("返回");
+        reply(plan(BACK));
+        assertFalse(agent.suspended(A));
+        assertNotEquals(original, jobs.get(A));
+        assertEquals(original, jobs.get(B));
+    }
+
+    private void checkAmbiguousHold(boolean direct) {
+        if (direct) fixedOrder("follow");
+        else {
+            talk("跟随我");
+            reply(plan(FOLLOW));
+        }
+        var ticket = jobs.get(A);
+        talk("换一个");
+        for (String question : List.of("你在干什么", "刚才怎么样？")) {
+            talk(question);
+            reply(REPLY);
+            assertTrue(agent.suspended(A));
+            assertTrue(agent.status(A).contains("clarification"));
+        }
+        talk("继续");
+        reply(CONTINUE);
+        assertFalse(agent.suspended(A));
+        if (direct) assertNotNull(fixed);
+        else assertEquals(ticket, jobs.get(A));
+        talk("换一个");
+        talk("你在干什么");
+        talk("停止跟随我");
+        assertTrue(pending.getLast().isCancelled());
+        talk("继续");
+        reply(CONTINUE);
+        assertNull(fixed);
+        assertTrue(jobs.isEmpty());
+        assertFalse(agent.assigned(A));
+    }
 
     @Test void localStopBeatsBudgetAndCancelsOnlyTheNamedCompanion() {
         for (String stop : List.of("停", "等一下！", "暂停", "打住", "停止", "别跟了", "STOP.")) {

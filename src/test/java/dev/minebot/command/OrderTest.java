@@ -214,13 +214,15 @@ class OrderTest {
             var viewer = menu(registry, owner, false, false,
                     new ModelAccess(true, false), bot::equals).operations();
             assertTrue(viewer.containsAll(List.of("model", "follow")));
-            assertFalse(viewer.contains("talk"), "Viewing status does not grant model use");
+            assertTrue(viewer.contains("talk"), "A local stop needs no model permission");
             var user = menu(registry, owner, false, false,
                     new ModelAccess(false, true), bot::equals).operations();
             assertTrue(user.contains("talk"));
             assertFalse(user.contains("model"), "Model use does not grant status access");
             var denied = menu(registry, owner, false, false, NO_MODEL, bot::equals).operations();
-            assertFalse(denied.contains("talk"));
+            assertTrue(denied.contains("talk"), "Allow stopping an owned companion even without a provider");
+            assertFalse(menu(registry, UUID.randomUUID(), false, false, NO_MODEL, bot::equals)
+                    .operations().contains("talk"), "The caller does not own this companion");
             assertFalse(denied.contains("model"));
             var offline = menu(registry, owner, false, false,
                     new ModelAccess(true, true), id -> false).operations();

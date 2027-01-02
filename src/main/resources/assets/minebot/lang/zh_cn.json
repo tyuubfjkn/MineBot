@@ -35,7 +35,7 @@
   "minebot.model.newKey": "使用新输入的密钥",
   "minebot.model.changed": "地址已更改。请确认信任此地址，再向它发送密钥。",
   "minebot.model.previous": "填入上一个模型",
-  "minebot.model.usage": "已用 %s / %s，切换后还剩 %s 次",
+  "minebot.model.usage": "打开设置时已用 %s 次。新上限 %s，预计还剩 %s 次",
   "minebot.model.limit": "次数 (1–1000)",
   "minebot.model.review": "核对目标",
   "minebot.model.invalid": "请检查 HTTPS 地址、模型、密钥和次数（1–1000）。",
