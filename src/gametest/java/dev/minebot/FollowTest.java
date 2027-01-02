@@ -38,6 +38,8 @@ import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
 
 public final class FollowTest {
+    // The suspended bridge can extend beyond its structure into a neighboring course.
+    private static final BlockPos TRAIL_START = new BlockPos(1, 68, 2);
     private static final BotId PET = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000090"));
     private static final BotId ID = new BotId(UUID.fromString("00000000-0000-4000-8000-000000000088"));
     private final Map<BlockPos, BlockState> course = new HashMap<>();
@@ -49,7 +51,7 @@ public final class FollowTest {
     @GameTest(environment = "minebot-gametest:companion_follow", maxTicks = 500)
     public void catchUpOnFootAndAfterRespawn(GameTestHelper test) throws ReflectiveOperationException {
         name = "MB-Trail";
-        start = test.absolutePos(new BlockPos(1, 43, 2));
+        start = test.absolutePos(TRAIL_START);
         for (int x = 0; x <= 14; x++)
             test.getLevel().setBlockAndUpdate(start.east(x).below(), Blocks.STONE.defaultBlockState());
         join(test, PET, "00000000-0000-8000-8000-000000000090", start.east(12), () -> {
@@ -108,7 +110,7 @@ public final class FollowTest {
         moveOwner(24);
         command(test, "follow");
         var ticket = manager.task(PET).orElseThrow().active().orElseThrow();
-        var cow = test.spawnWithNoFreeWill(GameTestApi.cow(), 1, 43, 2);
+        var cow = test.spawnWithNoFreeWill(GameTestApi.cow(), TRAIL_START);
         cow.snapTo(Vec3.atBottomCenterOf(landing), 0, 0);
         test.assertTrue(WorldWatch.localCamp(owner.player).isEmpty(), "Occupied camp");
         owner.literals.clear();
