@@ -209,6 +209,8 @@ public final class MineBotCommand {
         if (op.equals("follow") && !manager.canFollow(owner))
             throw new IllegalArgumentException("持续跟随仅限生存模式。切回生存后可以重新下达跟随。");
         if (op.equals("talk")) return manager.agents().talk(owner, ids, order.value());
+        if (op.equals("context"))
+            return String.join("\n", manager.agents().context(owner, ids, order.setting(), order.value()));
         if (op.equals("join")) {
             for (var id : ids) manager.queueJoin(owner, id);
             return ids.size() == 1 ? registry.displayName(owner, ids.getFirst())
@@ -411,7 +413,7 @@ public final class MineBotCommand {
             if (arg == 0) items.addAll(CommandAccess.names(server));
         } else if (op.equals("skin") && arg == 2 && words[start + 1].equals("set") && manager != null) {
             if (menu.hasUsableCompanions()) items.addAll(manager.skins().list());
-        } else if (!op.equals("create") && (op.equals("skin") ? arg == 1 : arg == 0)) {
+        } else if (!op.equals("create") && (op.equals("skin") || op.equals("context") ? arg == 1 : arg == 0)) {
             boolean single = Order.SINGLE.contains(op);
             if (!single) cursor = Math.max(cursor, raw.lastIndexOf(',') + 1);
             if (local && op.equals("join") && (registry == null || registry.roster(player.getUUID()).isEmpty()))
@@ -443,7 +445,7 @@ public final class MineBotCommand {
     }
 
     private static boolean requiresSameDimension(String op) {
-        return !op.equals("talk") && !op.equals("wait");
+        return !op.equals("talk") && !op.equals("context") && !op.equals("wait");
     }
 
     /** The vanilla packet request ID handles superseded completions. Never log input or identities. */

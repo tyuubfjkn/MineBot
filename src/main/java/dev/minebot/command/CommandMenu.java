@@ -39,8 +39,8 @@ record CommandMenu(List<String> operations, boolean local, boolean hasUsableComp
                 case "skin" -> creator || !roster.isEmpty();
                 case "stop", "leave" -> pending || !roster.isEmpty();
                 case "model" -> local || model.viewStatus();
-                // A local stop remains available to the owner even with no provider or budget.
-                case "talk" -> active;
+                // A local stop and context controls need no provider or budget.
+                case "talk", "context" -> active;
                 case "work" -> local || !roster.isEmpty();
                 case "wait" -> active;
                 default -> nearby;
@@ -55,6 +55,7 @@ record CommandMenu(List<String> operations, boolean local, boolean hasUsableComp
     }
 
     List<String> children(String group) {
+        if (group.equals("context")) return operations.contains(group) ? Order.CONTEXT : List.of();
         return Order.CHILDREN.getOrDefault(group, List.of()).stream().filter(operations::contains).toList();
     }
 

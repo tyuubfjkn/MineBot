@@ -1,6 +1,7 @@
 package dev.minebot.command;
 
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.tree.ArgumentCommandNode;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.BotRegistry;
 import dev.minebot.bot.ProfileStore;
@@ -18,6 +19,99 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class OrderTest {
     private static final ModelAccess NO_MODEL = new ModelAccess(false, false);
+    private static final List<String> CONTEXT = List.of("status", "show", "compact", "clear", "limit", "transfer", "confirm");
+
+    @Test void contextIsOneOperationWithTalkSelectorsAndNoFlatAliases() {
+        assertEquals(1, Order.OPERATIONS.stream().filter("context"::equals).count());
+        assertEquals(Order.OPERATIONS.size(), Order.OPERATIONS.stream().distinct().count());
+        for (var setting : CONTEXT) {
+            for (var names : List.of("Atlas", "all", "stop,三月", "Atlas，Nova")) {
+                String value = setting.equals("limit") ? "65536" : "";
+                String tail = "context  " + setting + " " + names + " " + value;
+                var talk = Order.parse("talk " + names + " hello");
+                var order = Order.parse(tail);
+                assertEquals(new Order("context", talk.selector(), setting, value), order);
+                assertEquals(Order.Syntax.CURRENT, order.syntax(tail));
+                assertFalse(order.stopping());
+            }
+            assertThrows(IllegalArgumentException.class, () -> Order.parse("context " + setting));
+            assertThrows(IllegalArgumentException.class, () -> Order.parse("context " + setting + " Atlas SECRET"));
+        }
+        assertEquals("status", Order.parse("status Atlas").operation());
+        assertEquals("confirm", Order.parse("confirm Atlas").operation());
+        assertEquals("limit", Order.parse("admin limit Atlas 1").operation());
+        for (var tail : List.of("context", "context talk Atlas hi", "context clear all,Atlas",
+                "context show @p", "context status Atlas,,Nova", "context limit Atlas", "context limit 8192 Atlas",
+                "context limit Atlas 8192 extra", "context status all 2", "admin context limit Atlas 8192",
+                "admin limit Atlas 8192", "config context show Atlas", "limit Atlas 65536", "show Atlas",
+                "compact Atlas", "clear Atlas", "transfer Atlas", "help context limit"))
+            assertThrows(IllegalArgumentException.class, () -> Order.parse(tail), tail);
+    }
+
+    @Test void contextLimitUsesTheSameInclusiveBoundsInOrdersAndTheCommandTree() {
+        var dispatcher = new CommandDispatcher<CommandSourceStack>();
+        MineBotCommand.register(dispatcher);
+        String prefix = "context limit Atlas ";
+        // Current Minecraft needs a live ParseContext to parse the target. Exercise the actual
+        // registered integer node here and leave full packet parsing to CommandProbe.
+        var count = assertInstanceOf(ArgumentCommandNode.class,
+                dispatcher.findNode(List.of("minebot", "context", "limit", "target", "count")));
+        assertNotNull(count.getCommand());
+        for (var n : List.of("8192", "32768", "65536")) {
+            assertEquals(new Order("context", "Atlas", "limit", n), Order.parse(prefix + n));
+            assertTrue(count.isValidInput(n), n);
+        }
+        for (var n : List.of("8191", "65537", "999999999999", "0", "+8192", "8192.0", "reset")) {
+            assertThrows(IllegalArgumentException.class, () -> Order.parse(prefix + n), n);
+            assertFalse(count.isValidInput(n), n);
+        }
+        assertThrows(IllegalArgumentException.class, () -> Order.parse(prefix + "08192"));
+    }
+
+    @Test void contextHelpShowsOnlyGroupedEnglishForms() {
+        var menu = new CommandMenu(List.of("context", "help"), false, true);
+        assertEquals("context", Order.parse("help context").value());
+        String help = menu.help("context");
+        for (var setting : CONTEXT) {
+            String syntax = "/minebot context " + setting + " <target>" + (setting.equals("limit") ? " <8192..65536>" : "");
+            assertTrue(help.contains(syntax), syntax);
+            assertTrue(menu.help("").contains(syntax), syntax);
+            assertTrue(menu.syntaxError("context").contains(syntax), syntax);
+        }
+        assertFalse(help.contains("当前不可用"));
+        assertFalse(help.contains("/minebot admin"));
+        assertFalse(menu.help("limit").contains("/minebot context"));
+        assertFalse(menu.help("status").contains("/minebot context"));
+        assertFalse(menu.help("confirm").contains("/minebot context"));
+    }
+
+    @Test void contextNeedsAnActiveOwnedUnfrozenCompanionButNoModelOrDimension(@TempDir Path world) throws IOException {
+        UUID owner = UUID.randomUUID(), other = UUID.randomUUID();
+        var file = Files.writeString(world.resolve("bots.json"), """
+                {"bots":[],"creators":["%s","%s"],"limitAdministrators":["%s"]}
+                """.formatted(owner, other, other));
+        try (var store = ProfileStore.open(world)) {
+            var registry = BotRegistry.load(file, "fixture", store, (b, name) -> BotRegistry.Verdict.VERIFIED);
+            var atlas = registry.create(owner, "Atlas").toCompletableFuture().join();
+            var admin = menu(registry, other, false, false, NO_MODEL, id -> true);
+            assertFalse(admin.groups().contains("context"));
+            assertTrue(admin.children("context").isEmpty());
+            assertTrue(admin.help("context").contains("当前不可用"));
+            registry.create(other, "Nova").toCompletableFuture().join();
+            String mixed = Order.parse("context clear Atlas,Nova").selector();
+            for (var caller : List.of(owner, other))
+                assertThrows(IllegalArgumentException.class, () -> registry.resolve(caller, mixed));
+            var remote = CommandMenu.forPlayer(registry, owner, false, false, false, NO_MODEL,
+                    atlas::equals, id -> false);
+            assertTrue(remote.groups().contains("context"));
+            assertEquals(CONTEXT, remote.children("context"));
+            assertFalse(remote.operations().contains("limit"));
+            assertFalse(menu(registry, owner, false, false, NO_MODEL, id -> false).groups().contains("context"));
+            registry.setLimit(owner, 0).toCompletableFuture().join();
+            assertTrue(registry.frozen(owner, atlas));
+            assertFalse(menu(registry, owner, false, false, NO_MODEL, atlas::equals).groups().contains("context"));
+        }
+    }
 
     @Test void groupedAndFlatCommandsReachExactlyTheSameLeaf() {
         assertEquals("stop", Order.parse("command follow stop").selector());
@@ -96,9 +190,12 @@ class OrderTest {
     @Test void localTreeCompletesEveryGroupAndActionWithoutAPlayer() {
         var dispatcher = new CommandDispatcher<CommandSourceStack>();
         MineBotCommand.register(dispatcher);
-        for (var prefix : List.of("minebot ", "minebot command ", "minebot bot ", "minebot config model ")) {
+        for (var prefix : List.of("minebot ", "minebot command ", "minebot bot ", "minebot config model ",
+                "minebot context ", "minebot help ")) {
             var expected = switch (prefix) {
-                case "minebot " -> List.of("talk", "command", "bot", "config", "admin", "help", "stop");
+                case "minebot " -> List.of("talk", "command", "bot", "config", "admin", "help", "stop", "context");
+                case "minebot help " -> List.of("context");
+                case "minebot context " -> CONTEXT;
                 case "minebot command " -> List.of("follow", "wait", "return", "retreat", "mine", "deliver",
                         "bridge", "confirm", "resume", "stop");
                 case "minebot bot " -> List.of("create", "join", "leave", "status", "rename", "resetname", "skin");

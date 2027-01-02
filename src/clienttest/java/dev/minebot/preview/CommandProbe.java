@@ -1,6 +1,9 @@
 package dev.minebot.preview;
 
+import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.StringReader;
+import com.mojang.brigadier.context.CommandContextBuilder;
+import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -26,6 +29,7 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.AbstractClientPlayer;
+import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
@@ -41,8 +45,9 @@ import net.minecraft.world.level.storage.LevelResource;
 /** Opt-in chat completion and command packet checks on a private, disposable survival connection. */
 public final class CommandProbe implements ClientModInitializer {
     private static final String NAME = "MineBotTab";
-    private static final String[] GROUPS = {"help", "bot", "config", "admin", "talk", "command"};
-    private static final String[] FULL = {"help", "bot", "config", "admin", "talk", "command", "stop"};
+    private static final String[] GROUPS = {"help", "bot", "config", "admin", "talk", "command", "context"};
+    private static final String[] FULL = {"help", "bot", "config", "admin", "talk", "command", "context", "stop"};
+    private static final String[] CONTEXT = {"status", "show", "compact", "clear", "limit", "transfer", "confirm"};
     private static final String[] ACTIONS = {"follow", "wait", "return", "retreat", "mine", "deliver",
             "bridge", "confirm", "resume", "stop"};
     private static final String[] FULL_BOT = {"create", "join", "leave", "status", "rename", "resetname", "skin"};
@@ -221,6 +226,8 @@ public final class CommandProbe implements ClientModInitializer {
         tab(mc, "admin ", "limit");
         tab(mc, "command ", ACTIONS);
         tab(mc, "talk ");
+        tab(mc, "context ", CONTEXT);
+        tab(mc, "context limit ");
         tab(mc, "bot join ", "MineBot");
         tab(mc, "config model ", "setup", "status", "test", "interval", "limit", "off");
         tab(mc, "config work ", "preview", "confirm", "status", "off");
@@ -268,6 +275,7 @@ public final class CommandProbe implements ClientModInitializer {
         tab(mc, " bot  status  A", "Atlas", "all");
         server("live permissions", this::permissions);
         exerciseChat(mc);
+        contextSuite(mc);
         send(mc, "help command", "follow");
         server("command count before grouped and legacy inputs", () -> commandsBefore = inspect().commands());
         // Each leaf is valid in another group. A disabled model alone cannot prove that /ai skipped talk.
@@ -374,11 +382,19 @@ public final class CommandProbe implements ClientModInitializer {
         names(mc, "Atlas", null);
         tab(mc, "talk ", "Atlas", "all");
         tab(mc, "bot status ", "Atlas", "stop", "all");
+        tab(mc, "context status ", "Atlas", "all");
+        send(mc, "context limit Atlas,stop 8192", "Companion is offline");
+        send(mc, "admin limit " + host + " 1", "Registered 2 / 1", "Frozen 1");
+        send(mc, "context limit Atlas,stop 8192", "Companion frozen");
+        send(mc, "context status Atlas", "Context ", "65536");
+        send(mc, "admin limit " + host + " 4", "Registered 2 / 4");
 
         // The first UUID now reuses the second UUID's released alias.
         send(mc, "bot rename Atlas Nova", "Companion name set to Nova");
         names(mc, "Nova", null);
         tab(mc, "talk ", "Nova", "all");
+        tab(mc, "context show ", "Nova", "all");
+        send(mc, "context status Atlas", "Unknown or unavailable companion");
         send(mc, "bot leave Nova", "Nova is leaving");
         event("multiplayer.player.left", "Nova");
         names(mc, null, null);
@@ -388,6 +404,28 @@ public final class CommandProbe implements ClientModInitializer {
         names(mc, "Nova", null);
         send(mc, "bot status Nova", "Nova is online");
         server("free command metrics", this::inspect);
+    }
+
+    private void contextSuite(Minecraft mc) {
+        tab(mc, "context ", CONTEXT);
+        for (var setting : CONTEXT) tab(mc, "context " + setting + " ", "Atlas", "stop", "all");
+        tab(mc, "context limit Atlas,s", "stop");
+        tab(mc, "context limit Atlas ");
+        send(mc, "help context", "/minebot context show", "/minebot context limit <target> <8192..65536>");
+        send(mc, "context status Atlas", "Context ", "65536");
+        send(mc, "context limit Atlas 8192", "Context limit", "8192");
+        send(mc, "context limit Atlas 8191", "/minebot context limit");
+        send(mc, "context limit Atlas 65537", "/minebot context limit");
+        send(mc, "context limit Atlas,Missing 65536", "Unknown or unavailable companion");
+        send(mc, "context status Atlas", "Context ", "8192");
+        send(mc, "context status Atlas,stop", "Context ", "65536");
+        send(mc, "context limit stop,Atlas 32768", "Context limit", "32768");
+        send(mc, "context status all", "Context ", "32768");
+        send(mc, "context show Atlas", "Context summary");
+        send(mc, "context compact Atlas", "Context compacted");
+        send(mc, "context clear Atlas", "Context cleared");
+        send(mc, "context limit Atlas 65536", "Context limit", "65536");
+        server("context controls used no model", this::inspect);
     }
 
     // Bind by admission order, never by the displayed name under test.
@@ -518,9 +556,11 @@ public final class CommandProbe implements ClientModInitializer {
         }));
         for (int i = 0; i < 50; i++) {
             String gap = i % 2 == 0 ? " " : "  ";
-            String prefix = "/minebot" + gap + "command" + gap;
-            String input = i % 4 < 2 ? prefix + "fo" : prefix + "follow" + gap + "At";
-            String expected = i % 4 < 2 ? prefix + "follow" : prefix + "follow" + gap + "Atlas";
+            boolean context = i % 8 >= 4;
+            String prefix = "/minebot" + gap + (context ? "context" : "command") + gap;
+            String verb = context ? "limit" : "follow";
+            String input = i % 4 < 2 ? prefix + verb.substring(0, 2) : prefix + verb + gap + "At";
+            String expected = i % 4 < 2 ? prefix + verb : prefix + verb + gap + "Atlas";
             steps.add(new Step("chat Tab " + (i + 1), () -> {
                 if (tabTicks++ == 0) {
                     chat.type("/minebot talk s");
@@ -587,8 +627,24 @@ public final class CommandProbe implements ClientModInitializer {
         var host = host();
         var actors = target.getPlayerList().getPlayers();
         check(actors.size() == 3, "expected two companions");
+        var dispatcher = new CommandDispatcher<CommandSourceStack>();
+        try {
+            Class.forName("dev.minebot.command.MineBotCommand").getMethod("register", CommandDispatcher.class)
+                    .invoke(null, dispatcher);
+            String input = "minebot context limit Atlas 8192";
+            // Invoke the registered handler with each live source. A standalone Brigadier dispatcher
+            // lacks the ParseContext that current Minecraft supplies for target arguments in packets.
+            var command = dispatcher.findNode(List.of("minebot", "context", "limit", "target", "count")).getCommand();
+            var console = new CommandContextBuilder<>(dispatcher, target.createCommandSourceStack(), dispatcher.getRoot(), 0);
+            check(command.run(console.withCommand(command).build(input)) == 0, "console changed context");
+            for (var actor : actors) if (actor != host)
+                check(command.run(new CommandContextBuilder<>(dispatcher, actor.createCommandSourceStack(),
+                        dispatcher.getRoot(), 0).withCommand(command).build(input)) == 0, "companion changed context");
+        } catch (ReflectiveOperationException | CommandSyntaxException failure) {
+            throw new ProbeFailure("context authority check failed");
+        }
         for (var actor : actors) {
-            for (String op : List.of("", "admin ", "admin limit ", "talk ")) {
+            for (String op : List.of("", "admin ", "admin limit ", "talk ", "context status ", "context limit ")) {
                 var result = CommandProbeApi.server(actor, reader("/minebot " + op)).getNow(null);
                 check(result != null, "incomplete server suggestions");
                 var expected = switch (op) {

@@ -11,7 +11,9 @@ import java.util.regex.Pattern;
 
 /** A syntax-checked order. Selectors are still untrusted until resolved in the caller's world. */
 public record Order(String operation, String selector, String setting, String value) {
-    static final List<String> GROUPS = List.of("talk", "command", "bot", "config", "admin", "help");
+    static final List<String> GROUPS = List.of("talk", "context", "command", "bot", "config", "admin", "help");
+    // Context settings stay under their own operation. They must never become flat aliases.
+    static final List<String> CONTEXT = List.of("status", "show", "compact", "clear", "limit", "transfer", "confirm");
     static final Map<String, List<String>> CHILDREN = Map.of(
             "command", List.of("follow", "wait", "return", "retreat", "mine", "deliver", "bridge", "confirm", "resume", "stop"),
             "bot", List.of("create", "join", "leave", "status", "rename", "resetname", "skin"),
@@ -77,6 +79,11 @@ public record Order(String operation, String selector, String setting, String va
                 if (n > 3 || n >= 2 && !ACCOUNT.matcher(first).matches()) throw usage(op);
                 if (n == 3 && !next.equals("reset")) range(op, next, 0, 255);
                 return new Order(op, first, "", next);
+            }
+            case "context" -> {
+                if (!CONTEXT.contains(first) || (first.equals("limit") ? n != 4 : n != 3)) throw usage(op);
+                if (first.equals("limit")) range(op, last, 8192, 65536);
+                return new Order(op, target(op, next), first, last);
             }
             case "model", "work" -> {
                 if (!(op.equals("model") ? MODEL : WORK).contains(first)) throw usage(op);
@@ -155,7 +162,7 @@ public record Order(String operation, String selector, String setting, String va
     }
 
     private static void range(String op, String number, int low, int high) {
-        if (!number.matches("0|[1-9][0-9]{0,3}")) throw usage(op);
+        if (!number.matches("0|[1-9][0-9]{0,4}")) throw usage(op);
         int value = Integer.parseInt(number);
         if (value < low || value > high) throw usage(op);
     }
