@@ -77,14 +77,16 @@ class AgentSummaryTest {
         for (var value : List.of("remember player alice is my teammate", "Please remember that user cedar helped me",
                 "owner willow built my house", "I play with player hazel on weekends", "记住 player maple 是我队友",
                 "preference: player robin is my friend", "记住 ｕｓｅｒ ｅｌｍ 是我队友",
-                "remember player will is my teammate", "user may was our builder")) {
+                "remember player will is my teammate", "user may was our builder",
+                "player to is my teammate", "remember player near likes stone")) {
             var turn = new WorldSummary.Exchange(value, value);
             assertEquals("[redacted]", turn.player(), value);
             assertEquals("[redacted]", turn.answer(), value);
         }
         for (var value : List.of("Remember Player safety first", "Please remember that player safety comes first",
                 "Remember to follow the player closely", "The player can cross", "Player health is low",
-                "The player will cross the bridge"))
+                "The player will cross the bridge", "Follow the player to the bridge",
+                "Stay near the player at the camp", "Find the player near a tower"))
             assertEquals(value, WorldSummary.Exchange.context(value));
     }
 

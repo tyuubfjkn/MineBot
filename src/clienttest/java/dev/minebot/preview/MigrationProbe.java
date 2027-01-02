@@ -43,7 +43,7 @@ public final class MigrationProbe implements ClientModInitializer {
     private static final UUID HOST = UUID.fromString("00000000-0000-4000-8000-000000000971");
     private enum Step {
         TITLE, LOAD, FIRST, RENAME, MENU, ADD, SEED_DEFAULT, SEED_RAISED,
-        QUOTA, REDUCED, DENIED, THAW, SECOND, CHANGE, STATUS, LEAVE
+        QUOTA, REDUCED, DENIED, THAW, SECOND, SET_CONTEXT, RESTORED_CONTEXT, CHANGE, STATUS, LEAVE
     }
     private record Frame(MinecraftServer server, int tick, int online, boolean verified) {}
     private record SavedBinding(UUID registration, UUID body, UUID owner, String account) {}
@@ -51,7 +51,7 @@ public final class MigrationProbe implements ClientModInitializer {
     private final String phase = System.getProperty("minebot.migration.phase", "");
     private final boolean seed = phase.equals("seed"), upgrade = phase.equals("upgrade"), restart = phase.equals("restart");
     private final boolean sourcePhase = seed || phase.equals("rollback");
-    private final String sourceVersion = System.getProperty("minebot.migration.sourceVersion", "0.4.0");
+    private final String sourceVersion = System.getProperty("minebot.migration.sourceVersion", "0.5.0");
     private final boolean historical = sourceVersion.equals("0.2.0");
     private volatile Step step = Step.TITLE;
     private volatile Frame frame;
@@ -90,9 +90,9 @@ public final class MigrationProbe implements ClientModInitializer {
     private void open(Minecraft mc) throws IOException {
         var version = FabricLoader.getInstance().getModContainer("minebot").orElseThrow()
                 .getMetadata().getVersion().getFriendlyString();
-        check(historical || sourceVersion.equals("0.3.0") || sourceVersion.equals("0.4.0"),
+        check(historical || sourceVersion.equals("0.3.0") || sourceVersion.equals("0.4.0") || sourceVersion.equals("0.5.0"),
                 "unexpected source version " + sourceVersion);
-        check(version.equals(sourcePhase ? sourceVersion : "0.5.0"), "unexpected MineBot version " + version);
+        check(version.equals(sourcePhase ? sourceVersion : "0.6.0"), "unexpected MineBot version " + version);
         Path saves = mc.getLevelSource().getBaseDir().toAbsolutePath().normalize();
         check(marked() && mc.gameDirectory.toPath().toAbsolutePath().normalize().equals(root)
                 && mc.level == null && !mc.hasSingleplayerServer() && saves.equals(root.resolve("saves"))
@@ -236,8 +236,16 @@ public final class MigrationProbe implements ClientModInitializer {
                 case SECOND -> {
                     if (!f.verified) return;
                     if (seed && !historical && !replies.contains("Nova registered and queued to join")) return;
-                    if (upgrade) send(mc, Step.CHANGE, "minebot bot rename Atlas Orion");
+                    if (upgrade) send(mc, Step.SET_CONTEXT, "minebot context limit Atlas 24576");
+                    else if (restart) send(mc, Step.RESTORED_CONTEXT, "minebot context status Orion");
                     else send(mc, Step.STATUS, bot("status", "all"));
+                }
+                case SET_CONTEXT -> {
+                    if (replies.contains("Context limit 24576"))
+                        send(mc, Step.CHANGE, "minebot bot rename Atlas Orion");
+                }
+                case RESTORED_CONTEXT -> {
+                    if (replies.contains("Context limit 24576")) send(mc, Step.STATUS, bot("status", "all"));
                 }
                 case CHANGE -> {
                     if (replies.contains("Companion name set to Orion")) send(mc, Step.STATUS, bot("status", "all"));
@@ -341,6 +349,7 @@ public final class MigrationProbe implements ClientModInitializer {
             if (host == null) return;
             int online = players.getPlayers().size() - 1;
             boolean allowSecond = current == Step.SECOND || current == Step.CHANGE
+                    || current == Step.SET_CONTEXT || current == Step.RESTORED_CONTEXT
                     || current == Step.STATUS || current == Step.LEAVE;
             check(online <= (current == Step.LOAD ? 0 : allowSecond ? 2 : 1), "unrequested join");
             for (var p : players.getPlayers()) {
