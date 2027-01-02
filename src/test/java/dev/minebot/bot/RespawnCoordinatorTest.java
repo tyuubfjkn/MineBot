@@ -97,6 +97,65 @@ class RespawnCoordinatorTest {
         assertEquals(2, successfulPlacements);
     }
 
+    @Test void changedTerrainWakesTheClaimBeforeItsFallbackDeadline() {
+        var coordinator = coordinator(new RespawnCoordinator.Snapshot(Map.of(binding, death)));
+        coordinator.tick();
+        online = false;
+        var loaded = new java.util.concurrent.atomic.AtomicBoolean();
+        coordinator.failed(id, new RespawnCoordinator.Retry("loading spawn chunks", loaded::get));
+        coordinator.tick();
+        assertEquals(1, successfulPlacements);
+        var settlement = new CompletableFuture<Void>();
+        pending.put(id, settlement);
+        loaded.set(true);
+        coordinator.tick();
+        assertEquals(1, successfulPlacements, "Terrain readiness bypassed verification");
+        settlement.complete(null);
+        coordinator.tick();
+        assertEquals(2, successfulPlacements, "Ready chunks must wake the waiting admission");
+    }
+
+    @Test void firstClaimOwnsItsTurnDuringBackoffAndOwnerReturnWakesIt() {
+        var second = new Binding(new BotId(UUID.randomUUID()), binding.owner(), UUID.randomUUID(), "MB-Other",
+                binding.camp());
+        var attempts = new ArrayList<BotId>();
+        var access = new RespawnCoordinator.Access(b -> available, b -> true, (owner, bot) -> attempts.add(bot),
+                bot -> true, (b, text) -> notices.add(text), () -> false);
+        var coordinator = new RespawnCoordinator(world, new RespawnCoordinator.Snapshot(Map.of()), Runnable::run,
+                pending, access);
+        coordinator.onDeath(binding, death);
+        coordinator.onDeath(second, new Death(UUID.randomUUID(), Mode.AUTO));
+        for (var bot : List.of(id, second.id()))
+            coordinator.afterRelease(bot, CompletableFuture.completedFuture(null));
+        coordinator.tick();
+        assertTrue(coordinator.failed(id, new RespawnCoordinator.Retry("spawn occupied")));
+        coordinator.tick();
+        assertEquals(List.of(id), attempts, "Backoff forfeited first claim");
+        available = false;
+        coordinator.tick();
+        assertTrue(coordinator.status(id).orElseThrow().contains("owner"));
+        available = true;
+        coordinator.tick();
+        assertEquals(List.of(id, id), attempts);
+        coordinator.placed(id, "anchor");
+        coordinator.tick();
+        assertEquals(List.of(id, id, second.id()), attempts);
+    }
+
+    @Test void unavailableSaveStaysPausedWhileOwnerIsAwayAndReportsOnceOnReturn() {
+        var coordinator = coordinator(new RespawnCoordinator.Snapshot(Map.of(binding, death)));
+        coordinator.tick();
+        available = online = false;
+        coordinator.failed(id, new IllegalStateException("unreadable save"));
+        coordinator.tick();
+        assertFalse(coordinator.waiting(id));
+        assertTrue(notices.isEmpty());
+        available = true;
+        for (int i = 0; i < 500; i++) coordinator.tick();
+        assertEquals(1, successfulPlacements);
+        assertEquals(1, notices.size());
+    }
+
     @Test void sharedOwnerAdmissionsCannotCompeteForLastCharge() throws InterruptedException {
         var second = new Binding(new BotId(UUID.randomUUID()), binding.owner(), UUID.randomUUID(), "MB-Other",
                 binding.camp());
@@ -104,8 +163,10 @@ class RespawnCoordinatorTest {
         entries.put(binding, death);
         entries.put(second, new Death(UUID.randomUUID(), Mode.AUTO));
         var attempts = new ArrayList<BotId>();
+        var firstNotices = new ArrayList<String>();
         var access = new RespawnCoordinator.Access(b -> true, b -> true, (owner, bot) -> attempts.add(bot),
-                bot -> !attempts.contains(bot), (b, text) -> { if (b.equals(second)) notices.add(text); }, () -> false);
+                bot -> !attempts.contains(bot), (b, text) -> (b.equals(second) ? notices : firstNotices).add(text),
+                () -> false);
         var coordinator = new RespawnCoordinator(world, new RespawnCoordinator.Snapshot(entries), Runnable::run,
                 pending, access);
         var slower = new CompletableFuture<Void>();
@@ -114,14 +175,35 @@ class RespawnCoordinatorTest {
         assertTrue(attempts.isEmpty(), "faster disk must not jump ahead");
         slower.complete(null);
         coordinator.tick();
+        coordinator.waitingFor(id, "loading spawn chunks");
         Thread.sleep(1050);
         coordinator.tick();
         coordinator.tick();
+        assertEquals(List.of("respawning, loading spawn chunks"), firstNotices);
+        coordinator.waitingFor(id, "waiting for safe ground");
+        coordinator.tick();
+        coordinator.tick();
+        assertEquals(List.of("respawning, loading spawn chunks", "respawning, waiting for safe ground"), firstNotices);
         assertEquals(List.of(id), attempts);
         assertEquals(1, notices.size());
         coordinator.placed(id, "anchor");
         coordinator.tick();
         assertEquals(List.of(id, second.id()), attempts);
+    }
+
+    @Test void stalePlacementCannotAcknowledgeOrOrphanLeaveBeforeSettlement() {
+        var coordinator = coordinator(new RespawnCoordinator.Snapshot(Map.of(binding, death)));
+        coordinator.tick();
+        var leave = coordinator.cancel(id);
+        assertFalse(leave.isDone());
+        coordinator.placed(id, "at your respawn anchor"); // delayed completion races explicit leave
+        assertTrue(notices.isEmpty(), "Cancelled placement announced success");
+        var verification = new CompletableFuture<Void>();
+        coordinator.afterRelease(id, verification);
+        assertFalse(leave.isDone());
+        verification.complete(null);
+        assertTrue(leave.isDone(), "Lost the cancellation callback");
+        assertFalse(leave.isCompletedExceptionally());
     }
 
     @Test void explicitLeaveBeforeRemovalCancelsEvenWithADuplicateDeath() {

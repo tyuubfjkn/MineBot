@@ -187,7 +187,7 @@ public final class SessionManager {
         this.actions = new WorldActions(this);
         this.agents = new AgentRun(actions, this::model, stats());
         this.respawns = new RespawnCoordinator(server, data.world, data.deaths, io, pending, this::isUsable,
-                this::join, id -> !sessions.containsKey(id), b -> data.registry.displayName(b.owner(), b.id()));
+                this::admit, id -> !sessions.containsKey(id), b -> data.registry.displayName(b.owner(), b.id()));
         for (var b : data.deaths.deaths().keySet())
             if (data.registry.frozen(b.owner(), b.id())) respawns.cancel(b.id());
         this.workZone = new WorkZone(this, data.policy, id -> {
@@ -450,15 +450,15 @@ public final class SessionManager {
     public Optional<ServerPlayer> body(BotId id) {
         requireThread();
         var session = sessions.get(id);
-        return session != null && session.state == State.ONLINE && session.attempt.owns(session.player)
-                && authorized(session) ? Optional.of(session.player) : Optional.empty();
+        return session != null && session.state == State.ONLINE && !session.restore.died()
+                && session.attempt.owns(session.player) && authorized(session) ? Optional.of(session.player) : Optional.empty();
     }
 
     /** A later profile failure must not change the outcome of an already authorized commit. */
     private TaskSlot receiptSession(BotId id) {
         requireThread();
         var session = sessions.get(id);
-        return session != null && session.state == State.ONLINE && ownerPresent(session)
+        return session != null && session.state == State.ONLINE && !session.restore.died() && ownerPresent(session)
                 && session.attempt.owns(session.player) ? session.task : null;
     }
 
@@ -671,6 +671,11 @@ public final class SessionManager {
     }
 
     public void join(UUID owner, BotId id) {
+        checkJoin(owner, id);
+        if (!respawns.waiting(id)) admit(owner, id);
+    }
+
+    private void admit(UUID owner, BotId id) {
         requireThread();
         var binding = data.registry.binding(owner, id);
         if (!isUsable(binding)) throw new IllegalArgumentException("Companion frozen. Check /minebot limit.");
@@ -679,15 +684,18 @@ public final class SessionManager {
         if (player == null || CarpetBody.fake(player)) throw new IllegalArgumentException("Owner unavailable");
         var session = new Session(binding, player);
         if (!ownerPresent(session)) throw new IllegalArgumentException("Owner unavailable");
-        if (sessions.putIfAbsent(id, session) != null) return;
+        if (sessions.containsKey(id)) return;
+        var nonce = respawns.starting(binding);
+        sessions.put(id, session);
         admissions.remove(id);
-        respawns.starting(binding);
         session.restore = new SurvivalRestore(data.world, binding,
-                pending.getOrDefault(id, CompletableFuture.completedFuture(null)), io);
-        session.attempt = new CarpetBody(server, binding, session.restore,
-                () -> session.state == State.JOINING && authorized(session));
+                pending.getOrDefault(id, CompletableFuture.completedFuture(null)), io, nonce);
+        BooleanSupplier current = () -> session.state == State.JOINING && !session.restore.died()
+                && authorized(session) && respawns.current(binding, nonce);
+        session.attempt = new CarpetBody(server, binding, session.restore, current);
         session.attempt.spawn(id, skins).whenCompleteAsync((body, error) -> {
-            if (error == null && session.state == State.JOINING && session.attempt.owns(body) && authorized(session)) {
+            if (sessions.get(id) != session) return;
+            if (error == null && current.getAsBoolean() && session.attempt.owns(body) && body.isAlive()) {
                 session.player = body;
                 session.release();
                 session.state = State.ONLINE;
@@ -698,7 +706,7 @@ public final class SessionManager {
             session.state = State.LEAVING;
             session.attempt.disconnect();
             finish(session);
-            boolean handled = respawns.failed(id, error);
+            boolean handled = session.restore.died() || respawns.failed(id, error);
             if (notify && !handled) session.owner.sendSystemMessage(Component.literal(
                     "Companion is registered but offline. " + session.attempt.refusal()));
         }, server);
@@ -805,8 +813,10 @@ public final class SessionManager {
             if (session.state == State.LEAVING && session.player != null && !session.attempt.present())
                 finish(session);
             else if (!refreshBinding(session)) leave(id);
-            else if (session.state == State.JOINING) session.attempt.tick();
-            else if (session.state == State.ONLINE && !session.restore.died() && session.ownerState == OwnerState.ACTIVE) {
+            else if (session.state == State.JOINING) {
+                session.attempt.tick();
+                if (session.state == State.JOINING) respawns.waitingFor(id, session.attempt.waitingReason());
+            } else if (session.state == State.ONLINE && !session.restore.died() && session.ownerState == OwnerState.ACTIVE) {
                 guard.tick(id);
                 boolean separated = session.task.followPending() && session.owner.level() != session.player.level();
                 if (separated && !session.reportedSeparation) {

@@ -8,6 +8,7 @@ import dev.minebot.bot.BotRegistry;
 import dev.minebot.bot.BotRegistry.Binding;
 import dev.minebot.bot.SurvivalRestore;
 import dev.minebot.bot.RespawnCoordinator.Retry;
+import dev.minebot.compat.BedSpawn;
 import dev.minebot.compat.WorldApi;
 import dev.minebot.skin.ProfileTextures;
 import dev.minebot.skin.SkinService;
@@ -47,7 +48,9 @@ public final class CarpetBody {
     private static final ScopedValue<CarpetBody> RESPAWNING = ScopedValue.newInstance();
     private static final ScopedValue<Restoring> RESTORING = ScopedValue.newInstance();
     private record Restoring(ServerPlayer player, boolean keep) {}
-    private record Chunk(ServerLevel level, ChunkPos pos) {}
+    private record Chunk(ServerLevel level, int x, int z) {
+        ChunkPos pos() { return new ChunkPos(x, z); }
+    }
     record Chunks(int minX, int maxX, int minZ, int maxZ) {
         // Match WorldWatch.loaded exactly, including fractional positions crossing a block boundary.
         static Chunks collision(AABB box) {
@@ -57,7 +60,12 @@ public final class CarpetBody {
     }
     private record Anchor(ServerLevel level, BlockPos pos, int charges) {}
     private static final class Waiting extends RuntimeException {
-        Waiting(String reason) { super(reason, null, false, false); }
+        final boolean landing;
+        Waiting(String reason) { this(reason, false); }
+        Waiting(String reason, boolean landing) {
+            super(reason, null, false, false);
+            this.landing = landing;
+        }
     }
 
     private final CompletableFuture<ServerPlayer> result = new CompletableFuture<>();
@@ -68,6 +76,10 @@ public final class CarpetBody {
     private BlockPos sharedPos;
     private Anchor intent;
     private CompletableFuture<Void> receipt;
+    private boolean charged;
+    private EntityPlayerMPFake candidate;
+    private String obstructed;
+    private String waitingReason;
     private ServerPlayer.RespawnConfig selected;
     private CompletableFuture<Boolean> admission;
     private EntityPlayerMPFake original;
@@ -135,12 +147,38 @@ public final class CarpetBody {
             original = null;
             result.complete(body);
         } catch (Waiting waiting) {
-            if (++ticks >= 100 || System.nanoTime() - started >= 5_000_000_000L) fail(new Retry(waiting.getMessage()));
+            waitingReason = waiting.getMessage();
+            // A loaded obstruction needs just one fresh collision probe per tick. In particular, never
+            // release a paid claim to re-enter the vanilla debit path when that obstruction clears.
+            if (waiting.landing) {
+                ticks = 0;
+                started = System.nanoTime();
+            } else if (++ticks >= 100 || System.nanoTime() - started >= 5_000_000_000L) {
+                fail(new Retry(waitingReason, terrainReady()));
+            }
         } catch (RuntimeException failure) {
             fail(failure);
         } finally {
             placing = false;
         }
+    }
+
+    // Retain just the outstanding positions during a timeout, never the inventory or the abandoned body.
+    private BooleanSupplier terrainReady() {
+        if (requested.isEmpty()) return null;
+        var chunks = Set.copyOf(requested);
+        var players = server.getPlayerList();
+        var ownerId = binding.owner();
+        var config = selected;
+        return () -> {
+            var player = players.getPlayer(ownerId);
+            if (player == null) return false;
+            if (!Objects.equals(config, player.getRespawnConfig())) return true;
+            for (var chunk : chunks) {
+                if (chunk.level.getChunkSource().getChunkNow(chunk.x, chunk.z) == null) return false;
+            }
+            return true;
+        };
     }
 
     private void fail(RuntimeException failure) {
@@ -150,10 +188,12 @@ public final class CarpetBody {
 
     /** Report the failed check without relaying paths, provider errors or internal account names. */
     public String refusal() { return refusal; }
+    public String waitingReason() { return waitingReason; }
 
     private ServerPlayer owner() {
         var player = server.getPlayerList().getPlayer(binding.owner());
-        if (player == null || fake(player) || !player.isAlive() || player.hasDisconnected()
+        if (player == null || fake(player) || !player.isAlive() || player.hasDisconnected() || player.isSpectator()
+                || player.connection == null || player.connection.player != player
                 || player.isRemoved() || BotRegistry.local(binding) && !MineBot.localOwner(player))
             throw new Retry("waiting for owner");
         return player;
@@ -201,15 +241,31 @@ public final class CarpetBody {
                 throw new IllegalStateException("Camp unavailable");
             }
             body.snapTo(Vec3.atBottomCenterOf(pos), 0, 0);
+        } else if (charged) {
+            // The only mutating vanilla call already ran. This branch can never run it again.
+            verifyReceipt();
+            if (server.isHardcore() || !Objects.equals(selected, owner.getRespawnConfig())
+                    || server.getLevel(selected.respawnData().dimension()) != intent.level)
+                throw new IllegalStateException("Paid spawn changed");
+            requireLoaded(intent.level, intent.pos, 0);
+            if (!(intent.level.getBlockState(intent.pos).getBlock() instanceof RespawnAnchorBlock)
+                    || !RespawnAnchorBlock.canSetSpawn(intent.level, intent.pos))
+                throw new IllegalStateException("Paid anchor unavailable");
+            body = candidate;
         } else if (respawn) {
+            verifyReceipt();
             var transition = preview(owner);
             charge = anchor(transition);
-            if (intent != null && !intent.equals(charge)) throw new Retry("spawn point changed");
-            var next = EntityPlayerMPFake.respawnFake(server, transition.newLevel(), profile, options);
-            ScopedValue.where(RESTORING, new Restoring(next, restore.deathRule())).run(() -> next.restoreFrom(original, false));
-            if (!transition.missingRespawnBlock()) next.copyRespawnPosition(original);
-            next.snapTo(transition.position(), transition.yRot(), transition.xRot());
-            body = next;
+            if (intent != null && !intent.equals(charge)) throw new Retry("spawn point changed", () -> true);
+            if (candidate == null || candidate.level() != transition.newLevel()) {
+                var next = EntityPlayerMPFake.respawnFake(server, transition.newLevel(), profile, options);
+                ScopedValue.where(RESTORING, new Restoring(next, restore.deathRule())).run(() -> next.restoreFrom(original, false));
+                candidate = next;
+            }
+            if (transition.missingRespawnBlock()) candidate.setRespawnPosition(null, false);
+            else candidate.copyRespawnPosition(original);
+            candidate.snapTo(transition.position(), transition.yRot(), transition.xRot());
+            body = candidate;
         }
 
         if (returning) {
@@ -218,7 +274,10 @@ public final class CarpetBody {
         }
         validate(body);
         checkIdentity(body.nameAndId());
-        if (charge != null) pay(charge, owner, body);
+        if (charge != null) {
+            pay(charge, owner, body);
+            throw new Waiting("waiting for anchor receipt");
+        }
         placed = body;
         restore.onJoin(body, respawn);
         server.getPlayerList().placeNewPlayer(new FakeClientConnection(PacketFlow.SERVERBOUND), body,
@@ -229,6 +288,12 @@ public final class CarpetBody {
             if (body.gameMode() != GameType.SURVIVAL) body.setGameMode(GameType.SURVIVAL);
         }
         return body;
+    }
+
+    private void verifyReceipt() {
+        if (receipt == null) return;
+        if (!receipt.isDone()) throw new Waiting("waiting for anchor receipt");
+        receipt.join(); // Completed on the IO worker. Failure leaves the claim locked.
     }
 
     private ServerLevel campLevel(ServerPlayer owner) {
@@ -245,11 +310,14 @@ public final class CarpetBody {
         for (var other : level.players()) {
             if (box.intersects(other.getBoundingBox())) {
                 refusal = "The landing is occupied. Clear it and retry /minebot join <name>.";
+                if (respawn) throw new Waiting("waiting for an unoccupied spawn", true);
                 throw new Retry("spawn occupied");
             }
         }
-        if (!matches(body, binding) || !WorldWatch.loaded(level, box) || !level.noCollision(body)) {
+        if (!matches(body, binding)) throw new IllegalStateException("Body identity changed");
+        if (!WorldWatch.loaded(level, box) || !level.noCollision(body)) {
             refusal = "The landing is blocked or unloaded. Clear the area before retrying.";
+            if (respawn) throw new Waiting("waiting for a clear spawn area", true);
             throw new Retry("waiting for a clear spawn area");
         }
         // Vanilla places a forced non-bed spawn 0.1 blocks above the specified feet position.
@@ -257,19 +325,16 @@ public final class CarpetBody {
                 || WorldWatch.hazardous(level.getBlockState(pos.below()))
                 || WorldWatch.hazardous(level.getBlockState(pos))
                 || WorldWatch.hazardous(level.getBlockState(pos.above()))))
-            throw new Retry("waiting for safe ground");
+            throw new Waiting("waiting for safe ground", true);
     }
 
     private TeleportTransition preview(ServerPlayer owner) {
         if (server.isHardcore()) throw new IllegalStateException("Hardcore death");
-        if (receipt != null) {
-            if (!receipt.isDone()) throw new Waiting("waiting for anchor receipt");
-            receipt.join(); // Completed on the IO worker.
-        }
+        obstructed = null;
         original.copyRespawnPosition(owner);
         var config = owner.getRespawnConfig();
         if (!Objects.equals(selected, config)) {
-            if (intent != null) throw new Retry("owner spawn changed");
+            if (intent != null) throw new Retry("owner spawn changed", () -> true);
             releaseTickets();
             selected = config;
         }
@@ -283,11 +348,17 @@ public final class CarpetBody {
                 if (bed) {
                     var foot = point.pos().relative(state.getValue(HorizontalDirectionalBlock.FACING).getOpposite());
                     requireLoaded(level, foot, 2);
+                    if (BedSpawn.valid(level, point.pos())) obstructed = "waiting for clear ground beside your bed";
+                } else if (state.getBlock() instanceof RespawnAnchorBlock
+                        && (config.forced() || state.getValue(RespawnAnchorBlock.CHARGE) > 0)
+                        && RespawnAnchorBlock.canSetSpawn(level, point.pos())) {
+                    obstructed = "waiting for clear ground at your respawn anchor";
                 }
                 requireLoaded(level, point.pos(), bed || state.getBlock() instanceof RespawnAnchorBlock ? 2 : 1);
             } else original.setRespawnPosition(null, false);
         }
         var transition = ScopedValue.where(RESPAWNING, this).call(() -> WorldApi.respawn(original, false));
+        if (transition.missingRespawnBlock() && obstructed != null) throw new Waiting(obstructed, true);
         if (config == null) restore.spawnReason("at world spawn (no personal spawn)");
         else if (transition.missingRespawnBlock() || original.getRespawnConfig() == null)
             restore.spawnReason("at world spawn (personal spawn invalid or anchor empty)");
@@ -315,17 +386,16 @@ public final class CarpetBody {
         }
         if (!current.getAsBoolean() || owner() != owner || server.isHardcore()
                 || !Objects.equals(original.getRespawnConfig(), owner.getRespawnConfig()))
-            throw new Retry("owner spawn changed");
+            throw new Retry("owner spawn changed", () -> true);
         restore.beginPayment();
         var actual = ScopedValue.where(RESPAWNING, this).call(() -> WorldApi.respawn(original, true));
         if (actual.newLevel() != body.level() || !actual.position().equals(body.position())
                 || actual.missingRespawnBlock()
                 || charge.level.getBlockState(charge.pos).getValue(RespawnAnchorBlock.CHARGE) != charge.charges - 1)
             throw new IllegalStateException("Anchor result uncertain");
-        restore.anchorPaid();
+        charged = true;
+        receipt = restore.anchorPaid();
         restore.spawnReason("at your respawn anchor");
-        validate(body);
-        checkIdentity(body.nameAndId());
     }
 
     private boolean ordinary(NameAndId profile) {
@@ -353,6 +423,8 @@ public final class CarpetBody {
     }
 
     private BlockPos adjusted(ServerLevel level, BlockPos pos) {
+        // Vanilla falls back for both impossible and temporarily obstructed personal spawns.
+        if (obstructed != null) throw new Waiting(obstructed, true);
         if (shared == null || sharedLevel != level || !pos.equals(sharedPos)) {
             if (shared != null) shared.cancel(false);
             sharedLevel = level;
@@ -387,15 +459,15 @@ public final class CarpetBody {
             for (int z = area.minZ; z <= area.maxZ; z++) {
                 if (chunks.getChunkNow(x, z) != null) continue;
                 ready = false;
-                var chunk = new ChunkPos(x, z);
-                if (requested.add(new Chunk(level, chunk))) chunks.addTicketAndLoadWithRadius(ticket, chunk, 0);
+                var chunk = new Chunk(level, x, z);
+                if (requested.add(chunk) || ticks == 0) chunks.addTicketAndLoadWithRadius(ticket, chunk.pos(), 0);
             }
         }
         if (!ready) throw new Waiting("loading spawn chunks");
     }
 
     private void releaseTickets() {
-        for (var chunk : requested) chunk.level.getChunkSource().removeTicketWithRadius(ticket, chunk.pos, 0);
+        for (var chunk : requested) chunk.level.getChunkSource().removeTicketWithRadius(ticket, chunk.pos(), 0);
         requested.clear();
         if (shared != null && !shared.isDone()) shared.cancel(false);
         shared = null;

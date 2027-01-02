@@ -46,7 +46,12 @@ public final class RespawnCoordinator {
 
     /** Only a recoverable condition may trigger another automatic attempt. */
     public static final class Retry extends RuntimeException {
-        public Retry(String reason) { super(reason); }
+        private final BooleanSupplier ready;
+        public Retry(String reason) { this(reason, null); }
+        public Retry(String reason, BooleanSupplier ready) {
+            super(reason);
+            this.ready = ready;
+        }
     }
 
     private static final class Entry {
@@ -57,8 +62,10 @@ public final class RespawnCoordinator {
         boolean removing;
         boolean joining;
         boolean blocked;
+        boolean ownerAway;
         int retry;
         long next;
+        BooleanSupplier ready;
         String reason;
         String notified;
         BodySave.Publication publication;
@@ -91,6 +98,7 @@ public final class RespawnCoordinator {
     private final Map<BotId, UUID> lastDeath = new HashMap<>();
     private boolean closed;
     private long clock;
+    private long lastOrder;
 
     RespawnCoordinator(MinecraftServer server, Path world, Snapshot initial, Executor io,
                        Map<BotId, CompletableFuture<Void>> pending, Predicate<Binding> usable,
@@ -98,7 +106,8 @@ public final class RespawnCoordinator {
         this(world, initial, io, pending, new Access(b -> {
             var owner = server.getPlayerList().getPlayer(b.owner());
             return owner != null && !CarpetBody.fake(owner) && owner.isAlive() && !owner.isRemoved()
-                    && !owner.hasDisconnected() && (!BotRegistry.local(b) || MineBot.localOwner(owner))
+                    && !owner.hasDisconnected() && !owner.isSpectator() && owner.connection != null
+                    && owner.connection.player == owner && (!BotRegistry.local(b) || MineBot.localOwner(owner))
                     && (!server.isDedicatedServer() || CommandAccess.eligible(owner));
         }, usable, join, offline, (b, text) -> {
             var owner = server.getPlayerList().getPlayer(b.owner());
@@ -114,22 +123,33 @@ public final class RespawnCoordinator {
         this.pending = pending;
         this.access = access;
         faults = initial.faults;
-        initial.deaths.forEach((b, d) -> {
+        // Stable order for pre-ordinal saves. Only the server's death callback assigns new ordinals.
+        var ordered = new ArrayList<>(initial.deaths.entrySet());
+        ordered.sort(Comparator.comparingLong(item -> item.getValue().order()));
+        for (var item : ordered) {
+            var b = item.getKey();
+            var d = item.getValue();
+            lastOrder = d.order();
             var entry = new Entry(b, d, false);
             entries.put(b.id(), entry);
             lastDeath.put(b.id(), d.id());
             if (access.hardcore.getAsBoolean() && d.mode() != Mode.HARDCORE) change(entry, Mode.HARDCORE);
-        });
+        }
     }
 
     public void onDeath(ServerPlayer player) {
         var restore = SurvivalRestore.dying(player);
-        if (restore != null) onDeath(restore.binding(), restore.death());
+        if (restore != null) {
+            var death = restore.registerDeath(lastOrder + 1);
+            lastOrder = Math.max(lastOrder, death.order());
+            onDeath(restore.binding(), death);
+        }
     }
 
     void onDeath(Binding binding, Death death) {
         if (closed || death.id().equals(lastDeath.get(binding.id()))) return;
         lastDeath.put(binding.id(), death.id());
+        entries.remove(binding.id()); // A new death always goes to the tail.
         entries.put(binding.id(), new Entry(binding, death, true));
     }
 
@@ -159,9 +179,17 @@ public final class RespawnCoordinator {
         for (var entry : List.copyOf(entries.values())) {
             var b = entry.binding;
             var id = b.id();
-            if (closed || entries.get(id) != entry || !access.present.test(b)) continue;
+            if (closed || entries.get(id) != entry) continue;
             if (!access.usable.test(b)) {
                 cancel(id);
+                continue;
+            }
+            if (!access.present.test(b)) {
+                if (entry.waiting()) {
+                    busy.add(b.owner());
+                    entry.ownerAway = true;
+                    entry.reason = "waiting for owner to respawn or return";
+                }
                 continue;
             }
             if (entry.mode == Mode.HARDCORE || entry.blocked) {
@@ -174,20 +202,27 @@ public final class RespawnCoordinator {
                 continue;
             }
             if (!entry.waiting()) continue;
-            if (entry.joining || clock < entry.next) {
-                if (System.nanoTime() - entry.since >= 1_000_000_000L) notify(entry);
-                continue;
+            if (entry.ownerAway) {
+                entry.ownerAway = false;
+                entry.next = clock;
+                entry.retry = 0;
             }
-            if (!busy.add(b.owner())) {
+            // Reserve before checking the worker, the world, or the retry deadline.
+            if (!entry.joining && !busy.add(b.owner())) {
                 entry.reason = "waiting for another companion at your spawn";
-                if (System.nanoTime() - entry.since >= 1_000_000_000L) notify(entry);
+                notifyIfDelayed(entry);
                 continue;
             }
-            // Reserve the owner's turn before checking worker readiness. Callback order, not disk speed,
-            // decides who can use the last charge. A backoff still yields the turn to other companions.
+            if (entry.joining || clock < entry.next && (entry.ready == null || !entry.ready.getAsBoolean())) {
+                notifyIfDelayed(entry);
+                continue;
+            }
+            // A wakeup survives a still-pending release. It cannot bypass that verification.
+            entry.ready = null;
+            entry.next = clock;
             if (entry.removing || !access.offline.test(id) || settlement != null && !settlement.isDone()) {
                 entry.reason = "waiting for removal and save verification";
-                if (System.nanoTime() - entry.since >= 1_000_000_000L) notify(entry);
+                notifyIfDelayed(entry);
                 continue;
             }
             entry.joining = true;
@@ -197,8 +232,13 @@ public final class RespawnCoordinator {
             } catch (IllegalArgumentException unavailable) {
                 entry.joining = false;
                 entry.reason = "waiting for owner permission";
+                notifyIfDelayed(entry);
             }
         }
+    }
+
+    private void notifyIfDelayed(Entry entry) {
+        if (System.nanoTime() - entry.since >= 1_000_000_000L) notify(entry);
     }
 
     private void notify(Entry entry) {
@@ -210,18 +250,35 @@ public final class RespawnCoordinator {
 
     private void block(Entry entry, String reason) {
         entry.blocked = true;
+        entry.ready = null;
         entry.reason = reason;
-        if (access.present.test(entry.binding) && access.usable.test(entry.binding)) notify(entry);
+        if (!closed && access.present.test(entry.binding) && access.usable.test(entry.binding)) notify(entry);
     }
 
-    void starting(Binding binding) {
+    UUID starting(Binding binding) {
         var entry = entries.get(binding.id());
-        if (entry == null || !entry.binding.equals(binding)) return;
+        if (entry == null) return null;
+        if (!entry.binding.equals(binding) || entry.removing || entry.blocked || entry.mode == Mode.HARDCORE)
+            throw new IllegalArgumentException("Companion recovery unavailable.");
         // Do not publish AUTO while the new claim is still queued. An unused claim publishes its final mode once.
         if (entry.mode == Mode.MANUAL) entry.mode = Mode.AUTO;
         entry.publication = null;
         entry.cancellation = null;
         entry.joining = true;
+        return entry.nonce;
+    }
+
+    boolean current(Binding binding, UUID nonce) {
+        var entry = entries.get(binding.id());
+        if (closed || faults.containsKey(binding.id())) return false;
+        if (entry == null) return nonce == null;
+        return entry.nonce.equals(nonce) && entry.binding.equals(binding) && entry.waiting()
+                && entry.joining && !entry.removing && access.present.test(binding);
+    }
+
+    void waitingFor(BotId id, String reason) {
+        var entry = entries.get(id);
+        if (entry != null && entry.joining && entry.waiting() && reason != null) entry.reason = reason;
     }
 
     void placed(ServerPlayer player) {
@@ -231,13 +288,13 @@ public final class RespawnCoordinator {
 
     void placed(BotId id, String spawn) {
         var entry = entries.get(id);
-        if (entry == null || entry.removing || !entry.joining) return;
+        if (entry == null || entry.removing || !entry.joining || !entry.waiting() || closed
+                || !access.present.test(entry.binding) || !access.usable.test(entry.binding)) return;
         entries.remove(id);
         if (spawn.isBlank()) return;
         long elapsed = (System.nanoTime() - entry.since) / 1_000_000;
         LoggerFactory.getLogger(RespawnCoordinator.class).info("Companion respawn completed in {} ms", elapsed);
-        if (!closed && access.present.test(entry.binding) && access.usable.test(entry.binding))
-            access.notifyOwner.accept(entry.binding, "respawned " + spawn + ", standing by (" + elapsed + " ms)");
+        access.notifyOwner.accept(entry.binding, "respawned " + spawn + ", standing by (" + elapsed + " ms)");
     }
 
     boolean failed(BotId id, Throwable failure) {
@@ -248,14 +305,12 @@ public final class RespawnCoordinator {
         while (failure instanceof CompletionException && failure.getCause() != null) failure = failure.getCause();
         if (failure instanceof Retry retry) {
             entry.reason = retry.getMessage();
-            entry.next = clock + switch (entry.retry++) {
-                case 0 -> 20;
-                case 1 -> 40;
-                case 2 -> 100;
-                default -> 200;
-            };
-            if (System.nanoTime() - entry.since >= 1_000_000_000L && access.present.test(entry.binding)) notify(entry);
-        } else if (failure != null && access.present.test(entry.binding)) {
+            entry.retry++;
+            entry.next = clock + 20;
+            entry.ready = retry.ready;
+            if (access.present.test(entry.binding)) notifyIfDelayed(entry);
+            else entry.ownerAway = true;
+        } else if (failure != null) {
             var trace = failure.getStackTrace();
             LoggerFactory.getLogger(RespawnCoordinator.class).warn("Respawn failed with {} at {}",
                     failure.getClass().getSimpleName(), trace.length == 0 ? "unknown" : trace[0]);
@@ -270,6 +325,7 @@ public final class RespawnCoordinator {
         if (entry.cancellation != null) return entry.cancellation;
         if (entry.mode == Mode.MANUAL) return CompletableFuture.completedFuture(null);
         entry.mode = Mode.MANUAL;
+        entry.ready = null;
         if (entry.removing || entry.joining || !access.offline.test(id)) {
             entry.cancellation = new CompletableFuture<>();
         } else {
@@ -294,9 +350,15 @@ public final class RespawnCoordinator {
     CompletableFuture<Void> settle(BotId id, SurvivalRestore restore) {
         var entry = entries.get(id);
         if (entry == null) return restore.finish();
+        if (restore.paymentUnresolved())
+            block(entry, "unresolved respawn anchor payment, preserve the save and inspect the anchor receipt");
         entry.publication = new BodySave.Publication();
         if (entry.mode == Mode.MANUAL) entry.publication.cancel();
-        return afterRelease(id, restore.finish(entry.publication));
+        var removal = afterRelease(id, restore.finish(entry.publication));
+        // A leave during the placement callback can already have saved a living body. Its LEFT
+        // supersedes the old death. The pending removal still guards the next explicit admission.
+        if (restore.livingLogout()) entries.remove(id, entry);
+        return removal;
     }
 
     /** Called even after close. Finish any cancellation that raced the removal or an admission. */

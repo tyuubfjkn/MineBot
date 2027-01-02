@@ -10,10 +10,12 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
+import net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.DeathScreen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
@@ -22,6 +24,9 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.level.TicketType;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
@@ -42,6 +47,9 @@ public final class AnchorProbe implements ClientModInitializer {
     private static final UUID HOST = UUID.fromString("00000000-0000-4000-8000-000000000971");
     private static final String NAME = "MineBotAnchor";
     private static final boolean REVERSE = Boolean.getBoolean("minebot.anchor.reverse");
+    // Default: Atlas vs Nova. Simultaneous: host vs Atlas, Nova stays alive. Reverse swaps callback order.
+    private static final boolean SIMULTANEOUS = Boolean.getBoolean("minebot.anchor.simultaneous");
+    private static final boolean TIMING = Boolean.getBoolean("minebot.respawnTiming");
     private static final BlockPos POINT = new BlockPos(8, 100, 8);
     private static final ChunkPos CHUNK = new ChunkPos(0, 0);
     private enum Step { TITLE, LOAD, LIMIT, FIRST, SECOND, DONE }
@@ -50,6 +58,7 @@ public final class AnchorProbe implements ClientModInitializer {
     private volatile Step step = Step.TITLE;
     private volatile Frame frame;
     private volatile String fault;
+    private volatile boolean requestAllowed, requested;
     private Path root, world;
     private String replies = "";
     private long started;
@@ -63,6 +72,9 @@ public final class AnchorProbe implements ClientModInitializer {
     private BlockPos fallback;
     private long killed, firstMs = -1, secondMs = -1;
     private int deathTick, stable, charge = 1;
+    private ServerPlayer oldHost, newHost;
+    private int respawnTick;
+    private LoadedRespawnTiming timing;
 
     @Override
     public void onInitializeClient() {
@@ -79,6 +91,21 @@ public final class AnchorProbe implements ClientModInitializer {
         ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> {
             if (entity instanceof ServerPlayer player) deaths.add(player);
         });
+        ServerPlayerEvents.AFTER_RESPAWN.register((previous, current, alive) -> {
+            if (!SIMULTANEOUS || !previous.getUUID().equals(HOST)) return;
+            var server = current.level().getServer();
+            var nether = server.getLevel(Level.NETHER);
+            if (alive || !requested || previous != oldHost || newHost != null || previous == current
+                    || !current.getUUID().equals(HOST) || previous.connection != current.connection
+                    || joins.size() != 2 || current.level() != nether || current.blockPosition().distSqr(POINT) > 3
+                    || nether.getBlockState(POINT).getValue(RespawnAnchorBlock.CHARGE) != 0) {
+                fault = "expected one vanilla host respawn consuming the last charge before Atlas";
+                return;
+            }
+            newHost = current;
+            respawnTick = server.getTickCount();
+            System.out.println("ANCHOR_PROBE host respawn tick=" + respawnTick + " charge=0 joins=" + joins.size());
+        });
         ServerTickEvents.END_SERVER_TICK.register(this::server);
         ClientTickEvents.END_CLIENT_TICK.register(this::client);
     }
@@ -92,6 +119,7 @@ public final class AnchorProbe implements ClientModInitializer {
     }
 
     private void open(Minecraft mc) throws Exception {
+        check(!TIMING || !(REVERSE || SIMULTANEOUS), "timing requires the plain anchor case");
         var saves = mc.getLevelSource().getBaseDir().toAbsolutePath().normalize();
         check(marked() && mc.gameDirectory.toPath().toAbsolutePath().normalize().equals(root)
                 && mc.level == null && !mc.hasSingleplayerServer() && saves.equals(root.resolve("saves"))
@@ -125,21 +153,32 @@ public final class AnchorProbe implements ClientModInitializer {
                     open(mc);
                 return;
             }
-            if (f == null || mc.player == null || mc.player.tickCount < 20 || mc.getConnection() == null
-                    || ProbeApi.screen(mc) != null) return;
+            if (f == null || mc.player == null || mc.getConnection() == null) return;
+            boolean respawning = SIMULTANEOUS && step == Step.SECOND && ProbeApi.screen(mc) instanceof DeathScreen;
+            if (!respawning && (mc.player.tickCount < 20 || ProbeApi.screen(mc) != null)) return;
             check(marked() && mc.getSingleplayerServer() == f.server && !f.server.isPublished()
                     && mc.getConnection().getConnection().isMemoryConnection() && mc.player.getUUID().equals(HOST),
                     "unexpected connection");
-            if (step == Step.LOAD) send(mc, Step.LIMIT, "limit " + HOST + " 2");
+            if (respawning) {
+                if (!requested && requestAllowed && mc.player.isDeadOrDying()) {
+                    requested = true;
+                    mc.player.respawn();
+                }
+                return;
+            }
+            if (step == Step.LOAD && TIMING) send(mc, Step.FIRST, "create Atlas");
+            else if (step == Step.LOAD) send(mc, Step.LIMIT, "limit " + HOST + " 2");
             else if (step == Step.LIMIT && replies.contains("Registered 0 / 2 · Frozen 0"))
                 send(mc, Step.FIRST, "create Atlas");
-            else if (step == Step.FIRST && f.online == 1) send(mc, Step.SECOND, "create Nova");
+            else if (!TIMING && step == Step.FIRST && f.online == 1) send(mc, Step.SECOND, "create Nova");
             else if (f.result != null) {
+                if (SIMULTANEOUS && (!mc.player.isAlive() || mc.level.dimension() != Level.NETHER)) return;
                 step = Step.DONE;
                 mc.disconnectFromWorld(ClientLevel.DEFAULT_QUIT_MESSAGE);
                 check(fault == null && Files.isRegularFile(world.resolve("level.dat"), NOFOLLOW_LINKS),
                         "shutdown failed " + fault);
-                System.out.println("ANCHOR_PROBE_PASS anchor " + f.result + " reverse=" + REVERSE);
+                if (TIMING) System.out.println("ANCHOR_PROBE_PASS anchor reverse=false " + f.result);
+                else System.out.println("ANCHOR_PROBE_PASS anchor " + f.result + " reverse=" + REVERSE);
                 mc.stop();
             }
         } catch (Exception failure) {
@@ -162,8 +201,9 @@ public final class AnchorProbe implements ClientModInitializer {
                     && server.getSingleplayerProfile().name().equals("ProbeHost"), "unexpected world or host");
             var players = server.getPlayerList();
             var host = players.getPlayer(HOST);
-            if (host == null) return;
-            check(host.isAlive() && host.level() == level, "host unavailable");
+            if (host == null && killed == 0 && timing == null) return;
+            check(host != null && (SIMULTANEOUS && killed != 0 || host.isAlive() && host.level() == level),
+                    "host unavailable");
             var clock = server.tickRateManager();
             check(clock.tickrate() == 20 && !clock.isFrozen() && !clock.isSprinting(), "unexpected tick rate");
             int online = players.getPlayers().size() - 1;
@@ -174,7 +214,10 @@ public final class AnchorProbe implements ClientModInitializer {
                         "unexpected player " + p.getUUID());
             }
             String result = null;
-            if (killed != 0) result = observe(server, host);
+            if (TIMING) {
+                if (timing == null) timing = new LoadedRespawnTiming();
+                result = timing.tick(server, host, joins, deaths);
+            } else if (killed != 0) result = SIMULTANEOUS ? observePair(server, host) : observe(server, host);
             else {
                 check(deaths.isEmpty() && joins.size() == online, "unexpected death or disconnect");
                 if (online == 2) prepare(server, host);
@@ -220,16 +263,81 @@ public final class AnchorProbe implements ClientModInitializer {
             if (bot.tickCount < 10 || !bot.connection.hasClientLoaded()) return;
         }
         check(nether.getBlockState(POINT).getValue(RespawnAnchorBlock.CHARGE) == 1, "initial charge");
-        expectedDeaths = List.copyOf(REVERSE ? joins.reversed() : joins);
+        if (SIMULTANEOUS) {
+            oldHost = host;
+            var atlas = joins.getFirst();
+            check(atlas.getInventory().isEmpty() && atlas.totalExperience == 0, "unexpected initial possessions");
+            ProbeApi.rules(server).set(GameRules.KEEP_INVENTORY, true, server);
+            atlas.getInventory().setItem(3, new ItemStack(Items.DIAMOND, 7));
+            atlas.giveExperiencePoints(42);
+            expectedDeaths = REVERSE ? List.of(atlas, host) : List.of(host, atlas);
+        } else expectedDeaths = List.copyOf(REVERSE ? joins.reversed() : joins);
         deathTick = server.getTickCount();
         killed = System.nanoTime();
         for (var bot : expectedDeaths)
             check(bot.hurtServer(bot.level(), bot.level().damageSources().genericKill(), Float.MAX_VALUE), "kill rejected");
         check(joins.size() == 2 && deaths.equals(expectedDeaths) && server.getTickCount() == deathTick,
                 "wrong death callbacks");
+        if (SIMULTANEOUS) {
+            check(!host.isAlive() && nether.getBlockState(POINT).getValue(RespawnAnchorBlock.CHARGE) == 1,
+                    "host not dead or premature payment");
+            // Settlement must use the death-time rule even across replacement of the owner.
+            ProbeApi.rules(server).set(GameRules.KEEP_INVENTORY, false, server);
+        }
         System.out.println("ANCHOR_PROBE deaths tick=" + deathTick + " first=" + deaths.getFirst().getUUID()
                 + " second=" + deaths.get(1).getUUID() + " charge=1 fallback=" + fallback + " reverse=" + REVERSE
                 + " Atlas=" + joins.getFirst().getUUID() + " Nova=" + joins.get(1).getUUID());
+    }
+
+    private static void onlyBody(MinecraftServer server, ServerPlayer player) {
+        var id = player.getUUID();
+        check(player.isAlive() && !player.isRemoved() && !player.hasDisconnected()
+                && server.getPlayerList().getPlayer(id) == player, "wrong body " + id);
+        for (ServerLevel level : server.getAllLevels())
+            check(level.getEntity(id) == (level == player.level() ? player : null), "duplicate or missing entity " + id);
+    }
+
+    private String observePair(MinecraftServer server, ServerPlayer host) {
+        var atlas = joins.getFirst();
+        var nova = joins.get(1);
+        var id = atlas.getUUID();
+        int tick = server.getTickCount();
+        var nether = server.getLevel(Level.NETHER);
+        check(deaths.equals(expectedDeaths) && joins.size() <= 3, "duplicate death or login");
+        onlyBody(server, nova);
+        check(nova.level() == server.overworld(), "live witness changed dimension");
+        charge = nether.getBlockState(POINT).getValue(RespawnAnchorBlock.CHARGE);
+        if (newHost == null) {
+            check(host == oldHost && !host.isAlive() && joins.size() == 2 && charge == 1,
+                    "companion revived or spent the charge while the host was dead");
+            // Keep a real death screen open long enough to observe removal and expose early retries.
+            if (tick - deathTick >= 25 && atlas.isRemoved() && server.getPlayerList().getPlayer(id) == null
+                    && server.overworld().getEntityInAnyDimension(id) == null) requestAllowed = true;
+            check(tick - deathTick < 400, "no host respawn, removed=" + atlas.isRemoved() + " requested=" + requested);
+            return null;
+        }
+        check(host == newHost && oldHost.isRemoved() && host.connection.player == host
+                && host.level() == nether && charge == 0, "lost host replacement or wrong payment");
+        onlyBody(server, host);
+        if (joins.size() == 2) {
+            check(tick - respawnTick < 200, "Atlas death lost after host respawn " + id);
+            return null;
+        }
+        var revived = joins.get(2);
+        check(atlas.isRemoved() && revived != atlas && id.equals(revived.getUUID())
+                && revived.level() == server.overworld() && revived.blockPosition().equals(fallback),
+                "expected Atlas only at world spawn, got " + revived.getUUID() + " " + revived.blockPosition());
+        onlyBody(server, revived);
+        check(revived.getInventory().countItem(Items.DIAMOND) == 7 && revived.totalExperience == 42
+                && nova.getInventory().countItem(Items.DIAMOND) == 0 && host.getInventory().countItem(Items.DIAMOND) == 0
+                && server.overworld().getEntitiesOfClass(ItemEntity.class, atlas.getBoundingBox().inflate(64))
+                    .stream().noneMatch(item -> item.getItem().is(Items.DIAMOND)), "incorrect death settlement");
+        if (stable == 0) System.out.println("ANCHOR_PROBE revived=" + id + " pos=" + revived.blockPosition()
+                + " ticksAfterHost=" + (tick - respawnTick) + " charge=" + charge);
+        if (++stable < 40) return null;
+        nether.getChunkSource().removeTicketWithRadius(ticket, CHUNK, 2);
+        return "simultaneous=true first=" + (REVERSE ? "Atlas" : "host") + " nether=" + HOST + " overworld="
+                + id + " charge=0 diamonds=7 xp=42 stableTicks=" + stable;
     }
 
     private String observe(MinecraftServer server, ServerPlayer host) {

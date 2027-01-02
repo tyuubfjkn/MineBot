@@ -107,6 +107,42 @@ class BodySaveTest {
         save.confirm(tag, true);
     }
 
+    private UUID deathId() throws IOException {
+        return new BodySave(world, binding).death().orElseThrow().id();
+    }
+
+    @Test void staleDeathCannotReplaceTheCurrentReceiptWithActive() throws IOException {
+        death(false, true);
+        var expected = deathId();
+        var stale = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), Runnable::run,
+                UUID.randomUUID());
+        assertThrows(CompletionException.class, () -> stale.admission().join());
+        assertEquals(expected, deathId());
+    }
+
+    @Test void interruptionAfterPaymentLocksBeforeAnyNewAdmission() throws IOException {
+        death(false, true);
+        var id = binding.id();
+        var roster = java.util.List.of(binding);
+        var pending = new java.util.HashMap<BotId, CompletableFuture<Void>>();
+        var access = new RespawnCoordinator.Access(b -> true, b -> true, (owner, bot) -> fail("debit replayed"),
+                bot -> true, (b, text) -> assertFalse(text.contains("respawned")), () -> false);
+        var coordinator = new RespawnCoordinator(world, RespawnCoordinator.scan(world, roster),
+                Runnable::run, pending, access);
+        var restore = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), Runnable::run,
+                coordinator.starting(binding));
+        restore.anchorIntent("minecraft:the_nether", 35L, 2).join();
+        restore.beginPayment();
+        restore.anchorPaid().join();
+        var leave = coordinator.cancel(id);
+        pending.put(id, coordinator.settle(id, restore));
+        assertThrows(CompletionException.class, leave::join);
+        assertThrows(IllegalArgumentException.class, () -> coordinator.requireAvailable(id));
+        assertTrue(coordinator.status(id).orElseThrow().contains("anchor"));
+        coordinator.tick();
+        assertTrue(RespawnCoordinator.scan(world, roster).faults().get(id).contains("Paid"));
+    }
+
     @Test void hardcoreDeathRetainsRegistrationButCannotRejoinAfterRestart() throws IOException {
         death(true, true);
         var afterRestart = new BodySave(world, binding);
@@ -162,6 +198,93 @@ class BodySaveTest {
         assertEquals(admission, new BodySave(world, binding).claim());
     }
 
+    @Test void paidWriteFailureDuringLeaveCannotAcknowledgeOrReplayTheClaim() throws IOException {
+        death(false, true);
+        var id = binding.id();
+        var roster = java.util.List.of(binding);
+        var pending = new java.util.HashMap<BotId, CompletableFuture<Void>>();
+        var access = new RespawnCoordinator.Access(b -> true, b -> true, (owner, bot) -> fail("replayed debit"),
+                bot -> true, (b, text) -> assertFalse(text.contains("respawned")), () -> false);
+        var coordinator = new RespawnCoordinator(world, RespawnCoordinator.scan(world, roster),
+                Runnable::run, pending, access);
+        coordinator.starting(binding);
+        var work = new java.util.ArrayDeque<Runnable>();
+        var restore = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), work::add, deathId());
+        work.remove().run(); // claim
+        var intent = restore.anchorIntent("minecraft:the_nether", 35L, 2);
+        assertThrows(IllegalStateException.class, restore::beginPayment);
+        work.remove().run();
+        intent.join();
+        restore.beginPayment();
+        restore.anchorPaid(); // the world was debited, the PAID worker is queued
+        assertThrows(IllegalStateException.class, restore::beginPayment);
+        assertThrows(IllegalStateException.class, restore::anchorPaid);
+        var leave = coordinator.cancel(id);
+        var settlement = coordinator.settle(id, restore);
+        pending.put(id, settlement);
+        assertFalse(leave.isDone());
+        assertFalse(settlement.isDone());
+        var marker = world.resolve("minebot").resolve(binding.body() + ".state");
+        var before = Files.readString(marker);
+        var original = Files.move(marker, world.resolve("held.state"));
+        try {
+            work.remove().run(); // force a real requireActive() failure in the PAID worker
+        } finally {
+            Files.move(original, marker);
+        }
+        assertInstanceOf(UncheckedIOException.class, assertThrows(CompletionException.class, settlement::join).getCause());
+        assertThrows(CompletionException.class, leave::join);
+        coordinator.tick();
+        var restart = RespawnCoordinator.scan(world, roster);
+        assertTrue(restart.faults().containsKey(id));
+        assertTrue(restart.deaths().isEmpty());
+        assertThrows(BodySave.AnchorLock.class, () -> new BodySave(world, binding).claim());
+        assertEquals(before, Files.readString(marker));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void unplacedAnchorCannotBeClearedByAnOtherwiseValidLogout(boolean paid) throws IOException {
+        death(false, true);
+        var save = new BodySave(world, binding);
+        var attempt = save.claim();
+        save.anchorIntent(attempt, "minecraft:the_nether", 35L, 2);
+        if (paid) save.anchorPaid();
+        var tag = player();
+        save.stamp(tag, false);
+        NbtIo.writeCompressed(tag, data);
+        assertThrows(IOException.class, () -> save.confirm(tag, false));
+        assertThrows(BodySave.AnchorLock.class, () -> new BodySave(world, binding).claim());
+    }
+
+    @Test void laterClaimCannotUseAnotherDeathForIntentOrCancellation() throws IOException {
+        death(false, true);
+        var first = new BodySave(world, binding);
+        var stale = first.claim();
+        var tag = stale.tag();
+        first.stamp(tag, true);
+        NbtIo.writeCompressed(tag, data);
+        first.confirm(tag, true);
+        var second = new BodySave(world, binding);
+        var current = second.claim();
+        assertThrows(IOException.class, () -> second.anchorIntent(stale, "minecraft:the_nether", 1L, 1));
+        assertThrows(IOException.class, () -> second.cancel(stale));
+        second.cancel(current);
+        assertEquals(current.death(), new BodySave(world, binding).death().orElseThrow());
+    }
+
+    @Test void invalidOrderingEvidenceCannotBeMistakenForLegacyData() throws IOException {
+        var session = new BodySave(world, binding);
+        session.claim();
+        var tag = player();
+        tag.putBoolean("minebot:keep_inventory", true);
+        tag.putBoolean("minebot:hardcore", false);
+        tag.putLong("minebot:death_order", -1);
+        session.stamp(tag, true);
+        NbtIo.writeCompressed(tag, data);
+        assertThrows(IOException.class, () -> session.confirm(tag, true));
+    }
+
     @Test void anchorIntentAndPaidReceiptStayLockedAcrossRestart() throws IOException {
         death(false, true);
         var save = new BodySave(world, binding);
@@ -199,7 +322,7 @@ class BodySaveTest {
         var snapshot = RespawnCoordinator.scan(world, java.util.List.of(binding));
         var coordinator = new RespawnCoordinator(world, snapshot, task -> fail("unnecessary follow-up"), pending, access);
         coordinator.starting(binding);
-        var restore = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), Runnable::run);
+        var restore = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), Runnable::run, deathId());
         var cancelled = coordinator.cancel(binding.id());
         assertFalse(cancelled.isDone());
         coordinator.settle(binding.id(), restore).join();
@@ -232,7 +355,7 @@ class BodySaveTest {
                 id -> true, (b, text) -> {}, () -> false);
         var coordinator = new RespawnCoordinator(world, snapshot, task -> fail("unexpected follow-up"), pending, access);
         coordinator.starting(binding);
-        var restore = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), jobs::add);
+        var restore = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), jobs::add, deathId());
         pending.put(binding.id(), coordinator.settle(binding.id(), restore));
         var cancelled = coordinator.cancel(binding.id());
         assertFalse(cancelled.isDone());
@@ -286,7 +409,7 @@ class BodySaveTest {
 
     @Test void cleanupOfAnUnplacedBodyDoesNotNeedAnotherAdmission() {
         var work = new java.util.ArrayDeque<Runnable>();
-        var restore = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), work::add);
+        var restore = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), work::add, null);
         work.remove().run();
         assertFalse(restore.admission().join());
         var closed = restore.finish();
@@ -297,7 +420,7 @@ class BodySaveTest {
 
     @Test void interruptedAnchorPaymentKeepsTheDeathLocked() throws IOException {
         death(false, true);
-        var restore = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), Runnable::run);
+        var restore = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), Runnable::run, deathId());
         restore.anchorIntent("minecraft:the_nether", 35L, 1).join();
         restore.beginPayment();
         assertThrows(CompletionException.class, () -> restore.finish().join());
@@ -322,7 +445,7 @@ class BodySaveTest {
 
     @Test void cannotPayWithoutDurableIntent() throws IOException {
         death(false, true);
-        var restore = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), Runnable::run);
+        var restore = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), Runnable::run, deathId());
         assertThrows(IllegalStateException.class, restore::beginPayment);
         restore.finish().join();
         assertTrue(new BodySave(world, binding).available());
@@ -348,7 +471,7 @@ class BodySaveTest {
         thawed.starting(binding);
         pending.get(binding.id()).join();
         assertEquals(BodySave.Mode.MANUAL, new BodySave(world, binding).death().orElseThrow().mode());
-        var retry = new SurvivalRestore(world, binding, pending.get(binding.id()), Runnable::run);
+        var retry = new SurvivalRestore(world, binding, pending.get(binding.id()), Runnable::run, deathId());
         thawed.settle(binding.id(), retry).join();
         assertEquals(BodySave.Mode.AUTO, new BodySave(world, binding).death().orElseThrow().mode());
     }
@@ -390,7 +513,7 @@ class BodySaveTest {
     }
 
     @Test void closingAnUnusedAdmissionAgainCannotReplayItsCancellation() throws IOException {
-        var unused = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), Runnable::run);
+        var unused = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), Runnable::run, null);
         var next = new BodySave(world, binding);
         assertFalse(next.available());
         unused.finish().join();
@@ -473,7 +596,7 @@ class BodySaveTest {
         byte[] digest = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(data));
         String old = receipt.substring(0, receipt.lastIndexOf(' ') + 1) + HexFormat.of().formatHex(digest);
         Files.writeString(state, old);
-        var restore = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), Runnable::run);
+        var restore = new SurvivalRestore(world, binding, CompletableFuture.completedFuture(null), Runnable::run, null);
         var failure = assertThrows(CompletionException.class, () -> restore.admission().join());
         assertInstanceOf(UncheckedIOException.class, failure.getCause());
         assertEquals(old, Files.readString(state));

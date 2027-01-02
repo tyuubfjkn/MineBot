@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import net.minecraft.nbt.CompoundTag;
@@ -38,18 +39,19 @@ public final class SurvivalRestore {
     private ServerPlayer player;
     private Boolean keepOnDeath;
     private boolean hardcore;
+    private long deathOrder;
     private boolean removing;
     private boolean removed;
     private CompoundTag expected;
 
-    SurvivalRestore(Path world, Binding binding, CompletableFuture<Void> previous, Executor io) {
+    SurvivalRestore(Path world, Binding binding, CompletableFuture<Void> previous, Executor io, UUID expectedDeath) {
         this.binding = binding;
         this.io = io;
         save = new BodySave(world, binding);
         admission = CompletableFuture.supplyAsync(() -> {
             previous.join(); // Worker only. Rejoin is ordered behind the previous verified removal.
             try {
-                return save.claim();
+                return save.claimExpected(expectedDeath);
             } catch (IOException ex) {
                 throw new UncheckedIOException(ex);
             }
@@ -102,7 +104,7 @@ public final class SurvivalRestore {
         paying = true;
     }
 
-    public void anchorPaid() {
+    public CompletableFuture<Void> anchorPaid() {
         if (!paying || paid || settlement != null) throw new IllegalStateException("Unexpected payment");
         paid = true;
         anchor = anchor.thenRunAsync(() -> {
@@ -112,6 +114,7 @@ public final class SurvivalRestore {
                 throw new UncheckedIOException(failure);
             }
         }, io);
+        return anchor;
     }
 
     /** Before placement, only after the admission and live binding checks. */
@@ -130,8 +133,11 @@ public final class SurvivalRestore {
     }
 
     public void onJoin(ServerPlayer bot, boolean respawn) {
-        if (player != null || !CarpetBody.matches(bot, binding) || admission.getNow(null).respawn() != respawn)
+        if (player != null || settlement != null || !CarpetBody.matches(bot, binding)
+                || intent && (!paid || !anchor.isDone() || anchor.isCompletedExceptionally())
+                || admission.getNow(null).respawn() != respawn)
             throw new IllegalStateException("Invalid placement");
+        save.placed(admission.getNow(null));
         player = bot;
         admission = null;
         LIVE.put(bot, this);
@@ -149,14 +155,18 @@ public final class SurvivalRestore {
     // Carpet resets health before the queued disconnect, so isAlive() alone cannot guard displays.
     boolean died() { return keepOnDeath != null; }
 
+    boolean paymentUnresolved() { return paying && player == null; }
+    boolean livingLogout() { return removed && !died(); }
+
     static SurvivalRestore dying(ServerPlayer bot) {
         var state = LIVE.get(bot);
         return state != null && state.died() && !state.removing ? state : null;
     }
 
     Binding binding() { return binding; }
-    BodySave.Death death() {
-        return new BodySave.Death(save.nonce(), hardcore ? BodySave.Mode.HARDCORE : BodySave.Mode.AUTO);
+    BodySave.Death registerDeath(long order) {
+        if (deathOrder == 0) deathOrder = order;
+        return new BodySave.Death(save.nonce(), hardcore ? BodySave.Mode.HARDCORE : BodySave.Mode.AUTO, deathOrder);
     }
 
     public static void onDeath(ServerPlayer bot) {
@@ -185,6 +195,7 @@ public final class SurvivalRestore {
         if (state.keepOnDeath != null) {
             tag.putBoolean(BodySave.KEEP_RULE, state.keepOnDeath);
             tag.putBoolean(BodySave.HARDCORE, state.hardcore);
+            tag.putLong(BodySave.DEATH_ORDER, state.deathOrder);
         }
         state.save.stamp(tag, state.keepOnDeath != null);
         state.expected = tag.copy();
@@ -219,7 +230,8 @@ public final class SurvivalRestore {
             }), "Could not verify companion logout against saved player data.");
         } else if (player != null || paying) {
             if (player != null) LIVE.remove(player);
-            String diagnostic = "Missing or invalid companion logout evidence.";
+            String diagnostic = paymentUnresolved() ? "Unresolved respawn anchor payment."
+                    : "Missing or invalid companion logout evidence.";
             settlement = reportFailure(anchor.thenCompose(ignored ->
                     CompletableFuture.failedFuture(new IllegalStateException(diagnostic))), diagnostic);
         } else {

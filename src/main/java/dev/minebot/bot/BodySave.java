@@ -21,6 +21,7 @@ import net.minecraft.core.UUIDUtil;
 import net.minecraft.nbt.ByteTag;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.IntArrayTag;
+import net.minecraft.nbt.LongTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.NbtOps;
@@ -34,6 +35,7 @@ final class BodySave {
     private static final String STAMP = "minebot:logout";
     static final String HARDCORE = "minebot:hardcore";
     static final String KEEP_RULE = "minebot:keep_inventory";
+    static final String DEATH_ORDER = "minebot:death_order";
     private final Path world;
     private final Binding binding;
     private final Path marker;
@@ -42,7 +44,9 @@ final class BodySave {
     private final String identity;
     private final UUID nonce = UUID.randomUUID();
     private String active;
+    private Admission claimed;
     private boolean paying;
+    private boolean paymentAttempted;
     private boolean paid;
 
     BodySave(Path world, Binding binding) {
@@ -70,7 +74,10 @@ final class BodySave {
         boolean cancel() { return choice.compareAndSet(null, Mode.MANUAL); }
         boolean automatic() { return choice.compareAndSet(null, Mode.AUTO); }
     }
-    record Death(UUID id, Mode mode) {}
+    // Order zero is reserved for old receipts. New ordinals are covered by the existing player-file digest.
+    record Death(UUID id, Mode mode, long order) {
+        Death(UUID id, Mode mode) { this(id, mode, 0); }
+    }
     record Admission(String previous, CompoundTag tag, Death death) {
         boolean respawn() { return death != null; }
     }
@@ -142,7 +149,7 @@ final class BodySave {
         for (Mode mode : Mode.values()) {
             if (initial == Mode.HARDCORE && mode != initial) continue;
             if (receipt.equals(receipt(signed, id, mode)))
-                return new Admission(receipt, tag, new Death(id, mode));
+                return new Admission(receipt, tag, new Death(id, mode, tag.getLongOr(DEATH_ORDER, 0)));
         }
         throw new IOException("Invalid death receipt");
     }
@@ -152,6 +159,9 @@ final class BodySave {
     }
 
     private static Mode initialMode(CompoundTag tag) throws IOException {
+        if (tag.contains(DEATH_ORDER) && (!(tag.get(DEATH_ORDER) instanceof LongTag)
+                || tag.getLongOr(DEATH_ORDER, 0) <= 0 || !tag.contains(HARDCORE)))
+            throw new IOException("Invalid death order");
         boolean keep = flag(tag, KEEP_RULE);
         if (!keep && !tag.getListOrEmpty("Inventory").isEmpty()) throw new IOException("Death inventory mismatch");
         return tag.contains(HARDCORE) && flag(tag, HARDCORE) ? Mode.HARDCORE : Mode.AUTO;
@@ -177,18 +187,35 @@ final class BodySave {
     }
 
     Admission claim() throws IOException {
-        Admission admission = inspect();
+        return claim(inspect());
+    }
+
+    Admission claimExpected(UUID expectedDeath) throws IOException {
+        var admission = inspect();
+        if (!java.util.Objects.equals(expectedDeath, admission.respawn() ? admission.death().id() : null))
+            throw new IOException("Death changed");
+        return claim(admission);
+    }
+
+    private Admission claim(Admission admission) throws IOException {
+        if (claimed != null) throw new IOException("Claim already used");
         if (admission.respawn() && admission.death().mode() == Mode.HARDCORE)
             throw new IOException("Hardcore death");
         write(active);
+        claimed = admission;
         return admission;
+    }
+
+    void placed(Admission admission) {
+        if (claimed != admission) throw new IllegalStateException("Claim changed");
+        claimed = null; // Release the player's NBT. This admission can no longer be cancelled as unused.
     }
 
     // Persist intent before the only mutating vanilla search. An uncertain ACTIVE receipt
     // cannot be reopened by a new process, even if the underlying player file is intact.
     void anchorIntent(Admission admission, String dimension, long point, int charges) throws IOException {
         requireActive();
-        if (!admission.respawn() || paying || charges < 1 || charges > 4)
+        if (claimed != admission || !admission.respawn() || paying || charges < 1 || charges > 4)
             throw new IOException("Unexpected anchor claim");
         String intent = active + " v2 " + admission.death().id() + " " + admission.death().mode()
                 + " " + dimension + " " + point + " " + charges + " INTENT";
@@ -198,12 +225,13 @@ final class BodySave {
     }
 
     void anchorPaid() throws IOException {
+        if (!paying || paymentAttempted) throw new IOException("Unexpected anchor payment");
+        paymentAttempted = true;
         requireActive();
-        if (!paying || paid) throw new IOException("Unexpected anchor payment");
-        paid = true;
         String result = active + " PAID";
         write(result);
         active = result;
+        paid = true;
     }
 
     void cancel(Admission admission) throws IOException {
@@ -212,7 +240,7 @@ final class BodySave {
 
     void cancel(Admission admission, Publication publication) throws IOException {
         requireActive();
-        if (paid) throw new IOException("Paid anchor cannot be replayed");
+        if (claimed != admission || paymentAttempted) throw new IOException("Claim cannot be replayed");
         if (admission.previous() == null) {
             synchronized (StagedMarker.class) { Files.delete(marker); }
         }
@@ -232,6 +260,7 @@ final class BodySave {
     }
 
     void confirm(CompoundTag expected, boolean dead, Publication publication) throws IOException {
+        if (paying && (!paid || claimed != null)) throw new IOException("Unconfirmed anchor placement");
         String prefix = identity + (dead ? "DEAD " : "LEFT ");
         if (!expected.getStringOr(STAMP, "").equals(prefix + nonce))
             throw new IOException("Stale logout");

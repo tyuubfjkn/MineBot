@@ -44,7 +44,7 @@ import org.slf4j.LoggerFactory;
 public final class RestoreTest {
     private static final int SURVIVAL_TICKS = 2400;
     // Membership pins names and bodies to their original owner across the whole GameTest save.
-    // Keep these identities for the duration of one test, including both manager restarts.
+    // Keep these identities for the duration of one test, including manager restarts.
     private final BotId ID = new BotId(UUID.randomUUID());
     private final BotId RIVAL = new BotId(UUID.randomUUID());
     private final BotId BED_ID = new BotId(UUID.randomUUID());
@@ -250,6 +250,8 @@ public final class RestoreTest {
             awaitRestoreIO(test, active, ID);
             awaitRestoreIO(test, active, RIVAL);
         }));
+        if (id.equals(BED_ID)) test.onEachTick(() -> MineBot.sessions(server).ifPresent(active ->
+                awaitRestoreIO(test, active, BED_ID)));
         var loaded = CompletableFuture.supplyAsync(() -> {
             try {
                 var rows = registration(id, world, ownerId, camp);
@@ -315,6 +317,8 @@ public final class RestoreTest {
                 test.assertTrue(bot.connection.hasClientLoaded(), "Fake client did not finish loading");
                 test.assertTrue(bot.hurtServer(level, level.damageSources().genericKill(), Float.MAX_VALUE),
                         "Lethal damage was rejected");
+                test.assertTrue(manager.body(ID).isEmpty() && manager.task(ID).isEmpty(),
+                        "Carpet restored health before removal, exposing the dead session");
                 check.onDeath();
                 check.assertInventory(bot);
                 // A later rule change cannot alter this death's inventory or experience settlement.
@@ -394,7 +398,28 @@ public final class RestoreTest {
                 test.assertTrue(bot.hurtServer(bot.level(), bot.level().damageSources().genericKill(), Float.MAX_VALUE),
                         "Nether test death");
                 ServerLivingEntityEvents.AFTER_DEATH.invoker().afterDeath(bot, bot.level().damageSources().genericKill());
-            }).thenWaitUntil(() -> test.assertTrue(manager.body(ID).filter(b -> b.level() == nether
+            });
+            if (charge == 1) {
+                // Occupy every landing after the debit. The paid candidate must wait without charging again.
+                sequence.thenWaitUntil(() -> test.assertValueEqual(nether.getBlockState(point)
+                                .getValue(RespawnAnchorBlock.CHARGE), 1, "Waiting for debit"))
+                        .thenExecute(() -> {
+                            test.assertTrue(manager.body(ID).isEmpty(), "Controllable before payment confirmation");
+                            for (var pos : BlockPos.betweenClosed(point.offset(-2, 0, -2), point.offset(2, 3, 2)))
+                                if (!pos.equals(point)) nether.setBlock(pos, Blocks.STONE.defaultBlockState(),
+                                        Block.UPDATE_KNOWN_SHAPE);
+                        }).thenExecuteAfter(110, () -> {
+                            test.assertValueEqual(manager.state(ID), SessionManager.State.JOINING,
+                                    "Occupied paid landing released or placed early");
+                            test.assertTrue(manager.body(ID).isEmpty(), "Placed inside a solid block");
+                            test.assertValueEqual(nether.getBlockState(point).getValue(RespawnAnchorBlock.CHARGE), 1,
+                                    "Charged again during wait");
+                            for (var pos : BlockPos.betweenClosed(point.offset(-2, 0, -2), point.offset(2, 3, 2)))
+                                if (!pos.equals(point)) nether.setBlock(pos, Blocks.AIR.defaultBlockState(),
+                                        Block.UPDATE_KNOWN_SHAPE);
+                        });
+            }
+            sequence.thenWaitUntil(() -> test.assertTrue(manager.body(ID).filter(b -> b.level() == nether
                     && nether.getBlockState(point).getValue(RespawnAnchorBlock.CHARGE) == charge).isPresent(),
                     "One anchor charge per respawn" + progress(manager, owner, ID)))
                     .thenExecute(() -> manager.leave(owner.getUUID(), ID))
@@ -442,9 +467,53 @@ public final class RestoreTest {
                 .thenExecute(() -> {
                     test.assertValueEqual(nether.getBlockState(point).getValue(RespawnAnchorBlock.CHARGE), 0,
                             "Exactly one charge used");
-                    manager.leave(owner.getUUID(), RIVAL);
-                    restart(test, owner, manager, fixture, true);
+                    var ownerId = owner.getUUID();
+                    test.assertValueEqual(manager.registry().roster(ownerId), List.of(ID, RIVAL), "Registration order");
+                    nether.setBlockAndUpdate(point, Blocks.RESPAWN_ANCHOR.defaultBlockState()
+                            .setValue(RespawnAnchorBlock.CHARGE, 1));
+                    // Reverse registration order and stop the first victim before either logout can settle.
+                    var victims = List.of(manager.body(RIVAL).orElseThrow(), manager.body(ID).orElseThrow());
+                    for (var bot : victims)
+                        test.assertTrue(bot.hurtServer(bot.level(), bot.level().damageSources().genericKill(),
+                                Float.MAX_VALUE), "Death before ordered restart");
+                    manager.stop(ownerId, RIVAL);
+                    fixture.whenActive(test, reopen(owner), next -> test.startSequence()
+                            .thenWaitUntil(() -> test.assertTrue(next.body(RIVAL).isPresent() && next.body(ID).isPresent(),
+                                    "Both must auto-return" + progress(next, owner, RIVAL) + progress(next, owner, ID)))
+                            .thenExecute(() -> {
+                                var winner = next.body(RIVAL).orElseThrow();
+                                var fallback = next.body(ID).orElseThrow();
+                                test.assertTrue(winner.level() == nether, "Registration order overrode death order");
+                                test.assertTrue(fallback.level() == owner.level() && fallback.blockPosition().equals(worldPoint),
+                                        "Second death must use world spawn");
+                                test.assertValueEqual(nether.getBlockState(point).getValue(RespawnAnchorBlock.CHARGE),
+                                        0, "Last charge used once after restart");
+                                test.assertTrue(winner != victims.getFirst() && fallback != victims.getLast(),
+                                        "Old body reused");
+                                for (var old : victims) {
+                                    var players = nether.getServer().getPlayerList().getPlayers();
+                                    test.assertValueEqual(players.stream().filter(p -> p.getUUID().equals(old.getUUID()))
+                                            .count(), 1L, "One replacement per victim");
+                                }
+                                test.assertTrue(winner.hurtServer(nether, nether.damageSources().genericKill(),
+                                        Float.MAX_VALUE), "Death before freeze");
+                                next.changeLimit(ownerId, 1);
+                                restart(test, owner, next, fixture, true);
+                            }));
                 });
+    }
+
+    private CompletableFuture<SessionManager.Prepared> reopen(ServerPlayer owner) {
+        var server = owner.level().getServer();
+        var world = server.getWorldPath(LevelResource.ROOT);
+        // The queued Carpet removal can still be pending as shutdown begins.
+        return MineBot.deactivate(server).thenApplyAsync(ignored -> {
+            try {
+                return SessionFixture.prepareSession(config(world, ID), world);
+            } catch (IOException failure) {
+                throw new AssertionError(failure);
+            }
+        });
     }
 
     /** Reopen the same isolated world data and profile lock. Cancel one death, recover the next. */
@@ -452,23 +521,19 @@ public final class RestoreTest {
                          boolean cancel) {
         var level = owner.level();
         var server = level.getServer();
-        var world = server.getWorldPath(LevelResource.ROOT);
         var previous = manager.body(ID).orElseThrow();
         test.assertTrue(previous.hurtServer(previous.level(), previous.level().damageSources().genericKill(), Float.MAX_VALUE),
                 "Death before restart");
         if (cancel) manager.leave(owner.getUUID(), ID);
-        // The queued Carpet removal can still be pending as shutdown begins.
-        var prepared = MineBot.deactivate(server).thenApplyAsync(ignored -> {
-            try {
-                return SessionFixture.prepareSession(config(world, ID), world);
-            } catch (IOException failure) {
-                throw new AssertionError(failure);
-            }
-        });
-        fixture.whenActive(test, prepared, next -> {
+        fixture.whenActive(test, reopen(owner), next -> {
             var sequence = test.startSequence();
             if (cancel) {
+                test.assertTrue(next.registry().frozen(owner.getUUID(), RIVAL), "Freeze persisted");
+                fixture.await("Thaw rival", next.changeLimit(owner.getUUID(), 2).toCompletableFuture());
                 sequence.thenExecuteAfter(30, () -> {
+                    test.assertValueEqual(next.state(RIVAL), SessionManager.State.OFFLINE, "Thaw must not auto-join");
+                    test.assertValueEqual(next.inactiveReason(owner.getUUID(), RIVAL).orElse(""), "offline after death",
+                            "Freeze cancelled automatic recovery");
                     test.assertValueEqual(next.state(ID), SessionManager.State.OFFLINE, "Explicit leave persisted");
                     next.join(owner.getUUID(), ID);
                 });
@@ -579,6 +644,44 @@ public final class RestoreTest {
                         .isPresent(), "Automatic bed retry" + progress(manager, owner, BED_ID)))
                 .thenExecute(() -> {
                     test.assertValueEqual(manager.body(BED_ID).orElseThrow().blockPosition(), head.west(), "Bedside");
-                }).thenSucceed();
+                    obstructBed(test, owner, manager, head, fixture);
+                });
+    }
+
+    private void obstructBed(GameTestHelper test, ServerPlayer owner, SessionManager manager, BlockPos head,
+                             SessionFixture fixture) {
+        var level = owner.level();
+        var server = level.getServer();
+        var rules = level.getGameRules();
+        var previous = server.getRespawnData();
+        int radius = rules.get(GameRules.RESPAWN_RADIUS);
+        var fallback = head.west(7).above(10);
+        fixture.defer(() -> {
+            server.setRespawnData(previous);
+            rules.set(GameRules.RESPAWN_RADIUS, radius, server);
+        });
+        level.setBlockAndUpdate(fallback.below(), Blocks.STONE.defaultBlockState());
+        server.setRespawnData(LevelData.RespawnData.of(level.dimension(), fallback, 0, 0));
+        rules.set(GameRules.RESPAWN_RADIUS, 0, server);
+        var victim = manager.body(BED_ID).orElseThrow();
+        test.assertTrue(victim.hurtServer(level, level.damageSources().genericKill(), Float.MAX_VALUE), "Bed death");
+        for (var pos : BlockPos.betweenClosed(head.offset(-2, 0, -2), head.offset(2, 2, 3)))
+            if (!pos.equals(head) && !pos.equals(head.south()))
+                level.setBlock(pos, Blocks.STONE.defaultBlockState(), Block.UPDATE_KNOWN_SHAPE);
+        test.startSequence().thenWaitUntil(() -> test.assertTrue(manager.inactiveReason(owner.getUUID(), BED_ID)
+                        .orElse("").contains("bed"), "Waiting at blocked bed" + progress(manager, owner, BED_ID)))
+                .thenExecuteAfter(25, () -> {
+                    test.assertTrue(manager.body(BED_ID).isEmpty(), "Blocked bed bypassed");
+                    for (int y = 0; y <= 2; y++)
+                        level.setBlock(head.west().above(y), Blocks.AIR.defaultBlockState(), Block.UPDATE_KNOWN_SHAPE);
+                }).thenExecuteAfter(2, () -> {
+                    var revived = manager.body(BED_ID).orElseThrow();
+                    test.assertTrue(revived != victim && revived.blockPosition().equals(head.west()), "Bed wakeup");
+                    test.assertTrue(revived.hurtServer(level, level.damageSources().genericKill(), Float.MAX_VALUE),
+                            "Final bed death");
+                    level.setBlockAndUpdate(head, Blocks.AIR.defaultBlockState());
+                }).thenWaitUntil(() -> test.assertTrue(manager.body(BED_ID)
+                        .filter(bot -> bot.blockPosition().equals(fallback)).isPresent(),
+                        "Destroyed bed fallback" + progress(manager, owner, BED_ID))).thenSucceed();
     }
 }
