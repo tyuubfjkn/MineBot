@@ -281,8 +281,24 @@ public final class MineIronTest {
                     && slot.active().isEmpty(), "Adventure mining bypassed CanBreak");
             if (owner.literals.stream().noneMatch(s -> s.contains("Adventure") || s.contains("冒险")))
                 failures.add("No Adventure restriction feedback " + owner.literals);
-            inventory.setItem(1, permitted);
+            inventory.setSelectedItem(ItemStack.EMPTY);
             issue.run();
+        }).thenExecuteAfter(4, () -> {
+            test.assertTrue(slot.pause().isPresent(), "No pause for a missing Adventure pick");
+            inventory.setSelectedItem(ordinary);
+            owner.literals.clear();
+            test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command resume MB-Dig"), 0, owner.message);
+            test.assertTrue(slot.pause().isEmpty() && slot.active().isEmpty()
+                    && level.getBlockState(root).is(Blocks.IRON_ORE) && ordinary.getDamageValue() == 0
+                    && owner.literals.stream().anyMatch(s -> s.contains("Adventure") || s.contains("冒险")),
+                    "Resume with an unauthorized pick must explain Adventure restrictions " + owner.literals);
+            inventory.setSelectedItem(ItemStack.EMPTY);
+            issue.run();
+        }).thenExecuteAfter(4, () -> {
+            test.assertTrue(slot.pause().isPresent(), "Expected a fresh Adventure supply pause");
+            inventory.setSelectedItem(ordinary);
+            inventory.setItem(1, permitted);
+            test.assertValueEqual(MineBotCommand.dispatch(owner.player, "command resume MB-Dig"), 1, owner.message);
         }).thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status())).thenExecute(() -> {
             if (!level.getBlockState(root).isAir() || slot.outcome().state() != Outcome.State.DONE
                     || permitted.getDamageValue() != 1 || ordinary.getDamageValue() != 0)

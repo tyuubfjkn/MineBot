@@ -429,12 +429,12 @@ public final class BridgeTest {
                                 && slot.outcome().reason().contains("Adventure"), slot.status());
                     }).thenExecuteAfter(2, () -> {
                         test.assertValueEqual(bot.gameMode(), GameType.ADVENTURE, "Mode after refusal");
-                        setup(1);
-                        var permitted = new ItemStack(Items.COBBLESTONE);
-                        permitted.set(DataComponents.CAN_PLACE_ON, AdventureModePredicate.CODEC.parse(
-                                bot.registryAccess().createSerializationContext(JsonOps.INSTANCE),
-                                JsonParser.parseString("[{\"blocks\":\"minecraft:stone\"}]")).getOrThrow());
-                        bot.getInventory().setItem(8, permitted);
+                        setup(2);
+                        // Only the second support is cobblestone. Spending the flexible stack
+                        // first would strand the companion even with enough permitted blocks.
+                        bot.getInventory().setItem(0, allowedOn("[\"minecraft:stone\",\"minecraft:cobblestone\"]"));
+                        bot.getInventory().setItem(1, new ItemStack(Items.COBBLESTONE));
+                        bot.getInventory().setItem(8, allowedOn("\"minecraft:stone\""));
                         command(test, owner, "command confirm MB-Span", 1);
                     }).thenWaitUntil(() -> test.assertTrue(slot.active().isEmpty(), slot.status()))
                     .thenExecuteAfter(4, () -> {
@@ -442,10 +442,18 @@ public final class BridgeTest {
                         var outcome = slot.outcome();
                         bot.setGameMode(GameType.SURVIVAL);
                         test.assertValueEqual(outcome.state(), State.DONE, outcome.reason());
-                        check(1, 1);
-                        test.assertTrue(bot.getInventory().getItem(0).is(Items.COBBLESTONE)
+                        check(2, 1);
+                        test.assertTrue(bot.getInventory().getItem(1).is(Items.COBBLESTONE)
                                 && bot.getInventory().getItem(8).isEmpty(), "Wrong adventure stack consumed");
                     });
+        }
+
+        private ItemStack allowedOn(String blocks) {
+            var permitted = new ItemStack(Items.COBBLESTONE);
+            permitted.set(DataComponents.CAN_PLACE_ON, AdventureModePredicate.CODEC.parse(
+                    bot.registryAccess().createSerializationContext(JsonOps.INSTANCE),
+                    JsonParser.parseString("[{\"blocks\":" + blocks + "}]")).getOrThrow());
+            return permitted;
         }
 
         private void complete(int length) {

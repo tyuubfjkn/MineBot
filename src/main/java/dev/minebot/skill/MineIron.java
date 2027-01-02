@@ -24,6 +24,7 @@ import net.minecraft.world.phys.Vec3;
 
 /** One plan. Only an actual vanilla removal advances the index into the original vein. */
 public final class MineIron {
+    private static final String ADVENTURE_PICK = "Adventure mode requires a pickaxe with CanBreak permission for this ore";
     private final SessionManager sessions;
     private final FollowTask movement;
     // Neither reaching the stance nor a stock increase proves we collected a particular drop.
@@ -68,8 +69,7 @@ public final class MineIron {
             return finish(slot, t, State.BLOCKED, "The original ore changed or is protected");
         var ore = bot.level().getBlockState(pos);
         var choice = MiningTool.choose(bot, pos, ore, drops.ledger.reserved());
-        if (choice.adventureDenied())
-            return finish(slot, t, State.BLOCKED, "Adventure mode requires a pickaxe allowed to break this ore");
+        if (choice.adventureDenied()) return finish(slot, t, State.BLOCKED, ADVENTURE_PICK);
         if (!choice.gaps().isEmpty()) return pause(slot, t, bot, owner, target, pos, done);
         if (!sessions.reservations().owns(t, pos))
             return finish(slot, t, State.BLOCKED, "Lost the mining reservation");
@@ -149,6 +149,8 @@ public final class MineIron {
                         return "the original ore changed or is protected." + progress(slot);
                     var cause = sessions.guard().miningHazard(t.bot(), target, done);
                     if (cause == null && !sessions.guard().safeToResume(t.bot())) cause = "it is unsafe to mine";
+                    if (cause == null && MiningTool.choose(bot, pos, ore, drops.ledger.reserved()).adventureDenied())
+                        cause = ADVENTURE_PICK;
                     return cause == null ? null : cause + "." + progress(slot);
                 }, reason -> sessions.pauseReceipt(t, slot, owner, reason)
                         .ifPresent(message -> owner.sendSystemMessage(Component.literal(message))));

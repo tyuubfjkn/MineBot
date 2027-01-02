@@ -26,6 +26,8 @@ import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.FallingBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.pattern.BlockInWorld;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
@@ -247,13 +249,23 @@ public final class Bridge {
 
     private int materialSlot(ServerPlayer bot, BlockPos cell) {
         var inv = bot.getInventory();
-        if (bot.getMainHandItem().is(Items.COBBLESTONE)
-                && bot.mayUseItemAt(cell, direction, bot.getMainHandItem())) return inv.getSelectedSlot();
-        for (int i = 0; i < inv.getNonEquipmentItems().size(); i++) {
-            var stack = inv.getItem(i);
-            if (stack.is(Items.COBBLESTONE) && bot.mayUseItemAt(cell, direction, stack)) return i;
+        // Only the original lip can differ from cobblestone. Prefer a stack
+        // restricted to that lip so the next span can use the flexible blocks.
+        // The projected state ranks legal stacks only. It never permits a placement.
+        BlockInWorld nextSupport = !bot.mayBuild() && completed == 0 && line.size() > 2
+                ? new BlockInWorld(bot.level(), cell, false) {
+                    @Override public BlockState getState() { return Blocks.COBBLESTONE.defaultBlockState(); }
+                } : null;
+        int fallback = -1;
+        var items = inv.getNonEquipmentItems();
+        for (int i = 0; i < items.size(); i++) {
+            int index = (inv.getSelectedSlot() + i) % items.size();
+            var stack = items.get(index);
+            if (!stack.is(Items.COBBLESTONE) || !bot.mayUseItemAt(cell, direction, stack)) continue;
+            if (nextSupport == null || !stack.canPlaceOnBlockInAdventureMode(nextSupport)) return index;
+            if (fallback < 0) fallback = index;
         }
-        return -1;
+        return fallback;
     }
 
     private static void equip(ServerPlayer bot, int slot) {
