@@ -36,6 +36,10 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.server.permissions.Permissions;
+import net.minecraft.world.damagesource.DamageTypes;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.monster.skeleton.Skeleton;
+import net.minecraft.world.entity.projectile.arrow.Arrow;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
@@ -63,13 +67,13 @@ public final class PreviewProbe implements ClientModInitializer {
         INDIRECT, CANCEL, DUPLICATE, DAMAGE, DEATH, RESPAWN, KEEP_DEATH, KEEP_RESPAWN, RETURN_B, STATUS_B,
         STAND_NEAR, AIM, ACTIVE_TASK, BEFORE_LAN, LAN_STATUS, REAUTHORIZE, OLD_CONFIRM, FRESH_FOLLOW, FRESH_STATUS,
         VISIT, VISIT_STATUS, COLLISION, CONFLICT_JOIN, GUEST_GONE, RECOVER, RECOVER_JOIN,
-        AIR, NO_FLOOR, CLEARING, PORTAL_FOLLOW, PORTAL_DENIED, CATCH_UP, HOST_DEATH, HOST_RESPAWN,
+        AIR, NO_FLOOR, CLEARING, PORTAL_FOLLOW, PORTAL_DENIED, CATCH_UP, VOLLEY, HOST_DEATH, HOST_RESPAWN,
         NETHER, DIMENSION_CHECK, BACK, BACK_REJOIN
     }
 
     private enum Fixture {
         MOVE_HOST, SEED, DAMAGE, KILL, KEEP_KILL, STAND_NEAR, ALLOW_WORK, BRIDGE, BEFORE_LAN, REAUTHORIZE,
-        VISITOR, COLLIDE, DEPART, AIR, CLEARING, PORTAL, FAR_HOST, KILL_HOST, NETHER, BACK
+        VISITOR, COLLIDE, DEPART, AIR, CLEARING, PORTAL, FAR_HOST, VOLLEY, KILL_HOST, NETHER, BACK
     }
     private record Bot(UUID id, Vec3 pos, float hp, int food, int diamonds, int cobble, boolean moving) {}
     private record Frame(MinecraftServer server, int tick, Vec3 host, Bot bot, int dropped, boolean cheats,
@@ -139,6 +143,16 @@ public final class PreviewProbe implements ClientModInitializer {
     private Vec3 catchUpTarget, lastBotSpot; // Sample consecutive server ticks, independently of rendering.
     private int catchUpTicks;
     private volatile int catches;
+    private static final int SPACING = 90;
+    private Skeleton skeleton;
+    private Arrow arrow;
+    private ServerPlayer target;
+    private int launched, firstImpact;
+    private volatile int hits;
+    private volatile int impactTick;
+    private volatile String deathLine;
+    private boolean quietWindow;
+    private String unexpected = "";
     private String replies = "";
 
     @Override
@@ -161,8 +175,12 @@ public final class PreviewProbe implements ClientModInitializer {
             lan.left(player);
         });
         ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
-            if (world == null || overlay) return;
+            if (world == null) return;
             String line = message.getString().replace('\n', ' ');
+            String lower = line.toLowerCase(Locale.ROOT);
+            if (quietWindow && (lower.contains("warning!") || lower.contains("incoming damage")
+                    || lower.contains("minebot") || lower.contains("watch out for "))) unexpected += "\n" + line;
+            if (overlay) return;
             log("game " + line);
             replies += "\n" + line;
         });
@@ -193,6 +211,7 @@ public final class PreviewProbe implements ClientModInitializer {
     }
 
     private void send(Minecraft mc, Phase next, String... commands) {
+        check(!quietWindow, "command during arrow/death/respawn sequence");
         check(mc.hasSingleplayerServer() && mc.getSingleplayerServer() == frame.server && !frame.server.isPublished()
                 && mc.getConnection().getConnection().isMemoryConnection() && marked(), "unsafe command target");
         replies = "";
@@ -246,7 +265,7 @@ public final class PreviewProbe implements ClientModInitializer {
             if (fault != null) throw new IllegalStateException(fault);
             long seconds = (System.nanoTime() - started) / 1_000_000_000L;
             boolean loading = phase == Phase.TITLE || phase == Phase.LOAD || phase == Phase.NETHER || phase == Phase.BACK;
-            if (seconds > (loading ? 120 : 25)) {
+            if (seconds > (loading ? 120 : phase == Phase.VOLLEY ? 90 : 25)) {
                 throw new IllegalStateException("timeout screen=" + (ProbeApi.screen(mc) == null
                         ? "none" : ProbeApi.screen(mc).getClass().getSimpleName()) + " frame=" + frame);
             }
@@ -727,24 +746,46 @@ public final class PreviewProbe implements ClientModInitializer {
                 advance(phase == Phase.FOLLOW ? Phase.CATCH_UP : Phase.NETHER);
             }
             case CATCH_UP -> {
-                if (catches != 1 || b == null || b.pos.distanceToSqr(f.host) > 16
+                if (age < 12 || catches != 1 || b == null || b.pos.distanceToSqr(f.host) > 16
                         || mc.player.position().distanceToSqr(f.host) > 0.01 || !mc.player.onGround()
                         || !visible(mc, b, "Following")) return;
+                replies = "";
+                quietWindow = true;
+                request.set(Fixture.VOLLEY);
+                advance(Phase.VOLLEY);
+            }
+            case VOLLEY -> {
+                check(home && f.alive && b != null && f.companions == 1, "unexpected death or missing companion");
+                if (hits != 5 || f.tick - impactTick < 30 || mc.player.getHealth() != 15) return;
+                check(replies.isBlank() && unexpected.isEmpty(), "owner damage spam " + replies + unexpected);
+                check(visible(mc, b, "Following"), "follow lost before lethal arrow");
+                log("five physical skeleton arrows over 360 ticks, host HP 15, zero injury messages");
                 request.set(Fixture.KILL_HOST);
                 advance(Phase.HOST_DEATH);
             }
             case HOST_DEATH -> {
-                if (!(ProbeApi.screen(mc) instanceof DeathScreen) || !mc.player.isDeadOrDying() || f.alive
-                        || age < 25) return;
+                if (!(ProbeApi.screen(mc) instanceof DeathScreen screen) || !mc.player.isDeadOrDying() || f.alive
+                        || hits != 6 || f.tick - impactTick < 25) return;
                 restored(b);
-                log("host death screen, original companion waiting, requesting vanilla respawn");
+                check(mc.player.getHealth() == 0 && deathLine.equals(replies.strip()) && unexpected.isEmpty(),
+                        "expected only native arrow death message " + deathLine + " got " + replies + unexpected);
+                String caption = Component.translatable("deathScreen.respawn").getString();
+                var respawnButton = screen.children().stream().filter(Button.class::isInstance).map(Button.class::cast)
+                        .filter(btn -> btn.active && ProbeWidget.visible(btn) && btn.getMessage().getString().equals(caption))
+                        .findFirst().orElse(null);
+                if (respawnButton == null) return;
+                log("host death screen, original companion waiting, pressing vanilla respawn: " + deathLine);
                 advance(Phase.HOST_RESPAWN);
-                mc.player.respawn();
+                ProbeWidget.press(respawnButton);
             }
             case HOST_RESPAWN -> {
                 check(b != null, "companion lost during host respawn");
-                if (!home || !f.alive || !mc.player.isAlive() || !mc.player.onGround() || age < 15) return;
+                if (!home || !f.alive || !mc.player.isAlive() || !mc.player.onGround() || age < 90) return;
                 if (catches != 2 || b.pos.distanceToSqr(f.host) > 16 || !visible(mc, b, "Following")) return;
+                check(mc.player.getHealth() == 20 && deathLine.equals(replies.strip()) && unexpected.isEmpty(),
+                        "unexpected host HP or late messages " + replies + unexpected);
+                quietWindow = false;
+                log("skeleton route six hits, native respawn HP 20, zero injury messages through 90 ticks");
                 log("host respawn resumed follow without another command " + b);
                 advance(Phase.ACTIVE_TASK);
             }
@@ -905,12 +946,65 @@ public final class PreviewProbe implements ClientModInitializer {
         return false;
     }
 
+    // Server thread. Spawn a real arrow above the host. Vanilla physics resolves the collision next tick.
+    // Script only the launch, avoiding skeleton AI timing and horizontal knockback on uneven terrain.
+    private void launchArrow(ServerPlayer host, int tick) {
+        var level = host.level();
+        check(host == target && host.isAlive() && host.getHealth() == 20 - hits && arrow == null,
+                "unexpected arrow target or pre-hit health " + host.getHealth());
+        skeleton = ProbeApi.skeleton(level);
+        arrow = ProbeApi.arrow(level);
+        check(skeleton != null && arrow != null, "failed to create skeleton or arrow");
+        skeleton.setNoAi(true);
+        skeleton.setNoGravity(true);
+        skeleton.snapTo(host.position().add(0, 4, 0), 0, 90);
+        check(level.addFreshEntity(skeleton), "skeleton admission failed");
+        arrow.setOwner(skeleton);
+        arrow.setNoGravity(true);
+        arrow.snapTo(host.position().add(0, 2.45, 0), 0, 90);
+        arrow.setDeltaMovement(new Vec3(0, -1, 0));
+        arrow.setBaseDamage(hits == 5 ? 15 : 1);
+        check(level.addFreshEntity(arrow) && arrow.getOwner() == skeleton, "arrow admission or ownership failed");
+        launched = tick;
+    }
+
+    private void observeArrow(ServerPlayer host, ServerPlayer bot, int tick) {
+        if (arrow == null) {
+            if (hits > 0 && hits < 5 && tick == impactTick + SPACING - 1) launchArrow(host, tick);
+            return;
+        }
+        var source = host.getLastDamageSource();
+        check(tick == launched + 1 && host == target && arrow.isRemoved() && source != null
+                        && source.is(DamageTypes.ARROW) && source.getDirectEntity() == arrow
+                        && source.getEntity() == skeleton && arrow.getOwner() == skeleton,
+                "missing vanilla skeleton-arrow impact tick=" + tick + " source=" + source + " HP=" + host.getHealth());
+        int next = hits + 1;
+        boolean lethal = next == 6;
+        check(host.getHealth() == (lethal ? 0 : 20 - next) && host.isAlive() != lethal,
+                "unexpected HP " + host.getHealth() + " at shot " + next);
+        if (next == 1) firstImpact = tick;
+        if (!lethal) check(tick == firstImpact + (next - 1) * SPACING, "incorrect shot spacing");
+        else {
+            check(previousHost == host && host.isDeadOrDying(), "expected dead original host");
+            deathLine = source.getLocalizedDeathMessage(host).getString();
+            expectCatchUp(host, bot, clearing);
+        }
+        log("physical hit=" + next + " tick=" + tick + " elapsed=" + (tick - firstImpact)
+                + " arrow=" + arrow.getUUID() + " skeleton=" + skeleton.getUUID() + " hostHP=" + host.getHealth()
+                + " bot=" + bot.getUUID() + " botHP=" + bot.getHealth() + " diamonds=" + bot.getInventory().countItem(Items.DIAMOND));
+        skeleton.discard();
+        skeleton = null;
+        arrow = null;
+        impactTick = tick;
+        hits = next;
+    }
+
     private void server(MinecraftServer server) {
         Path expected = world;
         if (ended || expected == null || fault != null) return;
         try {
             boolean cheats = B.equals(expected.getFileName().toString());
-            check(server.isSingleplayer() && !server.isPublished()
+            check(marked() && server.isSingleplayer() && !server.isPublished()
                     && server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize().equals(expected)
                     && server.getWorldData().isAllowCommands() == cheats, "unexpected integrated world");
             var players = server.getPlayerList();
@@ -955,6 +1049,7 @@ public final class PreviewProbe implements ClientModInitializer {
                         "follow or host death reset the companion's survival state");
                 if (!host.isAlive()) check(bot.zza == 0 && bot.xxa == 0, "active input on host death screen");
                 observeCatchUp(host, bot);
+                observeArrow(host, bot, server.getTickCount());
             }
             if (action == Fixture.VISITOR) {
                 lan.join(host, "Visitor");
@@ -1019,18 +1114,27 @@ public final class PreviewProbe implements ClientModInitializer {
                     host.setDeltaMovement(Vec3.ZERO);
                     host.teleportTo(catchUpTarget.x(), catchUpTarget.y(), catchUpTarget.z());
                     host.resetFallDistance();
+                } else if (action == Fixture.VOLLEY) {
+                    check(bot == originalBody && host.level() == server.overworld() && hits == 0
+                            && !cheats && catches == 1 && host.getHealth() == 20, "unexpected volley setup");
+                    target = host;
+                    host.getFoodData().setFoodLevel(14); // No natural healing between measured hits.
+                    host.getAttribute(Attributes.KNOCKBACK_RESISTANCE).setBaseValue(1);
+                    launchArrow(host, server.getTickCount());
                 } else if (action == Fixture.KILL_HOST) {
+                    check(hits == 5 && host == target && bot == originalBody, "lethal shot out of sequence");
                     LanFixture.allowWork(host);
                     previousHost = host;
                     saved = bot.position();
                     var level = host.level();
-                    expectCatchUp(host, bot, clearing);
                     host.setRespawnPosition(new ServerPlayer.RespawnConfig(
                             LevelData.RespawnData.of(level.dimension(), BlockPos.containing(clearing), 0, 0), true), false);
-                    check(host.hurtServer(level, level.damageSources().genericKill(), Float.MAX_VALUE),
-                            "lethal host damage rejected");
+                    host.getAttribute(Attributes.KNOCKBACK_RESISTANCE).setBaseValue(0);
+                    launchArrow(host, server.getTickCount());
                 } else if (action == Fixture.NETHER) {
-                    check(previousHost != null && previousHost != host && previousHost.connection == host.connection,
+                    check(previousHost != null && previousHost != host && previousHost.connection == host.connection
+                                    && previousHost.getUUID().equals(host.getUUID()) && host.getHealth() == 20
+                                    && previousHost == target && hits == 6,
                             "expected a new host entity on the original connection");
                     previousHost = null;
                     catchUpTarget = null;

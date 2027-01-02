@@ -103,12 +103,9 @@ public final class WorldWatch {
                 var feet = column.above(dy);
                 if (Vec3.atBottomCenterOf(feet).distanceToSqr(owner.position()) > 16) continue;
                 var space = new AABB(feet).expandTowards(0, 1, 0);
-                if (!loaded(level, space.expandTowards(0, -1, 0))
-                        || !level.isEmptyBlock(feet) || !level.isEmptyBlock(feet.above())) continue;
-                var floor = feet.below();
-                var state = level.getBlockState(floor);
-                if (hazardous(state) || !state.isFaceSturdy(level, floor, Direction.UP)
-                        || !state.isCollisionShapeFullBlock(level, floor)
+                // Use the same loaded column and gravity checks as catch-up. A new body
+                // also needs two empty blocks, including clearance from its owner.
+                if (!landing(owner, feet) || !level.isEmptyBlock(feet) || !level.isEmptyBlock(feet.above())
                         || !level.getEntities(null, space).isEmpty()) continue;
                 return Optional.of(feet.immutable());
             }

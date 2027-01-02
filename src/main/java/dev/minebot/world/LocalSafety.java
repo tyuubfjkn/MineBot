@@ -8,7 +8,6 @@ import java.util.Map;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.entity.item.FallingBlockEntity;
@@ -18,7 +17,7 @@ import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
-/** Server thread, one online companion. No terrain cache or player list scan. */
+/** Server-thread local danger checks. Each observer and the shared warning channel track their own incidents. */
 final class LocalSafety {
     private static final int RANGE = 8;
     static final int COLUMN = 4;
@@ -151,22 +150,19 @@ final class LocalSafety {
         return null;
     }
 
-    /** Coalesce generic damage separately. A physical hazard stays active while observed. */
-    void warn(String name, ServerPlayer bot, ServerPlayer owner, ServerPlayer victim, String danger, boolean hit,
-              String ownerProgress) {
+    /** Only concrete, currently observed hazards affect movement, resumption and the overhead label. */
+    boolean observe(ServerPlayer victim, String danger, int tick) {
         var incident = new Incident(victim.getUUID(), danger);
-        int tick = bot.tickCount;
-        int deadline = incidents.getOrDefault(incident, Integer.MIN_VALUE);
-        incidents.put(incident, Math.max(deadline, tick + (hit ? 10 : 1)));
-        if (deadline >= tick) return;
-        if (victim != bot) victim.sendSystemMessage(Component.literal(name + " warning! Watch out for " + danger + "."
-                + (victim == owner ? ownerProgress : "")));
-        if (victim != owner) owner.sendSystemMessage(Component.literal(name + " warning! "
-                + (victim == bot ? "I'm in danger" : "A nearby player is in danger") + " (" + danger + ")." + ownerProgress));
+        var deadline = incidents.put(incident, tick + 1);
+        return deadline == null || deadline < tick;
+    }
+
+    void expire(int tick) {
+        incidents.values().removeIf(end -> end < tick);
     }
 
     ActionGuard.Alert alert(ServerPlayer bot) {
-        incidents.values().removeIf(end -> end < bot.tickCount);
+        expire(bot.tickCount);
         if (incidents.isEmpty()) return ActionGuard.Alert.NONE;
         for (var incident : incidents.keySet())
             if (!incident.victim().equals(bot.getUUID())) return ActionGuard.Alert.PLAYER_DANGER;

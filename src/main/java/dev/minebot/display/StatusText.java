@@ -8,12 +8,15 @@ import dev.minebot.task.TaskSlot;
 /** Public labels use a closed vocabulary. Owner-only details can include the stop reason. */
 public record StatusText(String vitals, String activity, boolean urgent) {
     static StatusText render(Vitals values, Outcome task, int total, String alert) {
-        String health = "HP " + points(values.health()) + "/" + points(values.maximum())
-                + " · Food " + values.food() + "/20";
+        String health = health(values) + " · Food " + values.food() + "/20";
         if ("PLAYER_DANGER".equals(alert)) return new StatusText(health, "Player danger", true);
         if ("SELF_DANGER".equals(alert)) return new StatusText(health, "In danger", true);
         if (values.lowHealth()) return new StatusText(health, "Low HP", true);
         return new StatusText(health, action(task, total), false);
+    }
+
+    public static String health(Vitals values) {
+        return "HP " + points(values.health()) + "/" + points(values.maximum());
     }
 
     private static String points(float value) {

@@ -3,7 +3,9 @@ package dev.minebot.world;
 import dev.minebot.bot.BotId;
 import dev.minebot.bot.SessionManager;
 import dev.minebot.carpet.ActionDriver;
+import dev.minebot.display.StatusText;
 import dev.minebot.survival.LawPolicy;
+import dev.minebot.survival.Vitals;
 import dev.minebot.task.Step;
 import dev.minebot.task.Ticket;
 import java.util.ArrayList;
@@ -44,6 +46,9 @@ public final class ActionGuard {
     private record Intent(Ticket ticket, BlockPos pos, String action, int bodyTick, BooleanSupplier edge) {}
     private final Map<BotId, Intent> held = new HashMap<>();
     private final Map<BotId, LocalSafety> watches = new HashMap<>();
+    private final Map<BotId, DamageWindow> injuries = new HashMap<>();
+    private final LocalSafety warnings = new LocalSafety();
+    private int warningTick;
     private record Escape(Sidestep step, ServerPlayer body, ServerPlayer owner, Vec3 origin, int armedAt) {}
     private final Map<BotId, Escape> escapes = new HashMap<>();
     private final SessionManager sessions;
@@ -85,30 +90,81 @@ public final class ActionGuard {
                 && alert(id) == Alert.NONE && LocalSafety.danger(bot) == null && LocalSafety.danger(owner) == null;
     }
 
+    /** A visible player can be in range of several companions with different body clocks. */
+    private boolean firstWarning(ServerPlayer player, String reason) {
+        int tick = player.level().getServer().getTickCount();
+        if (warningTick != tick) {
+            warnings.expire(tick);
+            warningTick = tick;
+        }
+        return warnings.observe(player, reason, tick);
+    }
+
+    private String injury(BotId id, ServerPlayer bot) {
+        var values = Vitals.read(bot);
+        var source = bot.getLastDamageSource();
+        String cause = source == null ? "damage" : source.getMsgId();
+        if (!injuries.computeIfAbsent(id, ignored -> new DamageWindow())
+                .report(cause, bot.tickCount, values.lowHealth())) return "";
+        return " " + StatusText.health(values) + (values.lowHealth() ? " (low health)." : ".");
+    }
+
     private void warn(BotId id, ServerPlayer victim, String danger, boolean hit) {
         var bot = sessions.body(id).orElseThrow();
         var owner = sessions.owner(id).orElseThrow();
+        boolean self = victim == bot;
+        boolean notify = false;
+        if (danger != null) {
+            boolean fresh = watches.computeIfAbsent(id, ignored -> new LocalSafety())
+                    .observe(victim, danger, bot.tickCount);
+            notify = self ? fresh : firstWarning(victim, danger);
+        }
+        if (!self && victim != owner) {
+            if (notify) victim.sendSystemMessage(Component.literal("Watch out for " + danger + "."));
+            return;
+        }
+
         var slot = sessions.task(id).orElseThrow();
+        boolean keepFollowing = slot.continuousFollow() && danger == null;
+        var pending = slot.pending().orElse(null);
+        String health = self && hit ? injury(id, bot) : "";
+        String reason = danger != null ? danger : self ? "I took damage" : "you took damage";
+        String message;
         String progress = "";
-        if ((victim == bot || victim == owner) && (!slot.plan().isEmpty() || slot.pending().isPresent())) {
+        if (keepFollowing && pending != null) {
+            // A pending construction request can coexist with a separately authorized direct follow.
+            slot.reject(pending, reason);
+            message = " stopped checking the request because " + reason + ".";
+        } else if (!keepFollowing && (pending != null || !slot.plan().isEmpty())) {
+            boolean onlyFollow = slot.continuousFollow() && pending == null;
             progress = sessions.runner().miningProgress(id);
             clear(id);
-            slot.interrupt(danger);
-            if (sessions.owner(id).orElse(null) != owner) return;
+            slot.interrupt(reason);
+            // A conversation can be holding a previous job without owning a slot.pending() ticket.
+            if (sessions.task(id).orElse(null) != slot || slot.active().isPresent() || slot.pending().isPresent()) return;
+            sessions.agents().cancel(id);
+            // All observers still stop. Deduplicate only the common danger to a followed owner,
+            // never a private work receipt, even if this hazard or injury was already announced.
+            if (onlyFollow && !self && !notify) return;
+            message = danger != null ? " stopped because of " + danger + "."
+                    : self ? " stopped after taking damage." : " stopped because you took damage.";
+        } else if (notify) {
+            message = self ? " is in danger from " + danger + "." : " warning! Watch out for " + danger + ".";
+        } else {
+            if (health.isEmpty()) return;
+            message = " was hurt.";
         }
+        if (sessions.owner(id).orElse(null) != owner || sessions.body(id).orElse(null) != bot) return;
         var name = sessions.registry().displayName(owner.getUUID(), id);
-        watches.computeIfAbsent(id, ignored -> new LocalSafety())
-                .warn(name, bot, owner, victim, danger, hit, progress);
+        owner.sendSystemMessage(Component.literal(name + message + health + progress));
     }
 
     public void damage(BotId id, ServerPlayer player) {
-        var bot = sessions.body(id).orElseThrow();
-        boolean owner = sessions.owner(id).orElseThrow() == player;
-        boolean seen = bot == player || LocalSafety.visible(bot, player);
-        if (!owner && !seen) return;
-        if (bot == player || owner) sessions.watch().damage(id, owner);
-        var cause = seen ? LocalSafety.danger(player) : null;
-        warn(id, player, cause != null ? cause : "incoming damage", cause == null);
+        var bot = sessions.body(id).orElse(null);
+        if (bot == null || !player.isAlive() || player != bot && sessions.owner(id).orElse(null) != player) return;
+        sessions.watch().damage(id, player != bot);
+        var danger = player == bot || LocalSafety.visible(bot, player) ? LocalSafety.danger(player) : null;
+        warn(id, player, danger, true);
     }
 
     public boolean allow(Ticket ticket, BlockPos pos, String action) {
@@ -288,13 +344,13 @@ public final class ActionGuard {
         for (var uuid : decision.warn()) warnBystander(bot, owner, uuid, decision.reason());
     }
 
-    private static void warnAffected(ServerPlayer bot, ServerPlayer owner, TargetLock.Obstruction risk) {
+    private void warnAffected(ServerPlayer bot, ServerPlayer owner, TargetLock.Obstruction risk) {
         risk.warnings().forEach((uuid, reason) -> warnBystander(bot, owner, uuid, reason));
     }
 
-    private static void warnBystander(ServerPlayer bot, ServerPlayer owner, UUID uuid, String reason) {
+    private void warnBystander(ServerPlayer bot, ServerPlayer owner, UUID uuid, String reason) {
         var player = bot.level().getServer().getPlayerList().getPlayer(uuid);
-        if (player != null && player != owner && LocalSafety.visible(bot, player))
+        if (player != null && player != owner && LocalSafety.visible(bot, player) && firstWarning(player, reason))
             player.sendSystemMessage(Component.literal("Watch out! " + reason + "."));
     }
 
@@ -410,6 +466,7 @@ public final class ActionGuard {
         clear(id);
         escapes.remove(id);
         watches.remove(id);
+        injuries.remove(id);
     }
 
     private void monitor(BotId id) {

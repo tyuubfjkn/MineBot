@@ -5,7 +5,12 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.monster.skeleton.Skeleton;
+import net.minecraft.world.entity.projectile.arrow.Arrow;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.LevelSettings;
 import net.minecraft.world.level.gamerules.GameRules;
@@ -15,6 +20,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 final class ProbeApi {
     private ProbeApi() {}
 
+    static Skeleton skeleton(ServerLevel level) { return EntityType.SKELETON.create(level, EntitySpawnReason.EVENT); }
+    static Arrow arrow(ServerLevel level) { return EntityType.ARROW.create(level, EntitySpawnReason.EVENT); }
     static LevelSettings settings(String name, boolean cheats) { return ProbeWorld.settings(name, cheats); }
     static GameRules rules(MinecraftServer server) { return ProbeWorld.rules(server); }
     static Screen screen(Minecraft mc) { return mc.screen; }

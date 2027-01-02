@@ -1,5 +1,8 @@
 package dev.minebot.preview;
 
+import com.mojang.authlib.GameProfile;
+import io.netty.channel.ChannelFutureListener;
+import io.netty.channel.embedded.EmbeddedChannel;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -25,10 +28,20 @@ import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.network.Connection;
+import net.minecraft.network.DisconnectionDetails;
+import net.minecraft.network.PacketListener;
+import net.minecraft.network.ProtocolInfo;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.PacketFlow;
+import net.minecraft.network.protocol.game.ClientboundSystemChatPacket;
 import net.minecraft.network.protocol.game.ServerboundChatCommandPacket;
+import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.server.permissions.Permissions;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.item.ItemEntity;
@@ -52,6 +65,8 @@ public final class SurvivalProbe implements ClientModInitializer {
     private static final String DENIED = "permitted work area";
     private static final String NO_PREVIEW = "No valid bridge preview.";
     private final boolean cheats = Boolean.getBoolean("minebot.probe.cheats");
+    private final boolean damage = Boolean.getBoolean("minebot.damage");
+    private ServerPlayer visitor;
     private Path root;
     private Path world;
     private long started;
@@ -81,7 +96,7 @@ public final class SurvivalProbe implements ClientModInitializer {
         started = System.nanoTime();
         ClientTickEvents.END_CLIENT_TICK.register(this::client);
         ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
-            if (target == null || overlay) return;
+            if (target == null || (overlay && !damage)) return;
             String line = message.getString().replace('\n', ' ');
             log("game " + line);
             replies += "\n" + line;
@@ -163,7 +178,8 @@ public final class SurvivalProbe implements ClientModInitializer {
         ended = true;
         if (target != null && mc.getSingleplayerServer() == target && mc.level != null)
             mc.disconnectFromWorld(ClientLevel.DEFAULT_QUIT_MESSAGE);
-        System.out.println(result.isEmpty() ? "SURVIVAL_PROBE_PASS survival" : "SURVIVAL_PROBE_FAIL survival " + result);
+        System.out.println(result.isEmpty() ? "SURVIVAL_PROBE_PASS survival" + (damage ? " damage=true" : "")
+                : "SURVIVAL_PROBE_FAIL survival " + result);
         mc.stop();
     }
 
@@ -181,23 +197,32 @@ public final class SurvivalProbe implements ClientModInitializer {
                 host = players.getPlayers().getFirst();
                 check(server.isSingleplayerOwner(host.nameAndId()), "expected local owner");
                 ProbeApi.rules(server).set(GameRules.SPAWN_MOBS, false, server);
-                // Capture immutable snapshots in one callback, before the loader can win a tick race.
-                idlePanel = snapshot();
-                host.connection.handleChatCommand(new ServerboundChatCommandPacket("minebot join MineBot"));
-                preparingPanel = snapshot();
-                Class.forName(PANEL).getMethod("emergency", ServerPlayer.class).invoke(null, host);
-                until("preparation cancelled", () -> replies.contains("Companion request cancelled."));
-                command("join");
-                until("companion joined", () -> bot != null && bot.tickCount >= 5);
-                command("rename Atlas!", "Companion name set to Atlas!");
-                then("check panel controls", () -> renamedPanel = snapshot());
-                until("name restored", () -> replies.contains("Companion name set to MineBot."));
-                then("set up course", this::setup);
+                if (damage) {
+                    command("join");
+                    until("companion joined", () -> bot != null && bot.tickCount >= 5);
+                    command("rename Nova", "Companion name set to Nova.");
+                    then("prepare damage course", this::damageCourse);
+                } else {
+                    // Capture immutable snapshots in one callback, before the loader can win a tick race.
+                    idlePanel = snapshot();
+                    host.connection.handleChatCommand(new ServerboundChatCommandPacket("minebot join MineBot"));
+                    preparingPanel = snapshot();
+                    Class.forName(PANEL).getMethod("emergency", ServerPlayer.class).invoke(null, host);
+                    until("preparation cancelled", () -> replies.contains("Companion request cancelled."));
+                    command("join");
+                    until("companion joined", () -> bot != null && bot.tickCount >= 5);
+                    command("rename Atlas!", "Companion name set to Atlas!");
+                    then("check panel controls", () -> renamedPanel = snapshot());
+                    until("name restored", () -> replies.contains("Companion name set to MineBot."));
+                    then("set up course", this::setup);
+                }
             }
             check(players.getPlayer(host.getUUID()) == host && host.level() == server.overworld()
                     && host.gameMode() == GameType.SURVIVAL && players.isOp(host.nameAndId()) == cheats,
                     "unexpected host permissions");
-            check(players.getPlayers().size() <= 2, "unexpected player");
+            check(visitor == null ? players.getPlayers().size() <= 2 :
+                    players.getPlayers().size() == 3 && players.getPlayer(visitor.getUUID()) == visitor
+                    && visitor.connection.isAcceptingMessages(), "unexpected player");
             if (bot == null && players.getPlayers().size() == 2)
                 bot = players.getPlayers().stream().filter(p -> p != host).findFirst().orElseThrow();
             if (bot != null) check(players.getPlayer(bot.getUUID()) == bot && bot.level() == server.overworld()
@@ -319,6 +344,132 @@ public final class SurvivalProbe implements ClientModInitializer {
         bot.snapTo(Vec3.atBottomCenterOf(feet), 0, 0);
         bot.setDeltaMovement(Vec3.ZERO);
         bot.setOnGround(true);
+    }
+
+    // A normal server-side player with a socket-free connection, as in LanFixture.
+    private static final class VisitorLink extends Connection {
+        final EmbeddedChannel channel = new EmbeddedChannel(this);
+        final StringBuilder inbox = new StringBuilder();
+        private PacketListener listener;
+
+        VisitorLink() { super(PacketFlow.SERVERBOUND); }
+        @Override public <T extends PacketListener> void setupInboundProtocol(ProtocolInfo<T> info, T listener) {
+            this.listener = listener;
+        }
+        @Override public PacketListener getPacketListener() { return listener; }
+        @Override public void send(Packet<?> packet, ChannelFutureListener callback, boolean flush) {
+            if (packet instanceof ClientboundSystemChatPacket chat) inbox.append(chat.content().getString()).append('\n');
+        }
+    }
+
+    private static void hit(ServerPlayer player, int points) {
+        float before = player.getHealth();
+        check(player.hurtServer(player.level(), player.damageSources().generic(), points)
+                && player.getHealth() == before - points, "damage did not land on " + player.nameAndId().name()
+                + " at " + player.position() + " ticks=" + player.tickCount + " HP " + before + " -> " + player.getHealth());
+    }
+
+    private void standVisitor(BlockPos feet) {
+        var level = visitor.level();
+        check(level.getBlockState(feet.below()).isFaceSturdy(level, feet.below(), Direction.UP)
+                && level.isEmptyBlock(feet) && level.isEmptyBlock(feet.above()), "invalid visitor ground " + feet);
+        visitor.snapTo(Vec3.atBottomCenterOf(feet), 0, 0);
+        visitor.setDeltaMovement(Vec3.ZERO);
+        visitor.setOnGround(true);
+    }
+
+    private void damageCourse() {
+        check(host.getInventory().isEmpty() && bot.getInventory().isEmpty(), "expected empty inventories");
+        var profile = new GameProfile(UUID.randomUUID(), "Visitor");
+        var link = new VisitorLink();
+        visitor = new ServerPlayer(target, host.level(), profile, ClientInformation.createDefault());
+        start = host.blockPosition();
+        standVisitor(start.south(3));
+        target.getPlayerList().placeNewPlayer(link, visitor, CommonListenerCookie.createInitial(profile, false));
+        visitor.connection.handleAcceptPlayerLoad(new ServerboundPlayerLoadedPacket());
+        standVisitor(start.south(3));
+        standBot(start.east(2));
+        for (var player : List.of(host, visitor, bot)) player.getFoodData().setFoodLevel(14);
+        bot.getInventory().setItem(14, new ItemStack(Items.STONE, 7));
+        var original = bot.connection;
+        until("wait out spawn immunity", () -> {
+            // The embedded visitor has no network tick or incoming movement packets.
+            visitor.doTick();
+            return age >= 80;
+        });
+        then("verify stationary fixtures", () -> {
+            log("host=" + host.position() + " bot=" + bot.position() + " visitor=" + visitor.position()
+                    + " visitor ticks=" + visitor.tickCount);
+            check(host.blockPosition().equals(start) && bot.blockPosition().equals(start.east(2))
+                    && visitor.blockPosition().equals(start.south(3)), "unexpected spawn movement");
+        });
+        then("/minebot follow Nova", () -> outbound = "follow Nova");
+        until("following", () -> replies.contains("running follow"));
+        then("visible bystander hit", () -> {
+            check(visitor.distanceToSqr(bot) <= 36 && bot.hasLineOfSight(visitor), "visitor out of sight");
+            link.inbox.setLength(0);
+            replies = "";
+            hit(visitor, 1);
+        });
+        until("separate bystander hit", () -> age >= 65);
+        for (int i = 1; i <= 5; i++) {
+            if (i > 1) until("space hits", () -> age >= 89);
+            then("owner hit " + i, () -> hit(host, 1));
+        }
+        until("drain human injury messages", () -> age >= 20);
+        then("five hits, zero notifications", () -> {
+            check(replies.isBlank() && link.inbox.isEmpty(), "human damage broadcast owner=" + replies
+                    + " visitor=" + link.inbox);
+            check(host.getHealth() == 15 && visitor.getHealth() == 19 && bot.getHealth() == 20, "damage crossed players");
+            moveHost(Vec3.atBottomCenterOf(start.east(10)));
+        });
+        until("follow without reissuing", () -> {
+            check(age <= 160, "no approach host=" + host.position() + " bot=" + bot.position());
+            return host.blockPosition().equals(start.east(10)) && bot.distanceToSqr(host) < 25 && bot.onGround();
+        });
+        then("/minebot status Nova", () -> {
+            check(replies.isBlank(), "late human damage message " + replies);
+            standVisitor(bot.blockPosition().south(3));
+            outbound = "status Nova";
+        });
+        until("continuous follow", () -> replies.contains("Following") && replies.contains("HP 20/20"));
+        then("Nova hurt", () -> {
+            check(visitor.distanceToSqr(bot) <= 36 && bot.hasLineOfSight(visitor), "visitor lost sight");
+            replies = "";
+            hit(bot, 6);
+        });
+        until("first personal notice", () -> age >= 20);
+        then("repeat ordinary injury", () -> {
+            checkNotices(14);
+            hit(bot, 1);
+        });
+        until("within same 60-tick window", () -> age >= 20);
+        then("low health escalation", () -> {
+            checkNotices(14);
+            hit(bot, 7);
+        });
+        until("immediate low health", () -> age >= 10);
+        then("one escalation", () -> checkNotices(14, 6));
+        until("past debounce window", () -> age >= 65);
+        then("no duplicate or public notice", () -> {
+            checkNotices(14, 6);
+            check(link.inbox.isEmpty(), "private notice leaked to visitor " + link.inbox);
+            check(bot.connection == original && bot.getHealth() == 6 && host.getHealth() == 15
+                    && visitor.getHealth() == 19 && bot.getFoodData().getFoodLevel() == 14
+                    && bot.getInventory().getItem(14).is(Items.STONE) && bot.getInventory().countItem(Items.STONE) == 7
+                    && host.getInventory().isEmpty() && visitor.getInventory().isEmpty(), "unexpected player state");
+            visitor.connection.onDisconnect(new DisconnectionDetails(Component.literal("Visitor left")));
+            link.channel.finishAndReleaseAll();
+            visitor = null;
+        });
+    }
+
+    private void checkNotices(int... health) {
+        var lines = replies.lines().filter(s -> !s.isBlank()).toList();
+        check(lines.size() == health.length, "incorrect notification count " + lines);
+        for (int i = 0; i < health.length; i++)
+            check(lines.get(i).contains("Nova") && lines.get(i).contains("HP " + health[i] + "/20")
+                    && !lines.get(i).contains("MB-"), "wrong injury notice " + lines);
     }
 
     private void moveHost(Vec3 feet) {

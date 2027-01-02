@@ -350,6 +350,19 @@ public final class AgentWorldTest {
             idle();
             test.assertTrue(slot.outcome().state() == State.CANCELLED, "Restored a replaced target");
             mine();
+            interject("Can we continue?");
+            GameTestApi.resetDamageTimers(owner.player);
+            owner.literals.clear();
+            test.assertTrue(owner.player.hurtServer(level, owner.player.damageSources().generic(), 1),
+                    "Owner damage fixture failed");
+            test.assertTrue(!slot.isCurrent(mining) && manager.agents().status(ID).isEmpty()
+                    && owner.literals.size() == 1 && owner.literals.getFirst().contains("stopped"),
+                    "Injury left a pending decision or lost the private receipt " + owner.literals);
+            pending.complete(decode(HOLD));
+        }).thenExecuteAfter(3, () -> {
+            idle();
+            test.assertTrue(level.getBlockState(ore).is(Blocks.IRON_ORE), "Late decision restarted mining");
+            mine();
             interject("Anyone nearby?");
             test.assertTrue(pending.completeExceptionally(new IllegalStateException()), "No pending decision");
         }).thenExecuteAfter(2, () -> {

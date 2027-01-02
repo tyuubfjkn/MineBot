@@ -11,6 +11,7 @@ import dev.minebot.bot.BotRegistry.Binding;
 import dev.minebot.carpet.ActionDriver;
 import dev.minebot.carpet.CarpetBody;
 import dev.minebot.display.OverheadStatus;
+import dev.minebot.display.StatusText;
 import dev.minebot.metrics.RunStats;
 import dev.minebot.model.ModelClient;
 import dev.minebot.model.PendingRequests;
@@ -125,6 +126,8 @@ public final class SessionManager {
         ServerPlayer owner;
         OwnerState ownerState = OwnerState.ACTIVE;
         boolean reportedSeparation;
+        boolean reportedDeath;
+        boolean reportedLowHealth;
         final Needs needs = new Needs(() -> System.nanoTime() / 1_000_000);
         Needs.Notice notice = Needs.Notice.NONE;
         State state = State.JOINING;
@@ -359,6 +362,19 @@ public final class SessionManager {
     public void onDeath(ServerPlayer player) {
         requireThread();
         respawns.onDeath(player);
+        // The death hook has already revoked body(id). Use the exact dying restore,
+        // before Carpet resets its health and queues the old connection's removal.
+        var restore = SurvivalRestore.dying(player);
+        if (restore == null) return;
+        var id = restore.binding().id();
+        var session = sessions.get(id);
+        if (session == null || session.restore != restore || session.player != player
+                || session.reportedDeath || session.state != State.ONLINE
+                || !session.attempt.owns(player) || !authorized(session)) return;
+        session.reportedDeath = true;
+        var name = registry().displayName(session.binding.owner(), id);
+        var dead = new Vitals(0, player.getMaxHealth(), player.getFoodData().getFoodLevel());
+        session.owner.sendSystemMessage(Component.literal(name + " died. " + StatusText.health(dead) + "."));
     }
 
     private boolean currentHost(ServerPlayer player) {
@@ -490,12 +506,14 @@ public final class SessionManager {
 
     public void onDamage(ServerPlayer player) {
         requireThread();
+        if (!player.isAlive()) return;
         for (var session : List.copyOf(sessions.values())) {
+            if (session.player != player && session.owner != player) continue;
             var id = session.binding.id();
-            if (body(id).isPresent()) {
-                if (session.player == player || session.owner == player) agents.event(id, Event.DAMAGED);
-                guard.damage(id, player);
-            }
+            if (sessions.get(id) != session || body(id).isEmpty()) continue;
+            if (session.player == player) session.reportedLowHealth = Vitals.read(player).lowHealth();
+            agents.event(id, Event.DAMAGED);
+            guard.damage(id, player);
         }
     }
 
@@ -572,6 +590,11 @@ public final class SessionManager {
                 .ifPresent(message -> session.owner.sendSystemMessage(Component.literal(message)));
         var all = Needs.observe(session.player, Vitals.read(session.player), gaps);
         var requests = session.needs.requests(all);
+        // Needs must still observe the rising edge, including simultaneous supply shortages.
+        if (session.reportedLowHealth) {
+            requests.remove(Needs.Kind.HEALTH);
+            session.reportedLowHealth = false;
+        }
         boolean ready = pause.isPresent() && gaps.isEmpty();
         session.notice = Needs.notice(all, pause.isPresent(), ready);
         boolean notify = pause.isPresent() && pause.get().notifyReady(gaps, requests);

@@ -120,7 +120,8 @@ public final class ThornsTest {
         owner.literals.clear();
         if (reflected(test, visitor, bot)) failures.add("equipped body reflected damage to visitor");
         test.assertTrue(!slot.isCurrent(ticket) && slot.plan().isEmpty(), "Injury did not interrupt work");
-        if (owner.literals.size() != 1 || !owner.literals.getFirst().contains("I'm in danger"))
+        if (owner.literals.size() != 1 || !owner.literals.getFirst().contains("HP 19.8/20")
+                || !owner.literals.getFirst().contains("stopped"))
             failures.add("expected one body injury warning " + owner.literals);
         manager.stop(owner.player.getUUID(), ID);
         var stopped = slot.outcome();
@@ -129,11 +130,15 @@ public final class ThornsTest {
         test.assertTrue(slot.held() && slot.outcome().equals(stopped), "Stop lost");
 
         test.assertTrue(reflected(test, owner.player, visitor), "Ordinary Thorns stopped working");
+        owner.literals.clear();
         test.assertTrue(hurt(test, visitor, neutral.damageSources().thorns(neutral)), "Unbound fake blocked");
         test.assertTrue(hurt(test, neutral, thorns), "Fake victim protected");
         var detached = EntityPlayerMPFake.respawnFake(test.getLevel().getServer(), test.getLevel(),
                 bot.getGameProfile(), ClientInformation.createDefault());
         test.assertTrue(hurt(test, visitor, bot.damageSources().thorns(detached)), "Matched a stale body by UUID");
+        manager.onDamage(detached);
+        if (!owner.literals.isEmpty() || manager.watch().capture(owner.player, ID).bodyHits() != 1)
+            failures.add("unrelated fake or visitor attributed to managed body " + owner.literals);
         var mob = test.spawnWithNoFreeWill(GameTestApi.cow(), 2, 1, 3);
         float hp = mob.getHealth();
         mob.hurtServer(bot.level(), thorns, 2);
