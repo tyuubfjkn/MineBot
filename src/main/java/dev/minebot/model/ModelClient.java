@@ -2,14 +2,19 @@ package dev.minebot.model;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 import dev.minebot.metrics.RunStats;
 import dev.minebot.protocol.ChatReply;
 import dev.minebot.protocol.ProviderPair;
+import dev.minebot.protocol.StrictJson;
 import java.io.IOException;
+import java.io.StringReader;
 import java.net.http.*;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.*;
@@ -49,7 +54,7 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
                 case TIMEOUT -> "The provider timed out.";
                 case CONNECTION, TEMPORARY -> "Cannot reach the provider.";
                 case RESPONSE -> "Invalid response format or unauthorized plan.";
-                case CAPACITY -> "The group summary is too large. Select fewer companions.";
+                case CAPACITY -> "Current instructions and group progress exceed the model context. Shorten the task or select fewer companions.";
                 case BUSY -> "Model busy. Try again shortly.";
                 default -> "AI unavailable. Check the model settings.";
             };
@@ -62,8 +67,12 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
     private static final String INSTRUCTIONS = instructions("legacy-intent-en.txt");
     private static final String AGENT = instructions("intent-en.txt");
     private static final String SUCCESS = "Last request succeeded";
+    private static final int ERROR_BYTES = 8192;
+    private static final int ERROR_WAIT_MS = 500;
     private final ProviderConfig.Policy policy;
     private final ProviderPair provider;
+    private final String contextKey;
+    private volatile int contextCapacity;
     private final UUID revision = UUID.randomUUID();
     private final String previous;
     private final HttpClient http;
@@ -163,11 +172,26 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
         this.previous = previous;
         this.policy = policy;
         this.provider = provider;
+        this.contextKey = provider == null ? "" : endpointKey(provider);
+        this.contextCapacity = provider == null ? 65536 : ContextBudget.declared(provider.model);
         this.http = http;
         this.budget = budget;
         this.millis = millis;
         status = provider == null ? "Not configured" : provider.verified ? SUCCESS : "Configured, unverified";
     }
+
+    private static String endpointKey(ProviderPair provider) {
+        try {
+            var digest = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(digest.digest(provider.endpoint().toString().getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new IllegalStateException("SHA-256 unavailable.");
+        }
+    }
+
+    @Override public String contextKey() { return contextKey; }
+    @Override public int contextCapacity() { return contextCapacity; }
+    @Override public boolean sensitive(String text) { return provider != null && provider.containsCredential(text); }
 
     /** Integrated setup only. Never contains a provider, client, or credential. */
     public record Settings(String endpoint, String model, int limit, int used, String previous, UUID revision) {}
@@ -332,10 +356,12 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
         AgentDecision decision;
         final Result result = new Result(stats);
         final AtomicInteger statusCode = new AtomicInteger();
-        final LimitedBody body = new LimitedBody();
+        final LimitedBody body = new LimitedBody(ChatReply.MAX_BYTES);
+        final CompletableFuture<Void> errorHeaders = new CompletableFuture<>();
         Attempt next; // Guarded by ModelClient.this.
         CompletableFuture<HttpResponse<byte[]>> transport;
         long started;
+        int window;
 
         Attempt(UUID owner, UUID requestId, IntentInput input) {
             this(owner, requestId, input, null);
@@ -353,7 +379,8 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
             Failure failure = null;
             try {
                 if (result.cancelled() || closed) return;
-                var request = request(input, summary);
+                window = summary == null ? contextCapacity : Math.min(summary.contextLimit(), contextCapacity);
+                var request = request(input, summary, window);
                 if (!budget.dispatch(owner, requestId, this::claim, () -> send(request))) throw new Failure(Kind.BUDGET);
                 reply = await();
             } catch (Failure rejected) {
@@ -385,6 +412,10 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
             transport = http.<byte[]>sendAsync(request, info -> {
                 statusCode.set(info.statusCode());
                 if (info.statusCode() == 200) return body;
+                if (summary != null && (info.statusCode() == 400 || info.statusCode() == 422)) {
+                    errorHeaders.complete(null);
+                    return new LimitedBody(ERROR_BYTES);
+                }
                 return HttpResponse.BodySubscribers.mapping(HttpResponse.BodySubscribers.ofInputStream(), stream -> {
                     try { stream.close(); } catch (IOException ignored) {}
                     return new byte[0];
@@ -396,9 +427,17 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
         private String await() {
             try {
                 long remaining = policy.responseMs() - (millis.getAsLong() - started);
-                CompletableFuture.anyOf(transport, result).get(remaining, TimeUnit.MILLISECONDS);
+                CompletableFuture.anyOf(transport, result, errorHeaders).get(remaining, TimeUnit.MILLISECONDS);
+                // An error response cannot occupy a worker for the full successful-answer timeout.
+                if (errorHeaders.isDone() && !transport.isDone()) {
+                    remaining = policy.responseMs() - (millis.getAsLong() - started);
+                    CompletableFuture.anyOf(transport, result).get(Math.min(remaining, ERROR_WAIT_MS), TimeUnit.MILLISECONDS);
+                }
                 var response = transport.getNow(null);
                 if (response == null) throw new Failure(Kind.CLOSED);
+                if (summary != null && (response.statusCode() == 413
+                        || errorHeaders.isDone() && contextError(response.body())))
+                    throw new Failure(Kind.CAPACITY, "Provider rejected the context size. No automatic retry.");
                 if (response.statusCode() != 200) throw httpError(response.statusCode());
                 var text = decode(response.body());
                 if (summary != null) {
@@ -433,6 +472,9 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
         if (closed) return;
         if (attempt.next != null && !attempt.next.result.cancelled()) start(attempt.next);
         if (attempt.result.cancelled()) return;
+        // Only accepted, dispatched errors count. Concurrent responses can never raise this client's cap.
+        if (failure != null && failure.kind() == Kind.CAPACITY && attempt.statusCode.get() != 0)
+            contextCapacity = Math.min(contextCapacity, Math.max(1024, attempt.window / 2));
         if (failure == null) status = SUCCESS;
         else if (failure.kind() != Kind.BUDGET) status = reason(attempt, failure);
     }
@@ -440,6 +482,7 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
     private static String reason(Attempt attempt, Failure failure) {
         if (attempt.input == null && !failure.detail.isEmpty()) return failure.explanation();
         return switch (failure.kind()) {
+            case CAPACITY -> failure.explanation();
             case AUTHENTICATION -> "Authentication failed";
             case RATE_LIMITED -> "Rate limited";
             case RESPONSE -> attempt.input == null && attempt.statusCode.get() == 200
@@ -450,17 +493,17 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
         };
     }
 
-    private HttpRequest request(IntentInput input, WorldSummary summary) {
+    private HttpRequest request(IntentInput input, WorldSummary summary, int window) {
         var messages = new JsonArray();
         if (summary != null) {
             if (provider.containsCredential(summary.goal()) || provider.containsCredential(summary.question())
                     || summary.corrections().stream().anyMatch(provider::containsCredential)
+                    || summary.notes().stream().anyMatch(provider::containsCredential)
                     || summary.history().stream().anyMatch(turn -> provider.containsCredential(turn.player())
                             || provider.containsCredential(turn.answer()))
                     || summary.actors().values().stream().anyMatch(role -> provider.containsCredential(role.activeGoal())))
                 throw new Failure(Kind.DENIED);
-            var json = summary.json();
-            if (json.getBytes(StandardCharsets.UTF_8).length > 32_768) throw new Failure(Kind.CAPACITY);
+            var json = ContextBudget.fit(AGENT, summary, window, policy.tokens());
             messages.add(message("system", AGENT));
             messages.add(message("user", json));
         } else if (input == null) {
@@ -473,8 +516,10 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
         var body = ProviderPair.chatBody(provider.endpoint(), provider.model,
                 input == null && summary == null ? 32 : policy.tokens());
         body.add("messages", messages);
+        byte[] wire = body.toString().getBytes(StandardCharsets.UTF_8);
+        if (wire.length > 512 * 1024) throw new Failure(Kind.CAPACITY);
         return provider.request().timeout(Duration.ofMillis(policy.responseMs()))
-                .POST(HttpRequest.BodyPublishers.ofString(body.toString())).build();
+                .POST(HttpRequest.BodyPublishers.ofByteArray(wire)).build();
     }
 
     private static JsonObject message(String role, String content) {
@@ -489,8 +534,10 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
     private static final class LimitedBody implements HttpResponse.BodySubscriber<byte[]> {
         private final HttpResponse.BodySubscriber<byte[]> bytes = HttpResponse.BodySubscribers.ofByteArray();
         private Flow.Subscription upstream;
-        private int remaining = ChatReply.MAX_BYTES;
+        private int remaining;
         private volatile boolean oversized;
+
+        LimitedBody(int limit) { remaining = limit; }
 
         @Override public CompletionStage<byte[]> getBody() { return bytes.getBody(); }
         @Override public void onSubscribe(Flow.Subscription subscription) {
@@ -512,6 +559,29 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
         }
         @Override public void onError(Throwable failure) { if (!oversized) bytes.onError(failure); }
         @Override public void onComplete() { if (!oversized) bytes.onComplete(); }
+    }
+
+    /** Match only a bounded, complete structured error. Never store or report provider text. */
+    private static boolean contextError(byte[] bytes) {
+        if (bytes.length == 0 || bytes.length > ERROR_BYTES) return false;
+        try {
+            String json = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+            var doc = StrictJson.readObject(new StringReader(json));
+            if (!(doc.get("error") instanceof JsonObject error)) return false;
+            for (String key : List.of("code", "type")) {
+                if (error.get(key) instanceof JsonPrimitive code && code.isString()
+                        && Set.of("context_length_exceeded", "context_window_exceeded", "max_context_length_exceeded",
+                                "context_too_long", "input_too_long").contains(code.getAsString().toLowerCase(Locale.ROOT)))
+                    return true;
+            }
+            if (!(error.get("message") instanceof JsonPrimitive message) || !message.isString())
+                return false;
+            String text = message.getAsString().toLowerCase(Locale.ROOT);
+            return text.contains("maximum context length is ") || text.contains("exceeds the context window")
+                    || text.contains("context length exceeded") || text.contains("context window exceeded");
+        } catch (IOException | RuntimeException invalid) {
+            return false;
+        }
     }
 
     private static Failure httpError(int code) {

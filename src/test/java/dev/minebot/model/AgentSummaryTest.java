@@ -22,6 +22,29 @@ class AgentSummaryTest {
                 List.of("started", "step_complete", "damaged", "blocked", "paused"), WorkLimits.parse(goal));
     }
 
+    @Test void recentContextKeepsWholeUtterancesAndFiltersSensitiveUpdates() {
+        String longText = "矿洞入口🪨".repeat(50) + "在河对面";
+        var turns = new ArrayList<WorldSummary.Exchange>();
+        for (int i = 0; i < 12; i++) turns.add(new WorldSummary.Exchange(i + " " + longText, longText));
+        var suspended = new WorldSummary.Role(actor(true).actor(), "mine_iron", "running", 1, 0, 1, 0, 2,
+                "avoid https://private.invalid");
+        var snapshot = new WorldSummary("继续吗？", List.of("接着说", "小心 -12, 63, 29"), "入口在哪？",
+                Map.of("b1", suspended), List.of(), List.of(), WorkLimits.NONE, turns, "question");
+        turns.clear();
+        assertEquals(12, snapshot.history().size());
+        assertEquals(longText, snapshot.history().getLast().answer());
+        assertEquals(List.of("接着说", "[redacted]"), snapshot.corrections());
+        assertEquals("[redacted]", suspended.activeGoal());
+        for (String sensitive : List.of("https://private.invalid", UUID.randomUUID().toString(), "/op me",
+                "坐标 -12，63，29", "x=-12 y=63 z=29", "home X 12 Y 64 Z -37", "玩家名=Alice",
+                "username: Carl", "player ID: Bob", "username Carl", "玩家 ID Alice",
+                "IP 192.168.0.1", "private.invalid/path", "me@example.invalid", "＿".repeat(25)))
+            assertEquals("[redacted]", WorldSummary.Exchange.context(longText + " " + sensitive));
+        assertEquals("exactly 2", WorldSummary.Exchange.context("exactly 2"));
+        String whole = "石".repeat(4096);
+        assertEquals(whole, WorldSummary.Exchange.context(whole));
+    }
+
     @Test void groupCompressionRetainsEveryRoleAndOnlyBoundedResults() {
         var actors = new LinkedHashMap<String, WorldSummary.Role>();
         for (int i = 1; i <= 255; i++) actors.put("b" + i, actor(i != 255));

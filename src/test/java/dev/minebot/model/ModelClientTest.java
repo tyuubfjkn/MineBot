@@ -321,7 +321,7 @@ class ModelClientTest {
         return client.submit(PLAYER, UUID.randomUUID(), INPUT).toCompletableFuture();
     }
 
-    private void fails(CompletableFuture<String> result, Kind kind, boolean retryable) {
+    private void fails(CompletableFuture<?> result, Kind kind, boolean retryable) {
         var error = assertThrows(ExecutionException.class, () -> result.get(8, TimeUnit.SECONDS));
         var failure = assertInstanceOf(ModelClient.Failure.class, error.getCause());
         assertEquals(kind, failure.kind());
@@ -330,6 +330,91 @@ class ModelClientTest {
         var logged = new java.io.StringWriter();
         error.printStackTrace(new java.io.PrintWriter(logged));
         assertFalse(logged.toString().contains(CANARY));
+    }
+
+    private static WorldSummary conversation() {
+        var actor = new WorldSummary.Actor(17, 15, true, 1, 7, true, 1, 0, List.of());
+        var role = new WorldSummary.Role(actor, "mine_iron", "running", 1, 0, 1, 0, 1);
+        var history = new java.util.ArrayList<WorldSummary.Exchange>();
+        for (int i = 0; i < 60; i++)
+            history.add(new WorldSummary.Exchange(i + " " + "下一步去哪边？".repeat(80), "去河边吧。"));
+        return new WorldSummary("继续吗？", List.of(), "", Map.of("b1", role),
+                List.of(), List.of(), WorkLimits.NONE, history, "question");
+    }
+
+    @Test void capacityErrorShrinksTheNextRequestWithoutRetrying() throws Exception {
+        try (var server = new FakeEndpoint(tls); var client = local(server, 3, () -> 0)) {
+            var shot = conversation();
+            server.reply(413, CANARY, null);
+            fails(client.decide(PLAYER, UUID.randomUUID(), shot), Kind.CAPACITY, false);
+            assertEquals(1, client.used());
+            assertEquals(32768, client.contextCapacity());
+            int first = server.requests.remove().body().length();
+            assertTrue(server.requests.isEmpty());
+            server.reply(400, "{\"error\":{\"code\":\"context_length_exceeded\"}}", null);
+            fails(client.decide(PLAYER, UUID.randomUUID(), shot), Kind.CAPACITY, false);
+            assertEquals(2, client.used());
+            assertEquals(16384, client.contextCapacity());
+            assertTrue(server.requests.remove().body().length() < first);
+            server.reply(422, "{\"error\":{\"message\":\"This model's maximum context length is 8192 tokens.\"}}", null);
+            fails(client.decide(PLAYER, UUID.randomUUID(), shot), Kind.CAPACITY, false);
+            assertEquals(8192, client.contextCapacity());
+            assertEquals(3, client.used());
+            assertFalse(server.requests.remove().body().contains(CANARY));
+            assertTrue(server.requests.isEmpty());
+        }
+    }
+
+    @Test void onlyExplicitWindowSuffixesReduceAClientsInitialCeiling() throws Exception {
+        try (var server = new FakeEndpoint(tls); var client = local(server, 3, () -> 0);
+             var disabled = ModelClient.disabled()) {
+            String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(server.url().getBytes(StandardCharsets.UTF_8)));
+            assertEquals("", disabled.contextKey());
+            assertEquals(digest, client.contextKey());
+            assertTrue(client.sensitive("has " + CANARY));
+            assertFalse(disabled.sensitive(CANARY));
+            for (var entry : Map.of("demo-16K", 16384, "vendor/demo:8k", 8192, "demo_4k", 4096,
+                    "demo-128k", 65536, "demo16k", 65536, "demo-3.5k", 65536, "demo-8k-v2", 65536,
+                    "demo-2025-01-01", 65536).entrySet()) {
+                try (var next = client.replacement(PLAYER, client.settings(PLAYER), server.url(), entry.getKey()).get()) {
+                    assertEquals(entry.getValue(), next.contextCapacity(), entry.getKey());
+                    assertEquals(digest, next.contextKey());
+                }
+            }
+            assertTrue(server.requests.isEmpty());
+        }
+    }
+
+    @Test void unrelatedOversizedStalledAndCancelledErrorsCannotPoisonCapacity() throws Exception {
+        var stall = new CountDownLatch(1);
+        String context = "{\"error\":{\"code\":\"context_length_exceeded\"}}";
+        try (var server = new FakeEndpoint(tls); var client = local(server, 9, () -> 0)) {
+            var shot = conversation();
+            for (String body : List.of("context_length_exceeded", "{\"message\":\"context_length_exceeded\"}",
+                    "{\"error\":{\"code\":\"invalid_model\",\"message\":\"Bad context field\"}}",
+                    context + " ".repeat(9000), context + " extra")) {
+                server.reply(400, body, null);
+                fails(client.decide(PLAYER, UUID.randomUUID(), shot), Kind.RESPONSE, false);
+                assertEquals(65536, client.contextCapacity());
+                assertNotNull(server.requests.poll());
+            }
+            server.reply(422, context, stall);
+            fails(client.decide(PLAYER, UUID.randomUUID(), shot), Kind.RESPONSE, false);
+            assertNotNull(server.requests.poll());
+            server.reply(400, context, stall);
+            var cancelled = client.decide(PLAYER, UUID.randomUUID(), shot);
+            assertNotNull(server.requests.poll(5, TimeUnit.SECONDS));
+            assertTrue(cancelled.cancel(true));
+            stall.countDown();
+            server.reply(503, context, null);
+            fails(client.decide(PLAYER, UUID.randomUUID(), shot), Kind.TEMPORARY, false);
+            assertEquals(65536, client.contextCapacity());
+            assertEquals(8, client.used());
+            assertEquals(1, server.requests.size());
+        } finally {
+            stall.countDown();
+        }
     }
 
     @Test void noProviderAccessWithMissingOrUnsafePolicy() throws Exception {
