@@ -73,14 +73,19 @@ public final class OverheadTest {
         }
 
         Viewer(GameTestHelper test, BlockPos at, GameProfile profile) throws ReflectiveOperationException {
+            this(test, at, new ServerPlayer(test.getLevel().getServer(), test.getLevel(), profile,
+                    ClientInformation.createDefault()));
+        }
+
+        Viewer(GameTestHelper test, BlockPos at, ServerPlayer player) throws ReflectiveOperationException {
             super(PacketFlow.SERVERBOUND);
             var channel = new EmbeddedChannel();
             ((ClientConnectionInterface) (Connection) this).setChannel(channel);
             var server = test.getLevel().getServer();
-            player = new ServerPlayer(server, test.getLevel(), profile, ClientInformation.createDefault());
+            this.player = player;
             fixture = new SessionFixture(test, player);
             player.snapTo(Vec3.atBottomCenterOf(at), 0, 0);
-            server.getPlayerList().placeNewPlayer(this, player, CommonListenerCookie.createInitial(profile, false));
+            server.getPlayerList().placeNewPlayer(this, player, CommonListenerCookie.createInitial(player.getGameProfile(), false));
             player.setGameMode(GameType.SURVIVAL);
             player.connection.handleAcceptPlayerLoad(new ServerboundPlayerLoadedPacket());
             player.setOnGround(true);

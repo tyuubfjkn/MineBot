@@ -236,11 +236,12 @@ public final class MineBotCommand {
             }
             if (!OFFLINE_OK.contains(op)) {
                 var body = manager.body(id).orElse(null);
-                if (body == null || !body.isAlive()) {
+                var currentOwner = manager.owner(id).orElse(null);
+                if (body == null || !body.isAlive() || currentOwner == null) {
                     if (all) continue;
                     throw new IllegalArgumentException("Companion is offline. Use /minebot bot join <name>.");
                 }
-                if (requiresSameDimension(op) && manager.owner(id).orElseThrow().level() != body.level()) {
+                if (requiresSameDimension(op) && currentOwner.level() != body.level()) {
                     if (all) continue;
                     throw new IllegalArgumentException("Companion is in " + body.level().dimension().identifier()
                             + ". Meet in the same dimension first.");
@@ -371,7 +372,7 @@ public final class MineBotCommand {
                 new CommandMenu.ModelAccess(manager != null && manager.model().status(owner).isPresent(),
                         manager != null && manager.model().allowed(owner)),
                 id -> manager.body(id).filter(ServerPlayer::isAlive).isPresent(),
-                id -> manager.body(id).orElseThrow().level() == player.level());
+                id -> manager.body(id).filter(bot -> bot.level() == player.level()).isPresent());
     }
 
     static CompletableFuture<Suggestions> suggest(CommandSourceStack stack, SuggestionsBuilder original) {

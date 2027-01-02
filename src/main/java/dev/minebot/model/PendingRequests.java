@@ -16,7 +16,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Future;
 import java.util.function.LongSupplier;
-import net.minecraft.network.chat.Component;
 
 /** Server-thread mailbox. No callbacks from the transport retain a session, player or world. */
 public final class PendingRequests {
@@ -59,8 +58,7 @@ public final class PendingRequests {
                 return sessions.model().submit(owner, request, input);
             }
             public void tell(BotId id, String message) {
-                sessions.owner(id).ifPresent(player -> player.sendSystemMessage(Component.literal(
-                        sessions.registry().displayName(player.getUUID(), id) + " · " + message)));
+                sessions.owner(id).ifPresent(player -> sessions.notifyOwner(id, player, " · " + message));
             }
             public boolean install(Ticket ticket, List<Step> plan) { return sessions.runner().install(ticket, plan); }
         }, () -> System.nanoTime() / 1_000_000, sessions.stats());

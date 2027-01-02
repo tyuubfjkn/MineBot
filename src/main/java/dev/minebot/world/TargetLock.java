@@ -93,7 +93,7 @@ public final class TargetLock implements AutoCloseable {
     private void finishCapture() {
         positions = List.copyOf(generations.keySet());
         if (positions.isEmpty()) return;
-        var bot = sessions.body(issued.bot()).orElseThrow();
+        var bot = sessions.requireBody(issued.bot());
         if (bridge) bridgeOccupiedAtIssue = occupied(bot, 0);
         else for (var pos : positions) {
             var risk = ActionGuard.changeRisk(bot, pos, false);
@@ -134,8 +134,8 @@ public final class TargetLock implements AutoCloseable {
         copy.rayEnd = rayEnd;
         for (var position : selected) copy.generations.put(position, 0L);
         copy.finishCapture();
-        var bot = sessions.body(next.bot()).orElseThrow();
-        if (copy.obstruction(bot, sessions.owner(next.bot()).orElseThrow()) != null)
+        var bot = sessions.requireBody(next.bot());
+        if (copy.obstruction(bot, sessions.requireOwner(next.bot())) != null)
             throw new IllegalArgumentException("The original site is obstructed.");
         return copy;
     }
@@ -145,7 +145,7 @@ public final class TargetLock implements AutoCloseable {
         var task = sessions.task(issued.bot()).orElse(null);
         if (!bridge || task == null || !task.executingTarget(issued)
                 || !task.plan().getFirst().action().equals("bridge")
-                || sessions.body(issued.bot()).orElseThrow().level() != level) return false;
+                || sessions.body(issued.bot()).map(ServerPlayer::level).orElse(null) != level) return false;
         for (int i = 0; i < positions.size(); i++) {
             var pos = positions.get(i);
             long expected = i > 0 && i <= completed ? 1 : 0;
@@ -255,14 +255,15 @@ public final class TargetLock implements AutoCloseable {
         if (!issued.equals(task.pending().orElse(null))
                 && !(task.executingTarget(issued) && task.plan().getFirst().action().equals("mine_iron")))
             return false;
-        return sessions.body(issued.bot()).orElseThrow().level() == level && sessions.workZone().permits(issued.bot(), pos);
+        return sessions.body(issued.bot()).map(ServerPlayer::level).orElse(null) == level
+                && sessions.workZone().permits(issued.bot(), pos);
     }
 
     /** At an effect, also require the exact running ticket, ActionGuard.allowEffect and tool checks. */
     public boolean valid(Ticket ticket, BlockPos pos) {
         if (ticket == null || !valid(pos)) return false;
-        var task = sessions.task(issued.bot()).orElseThrow();
-        return task.executingTarget(issued) && task.isCurrent(ticket);
+        var task = sessions.task(issued.bot()).orElse(null);
+        return task != null && task.executingTarget(issued) && task.isCurrent(ticket);
     }
 
     void changed(ServerLevel source, BlockPos pos) {

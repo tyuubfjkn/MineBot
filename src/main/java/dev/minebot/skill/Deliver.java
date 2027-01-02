@@ -7,7 +7,6 @@ import dev.minebot.task.Outcome.State;
 import dev.minebot.task.TaskSlot;
 import dev.minebot.task.Ticket;
 import net.minecraft.commands.arguments.EntityAnchorArgument;
-import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 
 /** One real inventory split and survival throw per tick. No assumption about who collects it. */
@@ -29,7 +28,7 @@ public final class Deliver {
         if (slot == null || !slot.isCurrent(t) || !slot.plan().getFirst().action().equals("deliver")
                 || sessions.owner(t.bot()).orElse(null) != owner)
             return new Outcome(State.CANCELLED, "Stale delivery", 0);
-        var bot = sessions.body(t.bot()).orElseThrow();
+        var bot = sessions.requireBody(t.bot());
         if (!sessions.guard().allowHandoff(t.bot(), t))
             return finish(slot, t, owner, State.BLOCKED, "Come closer and clear the way");
         bot.lookAt(EntityAnchorArgument.Anchor.EYES, owner.position().add(0, 0.7, 0));
@@ -71,9 +70,7 @@ public final class Deliver {
     }
 
     private Outcome report(TaskSlot slot, Ticket t, ServerPlayer owner, State state, String message) {
-        if (slot.finish(t, state, message) && sessions.owner(t.bot()).orElse(null) == owner)
-            owner.sendSystemMessage(Component.literal(sessions.registry().displayName(owner.getUUID(), t.bot())
-                    + " · " + message));
+        if (slot.finish(t, state, message)) sessions.notifyOwner(t.bot(), owner, " · " + message);
         return slot.outcome();
     }
 }

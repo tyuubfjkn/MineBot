@@ -310,12 +310,14 @@ public final class BotRegistry {
         return profiles.saveAsync(b.id(), alias, skin);
     }
 
-    public synchronized String displayName(UUID owner, BotId id) {
+    public String displayName(UUID owner, BotId id) {
+        return currentName(owner, id).orElseThrow(BotRegistry::unavailable);
+    }
+
+    /** An integrated host can disconnect while an owner-only notification is being prepared. */
+    synchronized Optional<String> currentName(UUID owner, BotId id) {
         Binding b = bindings.get(id);
-        if (b == null || !b.owner().equals(owner)) throw unavailable();
-        String name = verifiedName(b);
-        if (name == null) throw unavailable();
-        return name;
+        return b == null || !b.owner().equals(owner) ? Optional.empty() : Optional.ofNullable(verifiedName(b));
     }
 
     /** Only an admitted body's exact binding may retain a display name after routing shuts down. */

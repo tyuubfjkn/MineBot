@@ -68,8 +68,8 @@ public final class WorldActions implements AgentRun.Access {
         if (!valid(owner, id)) throw invalid();
         var group = groups.computeIfAbsent(run, key -> new Group(owner));
         if (!group.owner.equals(owner) || group.actors.containsKey(id)) throw invalid();
-        var host = sessions.owner(id).orElseThrow();
-        var life = sessions.task(id).orElseThrow();
+        var host = sessions.requireOwner(id);
+        var life = sessions.requireTask(id);
         var watch = sessions.watch();
         var iron = watch.sample(host, life.sample(run), false);
         try {
@@ -112,8 +112,8 @@ public final class WorldActions implements AgentRun.Access {
     @Override public WorldSummary.Actor observe(UUID run, BotId id) {
         var group = groups.get(run);
         var actor = require(group, id);
-        var bot = sessions.body(id).orElseThrow();
-        var host = sessions.owner(id).orElseThrow();
+        var bot = sessions.requireBody(id);
+        var host = sessions.requireOwner(id);
         boolean same = host.level() == bot.level();
         int distance = same ? (int) Math.ceil(bot.distanceTo(host)) : -1;
         var danger = dangers(group, actor, id, bot);
@@ -160,7 +160,7 @@ public final class WorldActions implements AgentRun.Access {
     }
 
     @Override public AgentRun.FixedOrder suspend(BotId id) {
-        var slot = sessions.task(id).orElseThrow();
+        var slot = sessions.requireTask(id);
         var ticket = slot.active().orElse(null);
         if (ticket != null) sessions.guard().release(ticket);
         sessions.body(id).ifPresent(ActionDriver::release);
@@ -224,7 +224,7 @@ public final class WorldActions implements AgentRun.Access {
                     var selected = available.stream().filter(p -> !sites.contains(p))
                             .limit(step.count() + (bridge ? 1 : 0)).toList();
                     if (selected.size() != step.count() + (bridge ? 1 : 0)) return false;
-                    var bot = sessions.body(id).orElseThrow();
+                    var bot = sessions.requireBody(id);
                     if (ActionGuard.visibleHostile(bot)) return false;
                     if (!sessions.reservations().canReplace(bot.level().dimension(), selected, replacing)) return false;
                     var target = sessions.watch().bind(original, ticket, selected, mined, placed);
@@ -284,7 +284,8 @@ public final class WorldActions implements AgentRun.Access {
                 var id = item.getKey();
                 var actor = item.getValue();
                 if (!valid(group.owner, id) || sessions.task(id).orElse(null) != actor.life) continue;
-                var bot = sessions.body(id).orElseThrow();
+                var bot = sessions.body(id).orElse(null);
+                if (bot == null) continue;
                 var current = dangers(group, actor, id, bot);
                 for (var event : current) if (!actor.last.contains(event)) sessions.agents().event(id, event);
                 actor.last.clear();

@@ -210,7 +210,8 @@ public final class WorldWatch {
                 || sessions.watch() != this
                 || sessions.owner(pending.bot()).orElse(null) != owner
                 || MineBot.sessions(owner.level().getServer()).orElse(null) != sessions) return Optional.empty();
-        var task = sessions.task(pending.bot()).orElseThrow();
+        var task = sessions.task(pending.bot()).orElse(null);
+        if (task == null) return Optional.empty();
         var lock = new TargetLock(sessions, pending, owner.level());
         if (!task.trackTarget(pending, lock::close)) return Optional.empty();
         // A stop or replacement during the sample must also retire this lock.
@@ -229,7 +230,7 @@ public final class WorldWatch {
         if (key.revision() >= 0 || targets.containsKey(key) || sessions.owner(key.bot()).orElse(null) != owner)
             throw new IllegalArgumentException("Invalid observation.");
         var sample = new TargetLock(sessions, key, owner.level());
-        var bot = sessions.body(key.bot()).orElseThrow();
+        var bot = sessions.requireBody(key.bot());
         if (!together(bot, owner)) return sample;
         targets.put(key, sample);
         try {
@@ -246,7 +247,7 @@ public final class WorldWatch {
     public TargetLock bind(TargetLock original, Ticket candidate, List<BlockPos> selected,
                            java.util.Set<BlockPos> mined, int placed) {
         var copy = original.bind(candidate, selected, mined, placed);
-        var slot = sessions.task(candidate.bot()).orElseThrow();
+        var slot = sessions.requireTask(candidate.bot());
         if (targets.containsKey(candidate) || !slot.trackTarget(candidate, copy::close))
             throw new IllegalArgumentException("Expired observation.");
         targets.put(candidate, copy);
@@ -284,8 +285,8 @@ public final class WorldWatch {
     }
 
     public Observation capture(ServerPlayer owner, BotId id, BlockPos goal) {
-        if (sessions.owner(id).orElseThrow() != owner) throw new IllegalArgumentException("Wrong owner");
-        var body = sessions.body(id).orElseThrow();
+        if (sessions.requireOwner(id) != owner) throw new IllegalArgumentException("Wrong owner");
+        var body = sessions.requireBody(id);
         if (!together(body, owner)) throw new IllegalStateException("Companion unavailable");
         var history = histories.computeIfAbsent(id, ignored -> new History());
         history.refresh(body, goal);

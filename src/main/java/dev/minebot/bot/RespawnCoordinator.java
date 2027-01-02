@@ -103,7 +103,7 @@ public final class RespawnCoordinator {
 
     RespawnCoordinator(MinecraftServer server, Path world, Snapshot initial, Executor io,
                        Map<BotId, CompletableFuture<Void>> pending, Predicate<Binding> usable,
-                       BiConsumer<UUID, BotId> join, Predicate<BotId> offline, Function<Binding, String> display) {
+                       BiConsumer<UUID, BotId> join, Predicate<BotId> offline, Function<Binding, Optional<String>> display) {
         this(world, initial, io, pending, new Access(b -> {
             var owner = server.getPlayerList().getPlayer(b.owner());
             return owner != null && !CarpetBody.fake(owner) && owner.isAlive() && !owner.isRemoved()
@@ -113,7 +113,7 @@ public final class RespawnCoordinator {
         }, usable, join, offline, (b, text) -> {
             var owner = server.getPlayerList().getPlayer(b.owner());
             if (owner != null && usable.test(b))
-                owner.sendSystemMessage(Component.literal(display.apply(b) + " · " + text));
+                display.apply(b).ifPresent(name -> owner.sendSystemMessage(Component.literal(name + " · " + text)));
         }, server::isHardcore));
     }
 

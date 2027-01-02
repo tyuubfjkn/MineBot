@@ -51,8 +51,8 @@ public final class MineIron {
         if (slot == null || !slot.isCurrent(t) || !slot.plan().getFirst().action().equals("mine_iron")
                 || limit < 1 || limit > 8 || limit != slot.plan().getFirst().count())
             return new Outcome(State.CANCELLED, "stale mining request", 0);
-        var bot = sessions.body(t.bot()).orElseThrow();
-        var owner = sessions.owner(t.bot()).orElseThrow();
+        var bot = sessions.requireBody(t.bot());
+        var owner = sessions.requireOwner(t.bot());
         int done = slot.outcome().completed();
         if (!sessions.guard().allowRemaining(t, target, done)) return slot.outcome();
         if (pickup != null) {
@@ -113,8 +113,7 @@ public final class MineIron {
             pickup = landing(bot, pos);
             if (pickup == null && !warned && slot.isCurrent(t)) {
                 warned = true;
-                owner.sendSystemMessage(Component.literal(sessions.registry().displayName(owner.getUUID(), t.bot())
-                        + " · No safe footing at the ore. I'm keeping inventory space for the drops."));
+                sessions.notifyOwner(t.bot(), owner, " · No safe footing at the ore. I'm keeping inventory space for the drops.");
             }
         } else if (slot.isCurrent(t)) {
             if (driver.inProgress()) slot.action(t);
@@ -175,9 +174,7 @@ public final class MineIron {
     }
 
     private void tell(Ticket t, ServerPlayer owner, String message) {
-        if (owner != null && sessions.owner(t.bot()).orElse(null) == owner)
-            owner.sendSystemMessage(Component.literal(sessions.registry().displayName(owner.getUUID(), t.bot())
-                    + " · " + message));
+        sessions.notifyOwner(t.bot(), owner, " · " + message);
     }
 
     private static boolean clear(ServerPlayer bot, Vec3 eye, BlockPos pos) {

@@ -116,8 +116,9 @@ public final class ActionGuard {
     }
 
     private void warn(BotId id, ServerPlayer victim, String danger, boolean hit) {
-        var bot = sessions.body(id).orElseThrow();
-        var owner = sessions.owner(id).orElseThrow();
+        var bot = sessions.body(id).orElse(null);
+        var owner = sessions.owner(id).orElse(null);
+        if (bot == null || owner == null) return;
         boolean self = victim == bot;
         boolean notify = false;
         if (danger != null) {
@@ -130,7 +131,8 @@ public final class ActionGuard {
             return;
         }
 
-        var slot = sessions.task(id).orElseThrow();
+        var slot = sessions.task(id).orElse(null);
+        if (slot == null) return;
         boolean keepFollowing = slot.continuousFollow() && danger == null;
         var pending = slot.pending().orElse(null);
         String health = self && hit ? injury(id, bot) : "";
@@ -160,9 +162,7 @@ public final class ActionGuard {
             if (health.isEmpty()) return;
             message = " was hurt.";
         }
-        if (sessions.owner(id).orElse(null) != owner || sessions.body(id).orElse(null) != bot) return;
-        var name = sessions.registry().displayName(owner.getUUID(), id);
-        owner.sendSystemMessage(Component.literal(name + message + health + progress));
+        if (sessions.body(id).orElse(null) == bot) sessions.notifyOwner(id, owner, message + health + progress);
     }
 
     public void damage(BotId id, ServerPlayer player) {
@@ -188,9 +188,9 @@ public final class ActionGuard {
             // Releasing use or digging can invoke game callbacks that retire the task.
             if (!task.isCurrent(ticket)) return false;
         }
-        var bot = sessions.body(id).orElseThrow();
-        var owner = sessions.owner(id).orElseThrow();
-        if (stopUnsafeWork(id, bot)) return false;
+        var bot = sessions.body(id).orElse(null);
+        var owner = sessions.owner(id).orElse(null);
+        if (bot == null || owner == null || stopUnsafeWork(id, bot)) return false;
         if (escapes.remove(id) != null) ActionDriver.release(bot);
         if (!task.isCurrent(ticket)) return false;
         if (!WorldWatch.together(bot, owner)) {
@@ -214,7 +214,7 @@ public final class ActionGuard {
             } else refuse(id, decision);
             return false;
         }
-        if (!task.isCurrent(ticket)) return false;
+        if (!task.isCurrent(ticket) || sessions.task(id).orElse(null) != task) return false;
         held.put(id, new Intent(ticket, pos.immutable(), action, bot.tickCount, null));
         return true;
     }
@@ -224,11 +224,13 @@ public final class ActionGuard {
         var id = ticket.bot();
         var slot = sessions.task(id).orElse(null);
         if (slot == null || !slot.isCurrent(ticket) || !slot.plan().getFirst().action().equals("bridge")) return false;
-        var bot = sessions.body(id).orElseThrow();
-        var owner = sessions.owner(id).orElseThrow();
+        var bot = sessions.body(id).orElse(null);
+        var owner = sessions.owner(id).orElse(null);
+        if (bot == null || owner == null) return false;
         if (stopUnsafeWork(id, bot) || !safeToResume(id) || !contact(bot, floor) || !segmentSafe.getAsBoolean()) return false;
         var view = Observation.local(bot.position(), owner.position(), "", Set.of(), null);
-        if (!LawPolicy.decide(view, new Step("move", "", 0), slot.isCurrent(ticket), slot.held()).allowed())
+        if (!LawPolicy.decide(view, new Step("move", "", 0), slot.isCurrent(ticket), slot.held()).allowed()
+                || sessions.task(id).orElse(null) != slot)
             return false;
         held.put(id, new Intent(ticket, floor, "move", bot.tickCount, segmentSafe));
         return true;
@@ -255,10 +257,11 @@ public final class ActionGuard {
     /** Issuance uses no ticket. A throw additionally requires the exact current delivery order. */
     public boolean allowHandoff(BotId id, Ticket ticket) {
         if (!safeToResume(id)) return false;
-        var bot = sessions.body(id).orElseThrow();
-        if (visibleHostile(bot)) return false;
-        var owner = sessions.owner(id).orElseThrow();
-        var slot = sessions.task(id).orElseThrow();
+        var bot = sessions.body(id).orElse(null);
+        if (bot == null || visibleHostile(bot)) return false;
+        var owner = sessions.owner(id).orElse(null);
+        var slot = sessions.task(id).orElse(null);
+        if (owner == null || slot == null) return false;
         if (bot.distanceToSqr(owner) > 3.5 * 3.5 || !bot.onGround() || owner.isSpectator()
                 || !bot.gameMode.isSurvival() || bot.isPassenger() || bot.isSleeping()) return false;
         var corridor = bot.getBoundingBox().minmax(owner.getBoundingBox());
@@ -276,7 +279,8 @@ public final class ActionGuard {
         }
         var view = Observation.local(start, end, "", Set.of(), null);
         boolean current = ticket == null || slot.isCurrent(ticket) && slot.plan().getFirst().action().equals("deliver");
-        return LawPolicy.decide(view, new Step("deliver", "owner", 0), current, ticket != null && slot.held()).allowed();
+        return LawPolicy.decide(view, new Step("deliver", "owner", 0), current, ticket != null && slot.held()).allowed()
+                && sessions.task(id).orElse(null) == slot;
     }
 
     public boolean allowMiningSite(Ticket ticket, BlockPos pos) {
@@ -332,20 +336,22 @@ public final class ActionGuard {
 
     private boolean safeChange(Ticket ticket, BlockPos pos, String effect) {
         var id = ticket.bot();
-        var slot = sessions.task(id).orElseThrow();
-        var bot = sessions.body(id).orElseThrow();
-        var owner = sessions.owner(id).orElseThrow();
+        var slot = sessions.task(id).orElse(null);
+        var bot = sessions.body(id).orElse(null);
+        var owner = sessions.owner(id).orElse(null);
+        if (slot == null || bot == null || owner == null) return false;
         var risk = changeRisk(bot, pos, effect.equals("place"));
         var view = new Observation(bot.position(), owner.position(), 0, 0, Map.of(), risk);
         var decision = LawPolicy.decide(view, new Step(effect, "", 1), slot.isCurrent(ticket), slot.held());
-        if (decision.allowed()) return true;
+        if (decision.allowed()) return sessions.task(id).orElse(null) == slot;
         refuse(id, decision);
         return false;
     }
 
     private void refuse(BotId id, LawPolicy.Decision decision) {
-        var bot = sessions.body(id).orElseThrow();
-        var owner = sessions.owner(id).orElseThrow();
+        var bot = sessions.body(id).orElse(null);
+        var owner = sessions.owner(id).orElse(null);
+        if (bot == null || owner == null) return;
         interrupt(id, decision.reason());
         for (var uuid : decision.warn()) warnBystander(bot, owner, uuid, decision.reason());
     }
@@ -362,10 +368,12 @@ public final class ActionGuard {
 
     /** The caller retires the exact active or paused order and reports progress only to its owner. */
     public String miningHazard(BotId id, TargetLock target, int done) {
-        var bot = sessions.body(id).orElseThrow();
+        var bot = sessions.body(id).orElse(null);
+        var owner = sessions.owner(id).orElse(null);
+        if (bot == null || owner == null) return "the companion is unavailable";
         var risk = target.miningRisk(bot, done);
         if (risk == null) return null;
-        warnAffected(bot, sessions.owner(id).orElseThrow(), risk);
+        warnAffected(bot, owner, risk);
         return risk.reason();
     }
 
@@ -373,7 +381,7 @@ public final class ActionGuard {
         var slot = sessions.task(ticket.bot()).orElse(null);
         if (slot == null || !slot.isCurrent(ticket)) return false;
         var reason = miningHazard(ticket.bot(), target, done);
-        if (reason == null) return true;
+        if (reason == null) return sessions.task(ticket.bot()).orElse(null) == slot;
         if (slot.isCurrent(ticket)) interrupt(ticket.bot(), reason);
         return false;
     }
@@ -416,14 +424,15 @@ public final class ActionGuard {
         monitor(id);
         var intent = held.get(id);
         if (intent == null) return;
+        var bot = sessions.body(id).orElse(null);
+        if (bot == null) return;
         // Input may have been armed before or after the previous entity tick. Consume it at most once.
-        if (intent.action().equals("move") && sessions.body(id).orElseThrow().tickCount != intent.bodyTick()) {
-            held.remove(id, intent);
-            release(intent.ticket());
+        if (intent.action().equals("move") && bot.tickCount != intent.bodyTick()) {
+            discardInput(id, intent, bot);
             return;
         }
-        if (intent.edge() != null) checkBackstep(id, intent);
-        else if (!allow(intent.ticket(), intent.pos(), intent.action())) held.remove(id, intent);
+        if (intent.edge() != null) checkBackstep(id, intent, bot);
+        else if (!allow(intent.ticket(), intent.pos(), intent.action())) discardInput(id, intent, bot);
     }
 
     /** World edits and disconnects can occur after START_SERVER_TICK. Never extend the permit. */
@@ -436,7 +445,7 @@ public final class ActionGuard {
                     || sessions.owner(id).orElse(null) != escape.owner() || !WorldWatch.together(bot, escape.owner())
                     || slot == null || slot.held() || !slot.plan().isEmpty()
                     || bot.tickCount != escape.armedAt() + 1 || !bot.position().equals(escape.origin())
-                    || !escape.step().safe(bot)) {
+                    || !escape.step().safe(bot) || sessions.task(id).orElse(null) != slot) {
                 if (escape.body() == bot) escapes.remove(id, escape);
                 ActionDriver.release(bot);
             } else {
@@ -445,25 +454,32 @@ public final class ActionGuard {
             return;
         }
         var intent = held.get(id);
-        if (intent == null || !intent.action().equals("move")) return;
+        if (intent == null) return;
         if (sessions.body(id).orElse(null) != bot) {
             ActionDriver.release(bot);
             return;
         }
-        if (intent.edge() != null) checkBackstep(id, intent);
+        if (!intent.action().equals("move")) return;
+        if (intent.edge() != null) checkBackstep(id, intent, bot);
         else if (allow(intent.ticket(), intent.pos(), intent.action())) held.put(id, intent);
-        else held.remove(id, intent);
+        else discardInput(id, intent, bot);
     }
 
-    private void checkBackstep(BotId id, Intent intent) {
-        if (sessions.body(id).orElseThrow().isShiftKeyDown()
-                && allowBackstep(intent.ticket(), intent.pos(), intent.edge())) {
+    private void checkBackstep(BotId id, Intent intent, ServerPlayer bot) {
+        if (bot.isShiftKeyDown() && allowBackstep(intent.ticket(), intent.pos(), intent.edge())) {
             held.put(id, intent);
             return;
         }
-        held.remove(id, intent);
+        discardInput(id, intent, bot);
         if (sessions.task(id).filter(slot -> slot.isCurrent(intent.ticket())).isPresent())
             interrupt(id, "the bridge step is no longer safe");
+    }
+
+    /** A failed renewal must disarm Carpet even if ticket access vanished during the check. */
+    private void discardInput(BotId id, Intent intent, ServerPlayer bot) {
+        if (held.get(id) != intent) return;
+        held.remove(id);
+        ActionDriver.release(bot);
     }
 
     private void clear(BotId id) { held.remove(id); }
@@ -476,10 +492,10 @@ public final class ActionGuard {
     }
 
     private void monitor(BotId id) {
-        var bot = sessions.body(id).orElseThrow();
-        var owner = sessions.owner(id).orElseThrow();
-        var slot = sessions.task(id).orElseThrow();
-        if (!bot.isAlive()) return;
+        var bot = sessions.body(id).orElse(null);
+        var owner = sessions.owner(id).orElse(null);
+        var slot = sessions.task(id).orElse(null);
+        if (bot == null || owner == null || slot == null || !bot.isAlive()) return;
         if (stopUnsafeWork(id, bot)) return;
         slot.pending().ifPresent(ticket -> {
             var risk = sessions.watch().obstruction(ticket, bot, owner);
@@ -487,9 +503,7 @@ public final class ActionGuard {
                 String reason = "I stopped checking because " + risk.reason() + ". Point again.";
                 slot.reject(ticket, reason);
                 warnAffected(bot, owner, risk);
-                if (sessions.owner(id).orElse(null) == owner)
-                    owner.sendSystemMessage(Component.literal(sessions.registry().displayName(owner.getUUID(), id)
-                            + " · " + reason));
+                sessions.notifyOwner(id, owner, " · " + reason);
             }
         });
         String blockingDanger = null;
@@ -520,9 +534,8 @@ public final class ActionGuard {
             clear(id);
             slot.yieldToPlayer();
             if (sessions.owner(id).orElse(null) != owner || sessions.task(id).orElse(null) != slot) return;
-            var name = sessions.registry().displayName(owner.getUUID(), id);
-            owner.sendSystemMessage(Component.literal(name + " stopped to give way to a player facing "
-                    + blockingDanger + "." + progress));
+            sessions.notifyOwner(id, owner, " stopped to give way to a player facing "
+                    + blockingDanger + "." + progress);
         }
         if (!WorldWatch.together(bot, owner) || slot.held() || !slot.plan().isEmpty()) return;
         if (escape == null && (blockingDanger != null || LocalSafety.hot(bot, bot.getBoundingBox()))) {
@@ -538,7 +551,7 @@ public final class ActionGuard {
         if (escape == null || !escape.safe(bot)) return;
         var view = Observation.local(bot.position(), owner.position(), "", Set.of(), escape.to());
         var decision = LawPolicy.decide(view, new Step("escape", "", 0), true, slot.held());
-        if (decision.allowed()) {
+        if (decision.allowed() && sessions.task(id).orElse(null) == slot) {
             var delta = Vec3.atBottomCenterOf(decision.landing().orElseThrow()).subtract(bot.position());
             ActionDriver.sidestep(bot, delta);
             escapes.put(id, new Escape(escape, bot, owner, bot.position(), bot.tickCount));
@@ -578,13 +591,13 @@ public final class ActionGuard {
     }
 
     void interrupt(BotId id, String reason) {
-        var owner = sessions.owner(id).orElseThrow();
-        var name = sessions.registry().displayName(owner.getUUID(), id);
+        var owner = sessions.owner(id).orElse(null);
+        var slot = sessions.task(id).orElse(null);
+        if (owner == null || slot == null) return;
         var progress = sessions.runner().miningProgress(id);
         clear(id);
-        sessions.task(id).orElseThrow().interrupt(reason);
-        if (sessions.owner(id).orElse(null) == owner)
-            owner.sendSystemMessage(Component.literal(name + " stopped because " + reason + "." + progress));
+        slot.interrupt(reason);
+        sessions.notifyOwner(id, owner, " stopped because " + reason + "." + progress);
     }
 
     private static boolean support(ServerPlayer bot, BlockPos feet) {

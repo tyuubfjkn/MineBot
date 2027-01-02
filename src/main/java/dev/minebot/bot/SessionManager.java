@@ -171,7 +171,8 @@ public final class SessionManager {
     private boolean ticking;
     private final Reservations reservations = new Reservations(ticket -> {
         var slot = task(ticket.bot()).orElse(null);
-        return slot != null && slot.isCurrent(ticket) ? body(ticket.bot()).orElseThrow().level().dimension() : null;
+        return slot != null && slot.isCurrent(ticket)
+                ? body(ticket.bot()).map(player -> player.level().dimension()).orElse(null) : null;
     });
     private final WorldWatch watch = new WorldWatch(this);
     private final WorkZone workZone;
@@ -191,7 +192,7 @@ public final class SessionManager {
         this.agents = new AgentRun(actions, this::model, stats());
         this.respawns = new RespawnCoordinator(server, data.world, data.deaths, io, pending, this::isUsable,
                 (owner, id) -> admit(owner, id, true), id -> !sessions.containsKey(id),
-                b -> data.registry.displayName(b.owner(), b.id()));
+                b -> data.registry.currentName(b.owner(), b.id()));
         for (var b : data.deaths.deaths().keySet())
             if (data.registry.frozen(b.owner(), b.id())) respawns.cancel(b.id());
         this.workZone = new WorkZone(this, data.policy, id -> {
@@ -376,9 +377,9 @@ public final class SessionManager {
                 || session.reportedDeath || session.state != State.ONLINE
                 || !session.attempt.owns(player) || !authorized(session)) return;
         session.reportedDeath = true;
-        var name = registry().displayName(session.binding.owner(), id);
         var dead = new Vitals(0, player.getMaxHealth(), player.getFoodData().getFoodLevel());
-        session.owner.sendSystemMessage(Component.literal(name + " died. " + StatusText.health(dead) + "."));
+        registry().currentName(session.binding.owner(), id).ifPresent(name ->
+                session.owner.sendSystemMessage(Component.literal(name + " died. " + StatusText.health(dead) + ".")));
     }
 
     private boolean currentHost(ServerPlayer player) {
@@ -493,6 +494,22 @@ public final class SessionManager {
         return body(id).map(player -> sessions.get(id).owner);
     }
 
+    // The channel can close off-thread between two server-thread reads, before LEAVE.
+    // Commands already handle refusals. A running skill must also abort this actor's dispatch.
+    private static final class ControlLost extends IllegalArgumentException {
+        ControlLost() { super("Companion unavailable."); }
+    }
+
+    public ServerPlayer requireBody(BotId id) { return body(id).orElseThrow(ControlLost::new); }
+    public ServerPlayer requireOwner(BotId id) { return owner(id).orElseThrow(ControlLost::new); }
+    public TaskSlot requireTask(BotId id) { return task(id).orElseThrow(ControlLost::new); }
+
+    public void notifyOwner(BotId id, ServerPlayer recipient, String suffix) {
+        if (recipient == null || owner(id).orElse(null) != recipient) return;
+        registry().currentName(recipient.getUUID(), id).ifPresent(name ->
+                recipient.sendSystemMessage(Component.literal(name + suffix)));
+    }
+
     public Needs.Notice notice(BotId id) {
         requireThread();
         var session = sessions.get(id);
@@ -577,7 +594,7 @@ public final class SessionManager {
     public Optional<String> pauseReceipt(Ticket ticket, TaskSlot origin, ServerPlayer recipient, String reason) {
         var id = ticket.bot();
         if (task(id).orElse(null) != origin || owner(id).orElse(null) != recipient) return Optional.empty();
-        return Optional.of(registry().displayName(recipient.getUUID(), id) + " stopped because " + reason);
+        return registry().currentName(recipient.getUUID(), id).map(name -> name + " stopped because " + reason);
     }
 
     private void checkNeeds(Session session) {
@@ -600,7 +617,7 @@ public final class SessionManager {
         session.notice = Needs.notice(all, pause.isPresent(), ready);
         boolean notify = pause.isPresent() && pause.get().notifyReady(gaps, requests);
         if (requests.isEmpty() && !notify) return;
-        String name = registry().displayName(session.binding.owner(), id);
+        var name = registry().currentName(session.binding.owner(), id).orElseThrow(ControlLost::new);
         String prompt = notify ? "Ready. Use /minebot command resume " + name + "." : "";
         String message = (Needs.describe(requests) + " " + prompt).trim();
         session.owner.sendSystemMessage(Component.literal(name + " · " + message));
@@ -848,6 +865,7 @@ public final class SessionManager {
         var ordered = sessions.values().stream().sorted(Comparator.comparing(s -> s.binding.id().value())).toList();
         for (Session session : ordered) {
             BotId id = session.binding.id();
+            if (sessions.get(id) != session) continue;
             if (session.state == State.LEAVING && session.player != null && !session.attempt.present())
                 finish(session);
             else if (!refreshBinding(session)) leave(id);
@@ -855,27 +873,34 @@ public final class SessionManager {
                 session.attempt.tick();
                 if (session.state == State.JOINING) respawns.waitingFor(id, session.attempt.waitingReason());
             } else if (session.state == State.ONLINE && !session.restore.died() && session.ownerState == OwnerState.ACTIVE) {
-                guard.tick(id);
-                boolean separated = session.task.followPending() && session.owner.level() != session.player.level();
-                if (separated && !session.reportedSeparation) {
-                    var name = registry().displayName(session.binding.owner(), id);
-                    session.owner.sendSystemMessage(Component.literal(name + " · Waiting for you in my dimension."));
-                }
-                session.reportedSeparation = separated;
-                if (session.task.followPending() && !agents.suspended(id) && guard.safeToResume(id)) {
-                    try {
-                        runner.issue(session.binding.owner(), id, new Step("follow", "owner", 0));
-                    } catch (IllegalArgumentException refused) {
-                        // Admission rechecks the world. Retry only while the same unclaimed intent survives.
+                var origin = session.task;
+                try {
+                    guard.tick(id);
+                    if (requireTask(id) != origin) continue;
+                    boolean separated = origin.followPending() && session.owner.level() != session.player.level();
+                    if (separated && !session.reportedSeparation)
+                        notifyOwner(id, session.owner, " · Waiting for you in my dimension.");
+                    session.reportedSeparation = separated;
+                    if (origin.followPending() && !agents.suspended(id) && guard.safeToResume(id)) {
+                        try {
+                            runner.issue(session.binding.owner(), id, new Step("follow", "owner", 0));
+                        } catch (IllegalArgumentException refused) {
+                            // Admission rechecks the world. Retry only while the same unclaimed intent survives.
+                        }
                     }
+                    if (session.state == State.ONLINE && !agents.suspended(id)) {
+                        long start = System.nanoTime();
+                        runner.tick(id);
+                        stats.runner(System.nanoTime() - start);
+                        if (session.work.searching()) searches++;
+                    }
+                    if (requireTask(id) == origin) checkNeeds(session);
+                } catch (ControlLost lost) {
+                    // A reentrant death, transfer or replacement owns its own cleanup.
+                    if (sessions.get(id) == session && session.task == origin && session.state == State.ONLINE
+                            && session.ownerState == OwnerState.ACTIVE && !session.restore.died()
+                            && (!session.attempt.owns(session.player) || !authorized(session))) leave(id);
                 }
-                if (session.state == State.ONLINE && !agents.suspended(id)) {
-                    long start = System.nanoTime();
-                    runner.tick(id);
-                    stats.runner(System.nanoTime() - start);
-                    if (session.work.searching()) searches++;
-                }
-                if (session.state == State.ONLINE) checkNeeds(session);
             }
         }
         respawns.tick();

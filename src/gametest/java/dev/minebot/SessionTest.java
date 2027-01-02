@@ -221,6 +221,107 @@ public final class SessionTest {
         });
     }
 
+    /** Close the actual embedded transport just after a successful connection check, before LEAVE. */
+    private static final class DroppingOwner extends ServerPlayer {
+        final OverheadTest.Viewer viewer;
+        int remaining;
+
+        DroppingOwner(GameTestHelper test, String name, BlockPos feet) throws ReflectiveOperationException {
+            super(test.getLevel().getServer(), test.getLevel(), new GameProfile(UUID.randomUUID(), name),
+                    ClientInformation.createDefault());
+            viewer = new OverheadTest.Viewer(test, feet, this);
+        }
+
+        @Override public boolean hasDisconnected() {
+            boolean previous = super.hasDisconnected();
+            if (!previous && remaining > 0 && --remaining == 0) {
+                viewer.disconnect(Component.literal("Transport closed"));
+                disconnect();
+            }
+            return previous;
+        }
+    }
+
+    @GameTest(environment = "minebot-gametest:disconnect", maxTicks = 400)
+    public void disconnectDuringActorChecks(GameTestHelper test) throws ReflectiveOperationException {
+        var server = test.getLevel().getServer();
+        server.setUsesAuthentication(true);
+        server.setUsingWhitelist(true);
+        server.setEnforceWhitelist(true);
+        for (int x = 0; x <= 4; x++)
+            for (int z = 0; z <= 4; z++) test.setBlock(x, 0, z, Blocks.STONE);
+        var camp = test.absolutePos(new BlockPos(2, 1, 0)).immutable();
+        var owners = new DroppingOwner[5];
+        var ids = new BotId[owners.length];
+        var rows = new String[owners.length];
+        var world = server.getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
+        for (int i = 0; i < owners.length; i++) {
+            var feet = camp.south(i);
+            owners[i] = new DroppingOwner(test, "DropOwner" + i, feet.west(2));
+            ids[i] = new BotId(UUID.fromString("c011ec70-0000-4000-8000-00000000000" + i));
+            rows[i] = row(owners[i].getUUID(), world, ids[i],
+                    UUID.fromString("c011ec70-0000-8000-8000-00000000000" + i), "MB-Drop" + i, feet);
+        }
+        var loaded = CompletableFuture.supplyAsync(() -> {
+            try {
+                var config = Files.writeString(world.resolve("disconnect-test.json"),
+                        "{\"bots\":[" + String.join(",", rows) + "]}");
+                return SessionFixture.prepareSession(config, world);
+            } catch (IOException failure) {
+                throw new AssertionError(failure);
+            }
+        });
+        owners[0].viewer.fixture.whenReady(test, loaded, manager -> {
+            var sequence = test.startSequence();
+            for (int i = 0; i < owners.length; i++) {
+                int index = i;
+                sequence.thenExecute(() -> manager.join(owners[index].getUUID(), ids[index]))
+                        .thenWaitUntil(() -> test.assertTrue(manager.body(ids[index]).isPresent(), "Joining"));
+            }
+            sequence.thenExecuteAfter(3, () -> {
+                for (int i = 0; i < owners.length; i++) {
+                    var owner = owners[i];
+                    var id = ids[i];
+                    var bot = manager.body(id).orElseThrow();
+                    var slot = manager.task(id).orElseThrow();
+                    manager.runner().issue(owner.getUUID(), id, new Step("follow", "owner", 0));
+                    var ticket = slot.active().orElseThrow();
+                    var next = bot.blockPosition().east();
+                    test.assertTrue(manager.reservations().claim(ticket, next), "No fixture reservation");
+                    test.assertTrue(manager.guard().allow(ticket, next, "move"), "No fixture input");
+                    ActionDriver.walk(bot, new Vec3(1, 0, 0), 0.4f, false);
+                    bot.zza = 0.4f;
+                    // First tick checks the roster, binding, then body. Also drop directly after
+                    // a binding check, during Carpet input validation, and during a reservation lookup.
+                    owner.remaining = i == 0 ? 3 : 1;
+                    if (i == 1) {
+                        manager.guard().beforeInput(id, bot);
+                        test.assertTrue(bot.zza == 0, "Carpet could consume a stale input");
+                    } else if (i == 2) {
+                        test.assertFalse(manager.reservations().owns(ticket, next), "Stale reservation access");
+                    } else if (i == 4) {
+                        // The guard sampled a live body for a held move. Its permit renewal must fail closed.
+                        owner.remaining = 6;
+                        manager.guard().tick(id);
+                        manager.guard().beforeInput(id, bot);
+                        test.assertTrue(bot.zza == 0, "Discarded permit left Carpet input armed");
+                    }
+                    manager.tick();
+                    manager.endTick();
+                    test.assertFalse(owner.viewer.isConnected(), "Fixture connection stayed open");
+                    test.assertTrue(manager.state(id) == SessionManager.State.OFFLINE && !slot.isCurrent(ticket)
+                            && bot.zza == 0 && manager.reservations().size() == 0 && count(server, bot.getUUID()) == 0,
+                            "Disconnected actor retained work or a body");
+                }
+                var closed = manager.stopAsync().toCompletableFuture();
+                owners[0].viewer.fixture.await("Disconnect settlement", closed);
+                test.startSequence().thenWaitUntil(() -> test.assertTrue(closed.isDone(), "Stopping"))
+                        .thenExecute(() -> test.assertFalse(closed.isCompletedExceptionally(), "Missing logout evidence"))
+                        .thenSucceed();
+            });
+        });
+    }
+
     @GameTest(environment = "minebot-gametest:profile_failure", maxTicks = 400)
     public void profileFailureBetweenActorChecks(GameTestHelper test) throws ReflectiveOperationException {
         var server = test.getLevel().getServer();

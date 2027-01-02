@@ -19,7 +19,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import net.minecraft.core.BlockPos;
-import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 
 /** Server thread only. Fixed orders and resolved plans share acceptance, preparation and execution. */
@@ -268,7 +267,7 @@ public final class Runner {
                 }
                 case "deliver" -> {
                     var id = ticket.bot();
-                    if (!mines) work.apply(id).balance(sessions.body(id).orElseThrow());
+                    if (!mines) work.apply(id).balance(sessions.requireBody(id));
                     if (fixed && !sessions.guard().allowHandoff(id, null)) throw handoff();
                 }
             }
@@ -328,7 +327,7 @@ public final class Runner {
                 case "hold" -> { }
                 case "deliver" -> {
                     if (delivered || step.count() != 0 || !"owner".equals(step.target())) return false;
-                    if (!mined) work.apply(id).balance(sessions.body(id).orElseThrow());
+                    if (!mined) work.apply(id).balance(sessions.requireBody(id));
                     if (index == 0 && !sessions.guard().allowHandoff(id, null)) return false;
                     delivered = true;
                 }
@@ -368,13 +367,14 @@ public final class Runner {
 
     boolean canContinue(BotId id) {
         var job = work.apply(id);
-        var slot = sessions.task(id).orElseThrow();
+        var slot = sessions.task(id).orElse(null);
+        if (slot == null) return false;
         if (slot.pause().isPresent()) return slot.pause().orElseThrow().recheck();
         if (job.target == null || slot.plan().isEmpty()) return true;
         var step = slot.plan().getFirst();
         int done = slot.outcome().completed();
         if (step.action().equals("bridge")) return job.target.validBridge(done)
-                && Bridge.safeSite(sessions.body(id).orElseThrow(), job.target, done);
+                && sessions.body(id).filter(bot -> Bridge.safeSite(bot, job.target, done)).isPresent();
         if (step.action().equals("mine_iron")) {
             for (int i = done; i < job.target.positions().size(); i++)
                 if (!job.target.valid(job.target.positions().get(i))) return false;
@@ -428,7 +428,7 @@ public final class Runner {
             }
             if (!sessions.guard().safeToResume(id)) throw new IllegalArgumentException("We cannot work safely here.");
             if (plan.getFirst().action().equals("deliver")) {
-                job.balance(sessions.body(id).orElseThrow());
+                job.balance(sessions.requireBody(id));
                 if (!sessions.guard().allowHandoff(id, null)) throw handoff();
             }
             if (!slot.accept(ticket, plan)) throw invalid();
@@ -471,7 +471,7 @@ public final class Runner {
                 yield "Mining up to " + job.target.positions().size() + " iron ore.";
             }
             case "deliver" -> {
-                int count = job.balance(sessions.body(id).orElseThrow());
+                int count = job.balance(sessions.requireBody(id));
                 if (!sessions.guard().allowHandoff(id, t)) throw handoff();
                 slot.deliveryAmount(t, count);
                 job.delivery = new Deliver(sessions, job.drops);
@@ -495,7 +495,7 @@ public final class Runner {
     public String resume(BotId id) {
         var job = work.apply(id);
         if (job.mining != null) {
-            var slot = sessions.task(id).orElseThrow();
+            var slot = sessions.requireTask(id);
             var ticket = slot.active().orElseThrow();
             if (!job.mining.claim(ticket, job.target, slot.outcome().completed())) {
                 slot.finish(ticket, State.BLOCKED, "The ore is already reserved.");
@@ -506,12 +506,12 @@ public final class Runner {
     }
 
     public String preview(BotId id) {
-        var slot = sessions.task(id).orElseThrow();
+        var slot = sessions.requireTask(id);
         var job = work.apply(id);
         var bridge = job.bridge;
         if (bridge == null) return null;
-        var bot = sessions.body(id).orElseThrow();
-        var owner = sessions.owner(id).orElseThrow();
+        var bot = sessions.requireBody(id);
+        var owner = sessions.requireOwner(id);
         var view = Observation.local(bot.position(), owner.position(), "", Set.of(), null);
         var preview = bridge.preview(slot.active().orElseThrow(), view, slot.plan().getFirst().count());
         if (preview == null) return "Paused for cobblestone.";
@@ -535,7 +535,7 @@ public final class Runner {
         var slot = sessions.task(id).orElse(null);
         if (slot == null) return new Outcome(State.CANCELLED, "offline", 0);
         var job = work.apply(id);
-        if (job.drops != null) job.drops.verify(sessions.body(id).orElseThrow());
+        if (job.drops != null) job.drops.verify(sessions.requireBody(id));
         var ticket = slot.active().orElse(null);
         if (job.phase == Phase.IDLE || ticket == null || slot.pause().isPresent()) return slot.outcome();
         // Mining can follow a return. Do not lose a transient obstruction while the first step runs.
@@ -553,7 +553,7 @@ public final class Runner {
         if (job.bridge != null) return job.bridge.tick(ticket);
         if (!slot.isCurrent(ticket)) return slot.outcome();
         var step = slot.plan().getFirst();
-        var owner = sessions.owner(id).orElseThrow();
+        var owner = sessions.requireOwner(id);
         switch (step.action()) {
             case "follow", "retreat" -> job.movement.tick(ticket, owner, false);
             case "return", "return_to_owner" -> job.movement.tick(ticket, owner, true);
@@ -575,7 +575,6 @@ public final class Runner {
     }
 
     private void tell(BotId id, String message) {
-        sessions.owner(id).ifPresent(owner -> owner.sendSystemMessage(Component.literal(
-                sessions.registry().displayName(owner.getUUID(), id) + " · " + message)));
+        sessions.owner(id).ifPresent(owner -> sessions.notifyOwner(id, owner, " · " + message));
     }
 }

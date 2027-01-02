@@ -53,9 +53,9 @@ public final class Bridge {
     }
 
     public BridgePreview preview(Ticket t, Observation view, int length) {
-        var slot = sessions.task(t.bot()).orElseThrow();
-        var owner = sessions.owner(t.bot()).orElseThrow();
-        var bot = sessions.body(t.bot()).orElseThrow();
+        var slot = sessions.requireTask(t.bot());
+        var owner = sessions.requireOwner(t.bot());
+        var bot = sessions.requireBody(t.bot());
         boolean active = slot.active().filter(t::equals).isPresent();
         if (!active || length != line.size() - 1 || !site(t, bot)
                 || !LawPolicy.decide(view, slot.plan().getFirst(), active, slot.held()).allowed()) {
@@ -77,7 +77,7 @@ public final class Bridge {
         if (waiting == null || !waiting.owner().equals(owner) || !waiting.ticket().equals(t)) return false;
         var slot = sessions.task(t.bot()).orElse(null);
         if (slot == null || slot.active().filter(t::equals).isEmpty()) return false;
-        var bot = sessions.body(t.bot()).orElseThrow();
+        var bot = sessions.requireBody(t.bot());
         var preview = waiting;
         waiting = null;
         boolean valid = site(t, bot);
@@ -100,9 +100,9 @@ public final class Bridge {
     }
 
     public Outcome tick(Ticket t) {
-        var slot = sessions.task(t.bot()).orElseThrow();
+        var slot = sessions.requireTask(t.bot());
         if (slot.active().filter(t::equals).isEmpty()) return slot.outcome();
-        var bot = sessions.body(t.bot()).orElseThrow();
+        var bot = sessions.requireBody(t.bot());
         if (waiting != null) {
             boolean expired = waiting.expired(millis.getAsLong());
             if (expired || !site(t, bot)) {
@@ -118,7 +118,7 @@ public final class Bridge {
         if (pause(t, bot, false)) return slot.outcome();
         var floor = line.get(completed);
         if (!atEdge) {
-            var result = movement.walkTo(t, sessions.owner(t.bot()).orElseThrow(), floor.above());
+            var result = movement.walkTo(t, sessions.requireOwner(t.bot()), floor.above());
             if (!slot.isCurrent(t)) return slot.outcome();
             if (result.state() == State.BLOCKED) return end(t, State.BLOCKED, result.reason());
             if (result.state() != State.DONE || bot.getDeltaMovement().horizontalDistance() > 0.005)
@@ -165,8 +165,8 @@ public final class Bridge {
         // contact, without asking ordinary navigation to walk from an unsupported cell.
         atEdge = atEdge && stance(bot, line.get(completed));
         steps = 0;
-        var slot = sessions.task(t.bot()).orElseThrow();
-        var owner = sessions.owner(t.bot()).orElseThrow();
+        var slot = sessions.requireTask(t.bot());
+        var owner = sessions.requireOwner(t.bot());
         boolean paused = slot.pauseWithReason(t, owner.getUUID(), completed, left -> Needs.bridge(left, stock(bot)), () -> {
             if (site(t, bot)) return null;
             var cause = target.occupied(bot, completed) ? "the bridge site is occupied" : "the bridge site changed or is unsafe";
@@ -259,7 +259,6 @@ public final class Bridge {
     }
 
     private void tell(Ticket t, String message) {
-        sessions.owner(t.bot()).ifPresent(owner -> owner.sendSystemMessage(Component.literal(
-                sessions.registry().displayName(owner.getUUID(), t.bot()) + " · " + message)));
+        sessions.owner(t.bot()).ifPresent(owner -> sessions.notifyOwner(t.bot(), owner, " · " + message));
     }
 }

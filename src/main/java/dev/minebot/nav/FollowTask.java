@@ -13,7 +13,6 @@ import java.util.Map;
 import java.util.function.LongSupplier;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.DoorBlock;
@@ -73,7 +72,7 @@ public final class FollowTask {
     public Outcome tick(Ticket t, ServerPlayer owner, boolean once) {
         var slot = sessions.task(t.bot()).orElse(null);
         if (slot == null || !slot.isCurrent(t) || sessions.owner(t.bot()).orElse(null) != owner) return CANCELLED;
-        var bot = sessions.body(t.bot()).orElseThrow();
+        var bot = sessions.requireBody(t.bot());
         if (!once && slot.continuousFollow()) {
             if (owner.level() != bot.level() || bot.distanceToSqr(owner) >= 144)
                 return catchUp(t, owner, bot);
@@ -82,8 +81,7 @@ public final class FollowTask {
         var result = advance(t, owner, bot, owner.blockPosition(), true);
         if (result == ARRIVED && !once) return slot.outcome();
         if ((result == ARRIVED || result == BLOCKED) && slot.finish(t, result.state(), result.reason())) {
-            var name = sessions.registry().displayName(owner.getUUID(), t.bot());
-            owner.sendSystemMessage(Component.literal(name + " · " + result.reason() + "."));
+            sessions.notifyOwner(t.bot(), owner, " · " + result.reason() + ".");
         }
         return result;
     }
@@ -95,7 +93,7 @@ public final class FollowTask {
             if (sessions.task(t.bot()).filter(slot -> slot.isCurrent(t)).isEmpty()) return CANCELLED;
             ticket = t;
         }
-        var slot = sessions.task(t.bot()).orElseThrow();
+        var slot = sessions.requireTask(t.bot());
         String reason;
         if (owner.level() != bot.level()) reason = "Waiting for you in the same dimension.";
         else if (bot.isPassenger() || bot.isVehicle() || bot.isSleeping() || owner.isPassenger() || owner.isVehicle())
@@ -121,8 +119,7 @@ public final class FollowTask {
         if (!slot.isCurrent(t) || sessions.owner(t.bot()).orElse(null) != owner) return CANCELLED;
         if (!reason.equals(waiting)) {
             waiting = reason;
-            var name = sessions.registry().displayName(owner.getUUID(), t.bot());
-            owner.sendSystemMessage(Component.literal(name + " · " + reason));
+            sessions.notifyOwner(t.bot(), owner, " · " + reason);
         }
         return slot.outcome();
     }
@@ -131,7 +128,7 @@ public final class FollowTask {
     public Outcome walkTo(Ticket t, ServerPlayer owner, BlockPos feet) {
         var slot = sessions.task(t.bot()).orElse(null);
         if (slot == null || !slot.isCurrent(t) || sessions.owner(t.bot()).orElse(null) != owner) return CANCELLED;
-        return advance(t, owner, sessions.body(t.bot()).orElseThrow(), feet.immutable(), false);
+        return advance(t, owner, sessions.requireBody(t.bot()), feet.immutable(), false);
     }
 
     private void progress(ServerPlayer bot) {
@@ -153,7 +150,7 @@ public final class FollowTask {
     }
 
     private Outcome advance(Ticket t, ServerPlayer owner, ServerPlayer bot, BlockPos goal, boolean following) {
-        var slot = sessions.task(t.bot()).orElseThrow();
+        var slot = sessions.requireTask(t.bot());
         var guard = sessions.guard();
         if (!owner.isAlive() || !bot.isAlive() || owner.level() != bot.level()
                 || routeLevel != null && ticket.equals(t) && routeLevel != bot.level()) {

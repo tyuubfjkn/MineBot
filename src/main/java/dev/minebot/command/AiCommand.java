@@ -91,7 +91,8 @@ public final class AiCommand {
                 if (blocked.isPresent()) return blocked.get();
                 var bot = manager.body(id).orElse(null);
                 if (bot != null) {
-                    var slot = manager.task(id).orElseThrow();
+                    var slot = manager.task(id).orElse(null);
+                    if (slot == null) return "unavailable" + model;
                     var vitals = Vitals.read(bot);
                     var gaps = Needs.observe(bot, vitals, slot.pause().map(SupplyPause::gaps).orElse(Map.of()));
                     return "online · " + StatusText.details(slot, vitals, manager.guard().alert(id).name())
