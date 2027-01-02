@@ -128,6 +128,66 @@ class ContextBudgetTest {
         }
     }
 
+    @Test void nextExplicitRequestKeepsLatestChangeAndOrderedDialogueAtReducedCapacity(@TempDir Path dir)
+            throws Exception {
+        var turns = new ArrayList<WorldSummary.Exchange>();
+        String route = "沿河经过\"石桥\\北侧\"🪨，绕开岩浆再去矿洞。".repeat(23);
+        for (int i = 1; i <= 40; i++)
+            turns.add(new WorldSummary.Exchange("路线 " + i + " " + route, "收到第 " + i + " 条路线。"));
+        turns.add(new WorldSummary.Exchange("不要再走石桥，改走东岸。", "东岸的入口在哪边？"));
+        var snapshot = team(turns, false);
+        UUID owner = UUID.randomUUID();
+        try (var endpoint = new FakeEndpoint(dir); var client = endpoint.local(owner, 3)) {
+            endpoint.reply(400, """
+                    {"error":{"message":"Maximum context length is 32,768, but you requested 47000 tokens."}}""", null);
+            var rejected = client.decide(owner, UUID.randomUUID(), snapshot);
+            var error = assertThrows(java.util.concurrent.ExecutionException.class, () -> rejected.get(5, TimeUnit.SECONDS));
+            var failure = assertInstanceOf(ModelClient.Failure.class, error.getCause());
+            assertEquals(ModelClient.Kind.CAPACITY, failure.kind());
+            assertFalse(failure.retryable());
+            assertEquals(1, client.used());
+            assertEquals(32768, client.contextCapacity());
+            assertEquals(1, endpoint.requests.size());
+            endpoint.reply(200, OK, null);
+            client.decide(owner, UUID.randomUUID(), snapshot).get(5, TimeUnit.SECONDS);
+            assertEquals(2, client.used());
+            assertEquals(2, endpoint.requests.size());
+
+            for (int window : List.of(65536, 32768)) {
+                var body = JsonParser.parseString(endpoint.requests.remove().body()).getAsJsonObject();
+                var messages = body.getAsJsonArray("messages");
+                String system = messages.get(0).getAsJsonObject().get("content").getAsString();
+                String json = messages.get(1).getAsJsonObject().get("content").getAsString();
+                int cost = ContextBudget.estimate(system) + ContextBudget.estimate(json) + 32;
+                assertTrue(cost + Math.max(window / 16, body.get("max_tokens").getAsInt()) <= window);
+                var doc = JsonParser.parseString(json).getAsJsonObject();
+                assertEquals("挖三块铁矿", doc.get("goal").getAsString());
+                assertEquals("改成两块", doc.getAsJsonArray("updates").get(0).getAsString());
+                assertEquals(2, doc.get("maxIron").getAsInt());
+                var actor = doc.getAsJsonArray("actors").get(0).getAsJsonObject();
+                assertEquals("mine_iron", actor.get("action").getAsString());
+                assertEquals(1, actor.get("collected").getAsInt());
+                var history = doc.getAsJsonArray("history");
+                if (window == 65536) {
+                    assertTrue(cost > 32768);
+                    assertEquals(turns.size(), history.size());
+                } else {
+                    assertTrue(history.size() > 6 && history.size() < turns.size());
+                }
+                int first = turns.size() - history.size();
+                for (int i = 0; i < history.size() - 1; i++) {
+                    int number = first + i + 1;
+                    var turn = history.get(i).getAsJsonObject();
+                    assertEquals("路线 " + number + " " + route, turn.get("player").getAsString());
+                    assertEquals("收到第 " + number + " 条路线。", turn.get("answer").getAsString());
+                }
+                var latest = history.get(history.size() - 1).getAsJsonObject();
+                assertEquals("不要再走石桥，改走东岸。", latest.get("player").getAsString());
+                assertEquals("东岸的入口在哪边？", latest.get("answer").getAsString());
+            }
+        }
+    }
+
     @Test void largeHistoryFitsAndDoesNotDropActors(@TempDir Path dir) throws Exception {
         var turns = new ArrayList<WorldSummary.Exchange>();
         String topic = "We went across the river and found the mine near the village. ".repeat(30);

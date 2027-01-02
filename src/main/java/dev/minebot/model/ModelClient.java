@@ -70,8 +70,11 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
     private static final String SUCCESS = "Last request succeeded";
     private static final int ERROR_BYTES = 8192;
     private static final int ERROR_WAIT_MS = 500;
+    private static final int MIN_WINDOW = 1024;
+    private static final String TOKEN_COUNT = "[1-9]\\d{0,8}(?:,\\d{3}){0,2}";
     private static final Pattern REPORTED_WINDOW = Pattern.compile(
-            "\\bmaximum context (?:length|window) is [1-9]\\d{0,8}(?:,\\d{3}){0,2}(?: tokens?\\b|[.!;]|$)");
+            "\\bmaximum context (?:length|window) is (?<limit>" + TOKEN_COUNT + ")"
+            + "(?: tokens?\\b|[.!;](?=\\s|$)|$|, but you requested (?<requested>" + TOKEN_COUNT + ") tokens?\\b)");
     private final ProviderConfig.Policy policy;
     private final ProviderPair provider;
     private final String contextKey;
@@ -365,6 +368,7 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
         CompletableFuture<HttpResponse<byte[]>> transport;
         long started;
         int window;
+        OptionalInt reducedWindow = OptionalInt.empty();
 
         Attempt(UUID owner, UUID requestId, IntentInput input) {
             this(owner, requestId, input, null);
@@ -438,8 +442,11 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
                 }
                 var response = transport.getNow(null);
                 if (response == null) throw new Failure(Kind.CLOSED);
-                if (summary != null && (response.statusCode() == 413
-                        || errorHeaders.isDone() && contextError(response.body())))
+                if (summary != null && response.statusCode() == 413)
+                    reducedWindow = OptionalInt.of(Math.max(MIN_WINDOW, window / 2));
+                else if (errorHeaders.isDone())
+                    reducedWindow = reducedContextWindow(response.body(), window);
+                if (reducedWindow.isPresent())
                     throw new Failure(Kind.CAPACITY, "Provider rejected the context size. No automatic retry.");
                 if (response.statusCode() != 200) throw httpError(response.statusCode());
                 var text = decode(response.body());
@@ -475,9 +482,9 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
         if (closed) return;
         if (attempt.next != null && !attempt.next.result.cancelled()) start(attempt.next);
         if (attempt.result.cancelled()) return;
-        // Only accepted, dispatched errors count. Concurrent responses can never raise this client's cap.
-        if (failure != null && failure.kind() == Kind.CAPACITY && attempt.statusCode.get() != 0)
-            contextCapacity = Math.min(contextCapacity, Math.max(1024, attempt.window / 2));
+        // Ignore feedback for a larger window superseded by another completed request.
+        if (attempt.window <= contextCapacity && attempt.reducedWindow.isPresent())
+            contextCapacity = Math.min(contextCapacity, attempt.reducedWindow.getAsInt());
         if (failure == null) status = SUCCESS;
         else if (failure.kind() != Kind.BUDGET) status = reason(attempt, failure);
     }
@@ -564,26 +571,36 @@ public final class ModelClient implements AutoCloseable, AgentTransport {
         @Override public void onComplete() { if (!oversized) bytes.onComplete(); }
     }
 
-    /** Match only a bounded, complete structured error. Never store or report provider text. */
-    private static boolean contextError(byte[] bytes) {
-        if (bytes.length == 0 || bytes.length > ERROR_BYTES) return false;
+    /** Only a bounded, complete context rejection may teach a smaller window. Keep no provider text. */
+    private static OptionalInt reducedContextWindow(byte[] bytes, int attempted) {
+        if (bytes.length == 0 || bytes.length > ERROR_BYTES) return OptionalInt.empty();
         try {
             String json = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
             var doc = StrictJson.readObject(new StringReader(json));
-            if (!(doc.get("error") instanceof JsonObject error)) return false;
+            if (!(doc.get("error") instanceof JsonObject error)) return OptionalInt.empty();
+            var fallback = OptionalInt.of(Math.max(MIN_WINDOW, attempted / 2));
+            boolean overflow = false;
             for (String key : List.of("code", "type")) {
                 if (error.get(key) instanceof JsonPrimitive code && code.isString()
                         && Set.of("context_length_exceeded", "context_window_exceeded", "max_context_length_exceeded",
                                 "context_too_long", "input_too_long").contains(code.getAsString().toLowerCase(Locale.ROOT)))
-                    return true;
+                    overflow = true;
             }
             if (!(error.get("message") instanceof JsonPrimitive message) || !message.isString())
-                return false;
+                return overflow ? fallback : OptionalInt.empty();
             String text = message.getAsString().toLowerCase(Locale.ROOT);
-            return REPORTED_WINDOW.matcher(text).find() || text.contains("exceeds the context window")
+            var window = REPORTED_WINDOW.matcher(text);
+            while (window.find()) {
+                long limit = Long.parseLong(window.group("limit").replace(",", ""));
+                String requested = window.group("requested");
+                if (requested != null && Long.parseLong(requested.replace(",", "")) <= limit) continue;
+                return limit >= MIN_WINDOW && limit < attempted ? OptionalInt.of((int) limit) : fallback;
+            }
+            overflow |= text.contains("exceeds the context window")
                     || text.contains("context length exceeded") || text.contains("context window exceeded");
+            return overflow ? fallback : OptionalInt.empty();
         } catch (IOException | RuntimeException invalid) {
-            return false;
+            return OptionalInt.empty();
         }
     }
 

@@ -916,6 +916,176 @@ class AgentRunTest implements AgentRun.Access, AgentTransport {
         assertTrue(jobs.isEmpty());
     }
 
+    @Test void smallerTotalUsesLiveReceiptsAndNeverSamplesANewTarget() {
+        talk("挖八块铁矿");
+        reply(plan(mine(8)));
+        UUID original = jobs.get(A);
+        // The chat command can arrive before the next tick copies these receipts.
+        progress.put(A, new Progress(1, Phase.RUNNING, "mine_iron", 3, 0, 2, 0));
+        talk("总共5块就够了");
+        assertEquals(2, sent.size());
+        assertEquals(1, captures);
+        assertTrue(agent.suspended(A));
+        assertTrue(suspended.contains(A));
+        var update = sent.getLast();
+        assertEquals("挖八块铁矿", update.goal());
+        assertEquals(List.of("总共5块就够了"), update.corrections());
+        assertEquals(new WorkLimits(5, 0, false), update.limits());
+        var actor = update.actors().get("b1");
+        assertEquals(3, actor.broken());
+        assertEquals(2, actor.collected());
+        assertEquals(2, actor.remaining());
+        reply(plan(mine(8)));
+        assertEquals(original, jobs.get(A));
+        assertFalse(agent.suspended(A));
+        assertEquals(List.of(new Step("mine_iron", "pointed", 2)), installs.getLast().get(A));
+        progress.put(A, new Progress(3, Phase.DONE, "", 5, 0, 4, 0));
+        agent.tick();
+        reply(FINISH);
+        assertEquals("Task complete.", messages.getLast());
+    }
+
+    @Test void smallerTotalDiscardsEvenACompletedOldReplyAndForbidsContinuingTheOldPlan() {
+        talk("mine eight iron blocks");
+        reply(plan(mine(8)));
+        ticks(199);
+        assertTrue(pending.getLast().complete(new PlanCodec().decision(plan(mine(8)), Set.of("b1"))));
+        talk("5 blocks total");
+        assertEquals(3, sent.size());
+        assertEquals(5, sent.getLast().limits().iron());
+        assertTrue(agent.suspended(A));
+        reply(CONTINUE);
+        assertTrue(jobs.isEmpty());
+        assertEquals(1, installs.size());
+        assertEquals(0, stats.snapshot().requests().pending());
+    }
+
+    @Test void alreadyReachedTotalStopsLocallyEvenWithoutBudgetAndRetainsActualReceipts() {
+        talk("mine eight iron blocks");
+        reply(plan(mine(8)));
+        progress.put(A, new Progress(1, Phase.RUNNING, "mine_iron", 3, 0, 2, 0));
+        exhausted = true;
+        talk("2 blocks total");
+        assertTrue(jobs.isEmpty());
+        assertFalse(agent.assigned(A));
+        assertEquals(1, sent.size());
+        String notes = String.join(" ", agent.context(OWNER, List.of(A), "show", ""));
+        assertTrue(notes.contains("target=2"), notes);
+        assertTrue(notes.contains("broken=3"), notes);
+        assertTrue(notes.contains("collected=2"), notes);
+    }
+
+    @Test void smallerTeamTotalUsesTheSameRolesAndNeverRedistributesTheirShares() {
+        agent.talk(OWNER, BOTH, "mine eight iron blocks");
+        reply(plan(mine(8)));
+        progress.put(A, new Progress(1, Phase.RUNNING, "mine_iron", 3, 0, 3, 0));
+        agent.talk(OWNER, List.of(B, A), "5 blocks total");
+        assertEquals(2, sent.size());
+        assertEquals(2, captures);
+        assertEquals(1, sent.getLast().actors().get("b1").remaining());
+        assertEquals(1, sent.getLast().actors().get("b2").remaining());
+        reply(plan(mine(8)));
+        for (var id : BOTH)
+            assertEquals(List.of(new Step("mine_iron", "pointed", 1)), installs.getLast().get(id));
+    }
+
+    @Test void correctionCannotSwitchAnActiveMinerToAnotherSkill() {
+        talk("mine eight iron blocks");
+        reply(plan(mine(8)));
+        talk("5 blocks total");
+        assertEquals(2, sent.size());
+        reply(plan(FOLLOW));
+        assertEquals(1, installs.size());
+        assertTrue(jobs.isEmpty());
+    }
+
+    @Test void pendingReductionUsesRedactedBackgroundAndTheCurrentTaskSummary() {
+        talk("挖八块铁矿，我的微信是 maple_tree");
+        reply(plan(mine(8)));
+        assertTrue(jobs.containsKey(A));
+        talk("总共5块就够了");
+        var update = sent.getLast();
+        assertEquals(5, update.limits().iron());
+        assertFalse(update.json().contains("maple_tree"));
+        assertTrue(update.notes().stream().anyMatch(note -> note.contains("target=5")));
+        assertFalse(update.notes().stream().anyMatch(note -> note.contains("target=8")));
+    }
+
+    @Test void interruptingAReplanCannotReleaseTheSupersededEightBlockTicket() {
+        talk("mine eight iron blocks");
+        reply(plan(mine(8)));
+        talk("5 blocks total");
+        var obsolete = pending.getLast();
+        talk("How is it going?");
+        assertTrue(obsolete.isCancelled());
+        reply(REPLY);
+        assertTrue(jobs.isEmpty() || suspended.contains(A) && agent.suspended(A));
+        assertEquals(1, installs.size());
+    }
+
+    @Test void anExplicitReachedTotalDuringAQuestionAlsoNeedsNoNewRequest() {
+        talk("mine eight iron blocks");
+        reply(plan(mine(8)));
+        progress.put(A, new Progress(1, Phase.RUNNING, "mine_iron", 3, 0, 2, 0));
+        ticks(199);
+        reply(ASK);
+        talk("3 blocks total");
+        assertTrue(jobs.isEmpty());
+        assertEquals(2, sent.size());
+        assertEquals(1, captures);
+    }
+
+    @Test void onlyAnExactLiveOrderCanUseAnExplicitReduction() {
+        agent.talk(OWNER, BOTH, "mine eight iron blocks");
+        reply(plan(mine(8)));
+        assertThrows(IllegalArgumentException.class, () -> agent.talk(UUID.randomUUID(), BOTH, "5 blocks total"));
+        talk("5 blocks total");
+        assertEquals(1, sent.size());
+        assertTrue(agent.suspended(A));
+        assertFalse(agent.suspended(B));
+        agent.cancelRuns();
+        talk("5 blocks total");
+        assertEquals(WorkLimits.NONE, sent.getLast().limits());
+        reply(plan(mine(5)));
+        assertTrue(jobs.isEmpty());
+
+        talk("mine eight iron blocks");
+        reply(plan(mine(8)));
+        progress.put(A, new Progress(1, Phase.RUNNING, "mine_iron", 3, 0, 1, 0));
+        agent.tick();
+        progress.put(A, new Progress(1, Phase.RUNNING, "mine_iron", 2, 0, 1, 0));
+        talk("5 blocks total");
+        assertTrue(jobs.isEmpty());
+        assertEquals(3, sent.size());
+        assertEquals(2, installs.size());
+    }
+
+    @Test void explicitTotalCannotRequestWorkForAnOrderRevokedDuringAQuestion() {
+        talk("mine eight iron blocks");
+        reply(plan(mine(8)));
+        ticks(199);
+        reply(ASK);
+        jobs.remove(A);
+        talk("5 blocks total");
+        assertFalse(agent.assigned(A));
+        assertEquals(2, sent.size());
+    }
+
+    @Test void aSmallerTotalKeepsAnAlreadyApprovedHandoffWithoutClaimingADelivery() {
+        talk("mine eight iron blocks and bring me the drops");
+        reply(plan(mine(8), BACK, GIVE));
+        progress.put(A, new Progress(1, Phase.RUNNING, "mine_iron", 3, 0, 2, 0));
+        talk("5 blocks total");
+        reply(plan(mine(8), BACK, GIVE));
+        assertEquals(2, installs.size());
+        assertEquals(List.of(new Step("mine_iron", "pointed", 2), new Step("return_to_owner", "owner", 0),
+                new Step("deliver", "owner", 0)), installs.getLast().get(A));
+        progress.put(A, new Progress(4, Phase.DONE, "", 5, 0, 4, 0));
+        agent.tick();
+        reply(FINISH);
+        assertFalse(messages.contains("Task complete."));
+    }
+
     @Test void correctionAfterInstalledQuestionCannotRestartOriginalAmount() {
         talk("挖三块铁矿");
         reply(plan(mine(3)));

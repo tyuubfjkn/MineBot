@@ -83,6 +83,7 @@ public final class AgentRun {
         boolean unresolvedHold;
         long revision;
         Progress progress = Progress.idle();
+        List<Step> approved = List.of();
         boolean installed, stalled, rechecking, needsPlan, progressed;
         boolean survivalAtStart, followRevoked, approachesOwner;
         int stalls;
@@ -97,6 +98,15 @@ public final class AgentRun {
             int limit = run.shares.isEmpty() ? run.limits.iron() + run.limits.bridge()
                     : run.shares.getOrDefault(role, 0);
             return Math.max(0, limit - progress.work());
+        }
+
+        /** A quantity change can retain an approved suffix such as return + deliver, never add one. */
+        boolean keepsWork(List<Step> proposed) {
+            if (!proposed.getFirst().action().equals(run.activity)) return false;
+            if (proposed.size() == 1) return true;
+            int start = approved.size() - proposed.size();
+            return start >= 0 && approved.get(start).action().equals(run.activity)
+                    && approved.subList(start + 1, approved.size()).equals(proposed.subList(1, proposed.size()));
         }
 
         /** Retain verified contributions on the run even after an actor leaves or is reassigned. */
@@ -319,6 +329,9 @@ public final class AgentRun {
         var prior = first == null ? null : first.run;
         boolean same = prior != null && !prior.detached && prior.scope.equals(scope) && prior.members.keySet().equals(scope.targets())
                 && targets.stream().allMatch(id -> current.get(id) == prior.members.get(id));
+        if (same && prior.intent == TalkIntent.ORDER && !prior.negated
+                && !prior.shares.isEmpty() && prior.limits.lowersTotal(text))
+            return lowerTotal(prior, text);
         boolean answering = same && prior.awaiting && prior.intent != TalkIntent.UNCLEAR
                 && (WorkLimits.quantityAnswer(text) || intent == TalkIntent.CHAT
                 || intent == TalkIntent.ORDER && prior.intent == TalkIntent.ORDER
@@ -388,6 +401,38 @@ public final class AgentRun {
         }
         send(run);
         return "Received.";
+    }
+
+    private String lowerTotal(Run run, String text) {
+        try {
+            cancelFlight(run);
+            run.awaiting = false;
+            // Chat can arrive between a world effect and the next regular progress sample.
+            refresh(run);
+            if (!run.members.keySet().equals(run.scope.targets()) || run.members.values().stream().anyMatch(m ->
+                    !m.installed || m.stalled || m.progress.phase() != Phase.RUNNING
+                            || !m.progress.action().equals(run.activity))) {
+                stop(run, "");
+                return "原任务已停止。请重新确认任务和目标。";
+            }
+            // Retain the original target lock but freeze the older, larger work ticket.
+            for (var member : run.members.values()) {
+                member.rechecking = true;
+                access.suspend(member.id);
+            }
+            run.clarify(text);
+            int done = run.broken + run.placed;
+            if (done >= run.limits.iron() + run.limits.bridge()) {
+                stop(run, "");
+                return "已达到新上限，任务已停止。实际完成 " + done + " 块。";
+            }
+            recordWork(run, "paused");
+            send(run);
+            return "Received.";
+        } catch (RuntimeException invalid) {
+            stop(run, "");
+            throw new IllegalArgumentException("原任务已停止。请重新确认任务和目标。");
+        }
     }
 
     private void hardStop(UUID owner, List<BotId> targets) {
@@ -492,7 +537,11 @@ public final class AgentRun {
     }
 
     private void discardIfIdle(Run run) {
-        if (run.flight != null && run.members.values().stream().noneMatch(this::active)) {
+        if (run.flight != null && run.members.values().stream().noneMatch(this::active)) cancelFlight(run);
+    }
+
+    private void cancelFlight(Run run) {
+        if (run.flight != null) {
             var old = run.flight;
             run.flight = null;
             old.result.cancel(true);
@@ -601,7 +650,7 @@ public final class AgentRun {
             }
             var view = run.detached ? null : conversations.view(run.key(), run.transport.contextCapacity());
             // Only the initial request carries the current instruction verbatim. Keep local limits unchanged.
-            var goal = run.fresh && run.question.isEmpty() ? run.goal : run.backgroundGoal;
+            var goal = run.fresh && run.question.isEmpty() && run.activity.isEmpty() ? run.goal : run.backgroundGoal;
             var summary = new WorldSummary(goal, run.updates, run.question, roles, run.clock.events(),
                     run.recent, run.limits, view == null ? List.of() : view.history(),
                     switch (run.intent) {
@@ -776,6 +825,8 @@ public final class AgentRun {
         for (var m : members) {
             if (!active(m) || !access.valid(run.owner, m.id)) throw new IllegalArgumentException("Companion unavailable.");
             var proposed = decision.plans().get(m.role);
+            if (m.needsPlan && !m.keepsWork(proposed))
+                throw new IllegalArgumentException("数量调整仅限当前工作。");
             boolean survival = access.canFollow(run.owner);
             if ((m.followRevoked || m.survivalAtStart != survival) && proposed.stream().anyMatch(Step::approachesOwner))
                 throw new IllegalArgumentException("游戏模式已改变。请重新下达跟随、返回或撤退指令。");
@@ -793,10 +844,11 @@ public final class AgentRun {
             if (!active(m)) continue;
             discardPrevious(m);
             m.installed = true;
-            m.approachesOwner = plans.get(m.id).stream().anyMatch(Step::approachesOwner);
+            m.approved = plans.get(m.id);
+            m.approachesOwner = m.approved.stream().anyMatch(Step::approachesOwner);
             m.rechecking = false;
             m.needsPlan = false;
-            run.deliveryRequired |= plans.get(m.id).stream().anyMatch(s -> s.action().equals("deliver"));
+            run.deliveryRequired |= m.approved.stream().anyMatch(s -> s.action().equals("deliver"));
             m.record(access.progress(run.id, m.id));
         }
         if (firstWork && run.limits.defaulted())
@@ -812,7 +864,7 @@ public final class AgentRun {
             retire(member);
             return;
         }
-        if (!access.valid(member.run.owner, member.id)
+        if (!access.valid(member.run.owner, member.id) || old != null && old.needsPlan
                 || !(old == null ? fixed.safeToResume() : access.resume(old.run.id, member.id))) {
             retire(member);
             access.tell(member.run.owner, "The previous task is no longer safe to resume.");

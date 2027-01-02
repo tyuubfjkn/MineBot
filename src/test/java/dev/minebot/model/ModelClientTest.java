@@ -388,11 +388,106 @@ class ModelClientTest {
 
     @ParameterizedTest
     @ValueSource(ints = {400, 422})
+    void commaBeforeRequestedTokenCountIdentifiesOverflowWithoutACode(int status) throws Exception {
+        try (var server = new FakeEndpoint(tls); var client = local(server, 3, () -> 0)) {
+            var shot = conversation();
+            for (String message : List.of("Maximum context length is 8192, but the model is unavailable.",
+                    "Maximum context length is 8192, but you requested 8000 tokens.")) {
+                server.reply(status, """
+                        {"error":{"message":"%s"}}""".formatted(message), null);
+                fails(client.decide(PLAYER, UUID.randomUUID(), shot), Kind.RESPONSE, false);
+                assertEquals(65536, client.contextCapacity());
+            }
+            server.reply(status, """
+                    {"error":{"message":"Maximum context length is 8192, but you requested 9000 tokens."}}""", null);
+            fails(client.decide(PLAYER, UUID.randomUUID(), shot), Kind.CAPACITY, false);
+            assertEquals(8192, client.contextCapacity());
+            assertEquals(3, client.used());
+            assertEquals(3, server.requests.size());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"error\":{\"message\":\"This model's maximum context length is 8192 tokens.\"}}",
+            "{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"Maximum context window is 8,192 tokens.\"}}"
+    })
+    void reportedWindowBoundsTheNextExplicitRequestInOneStep(String rejection) throws Exception {
+        try (var server = new FakeEndpoint(tls); var client = local(server, 3, () -> 0)) {
+            var shot = conversation();
+            server.reply(422, rejection, null);
+            fails(client.decide(PLAYER, UUID.randomUUID(), shot), Kind.CAPACITY, false);
+            assertEquals(8192, client.contextCapacity());
+            assertEquals(1, client.used());
+            assertEquals(1, server.requests.size());
+            assertFalse(client.status(PLAYER).orElseThrow().contains("context length is"));
+            assertFalse(client.status(PLAYER).orElseThrow().contains("context window is"));
+            int prior = server.requests.remove().body().length();
+            server.reply(200, """
+                    {"choices":[{"message":{"content":"{\\"decision\\":\\"reply\\",\\"message\\":\\"OK\\"}"}}]}""", null);
+            client.decide(PLAYER, UUID.randomUUID(), shot).get(5, TimeUnit.SECONDS);
+            String body = server.requests.remove().body();
+            assertTrue(body.length() < prior);
+            var messages = JsonParser.parseString(body).getAsJsonObject().getAsJsonArray("messages");
+            String system = messages.get(0).getAsJsonObject().get("content").getAsString();
+            String json = messages.get(1).getAsJsonObject().get("content").getAsString();
+            assertTrue(ContextBudget.estimate(system) + ContextBudget.estimate(json) + 32 + 512 <= 8192);
+            assertEquals(8192, client.contextCapacity());
+            assertEquals(2, client.used());
+            assertTrue(server.requests.isEmpty());
+        }
+    }
+
+    @Test void invalidOrNonReducingHintsFallBackToHalvingOnConfirmedOverflow() throws Exception {
+        try (var server = new FakeEndpoint(tls); var client = local(server, 5, () -> 0)) {
+            var shot = conversation();
+            for (String limit : List.of("8192.5", "0", "500", "8192", "999,999,999")) {
+                int before = client.contextCapacity();
+                server.reply(400, """
+                        {"error":{"type":"context_length_exceeded","message":"Maximum context length is %s tokens."}}"""
+                        .formatted(limit), null);
+                fails(client.decide(PLAYER, UUID.randomUUID(), shot), Kind.CAPACITY, false);
+                assertEquals(before / 2, client.contextCapacity());
+            }
+            assertEquals(5, client.used());
+            assertEquals(5, server.requests.size());
+        }
+    }
+
+    @Test void lateFeedbackForAnObsoleteWindowCannotShrinkTheNewOne() throws Exception {
+        var gate = new GateClock(2);
+        try (var server = new FakeEndpoint(tls)) {
+            pair(server.url(), true);
+            var policy = new ProviderConfig.Policy(Set.of(ADMIN), Set.of(PLAYER), 2, 2, 512, 5000, 60000);
+            var http = HttpClient.newBuilder().sslContext(tls).version(HttpClient.Version.HTTP_1_1).build();
+            try (var client = new ModelClient(policy, ProviderConfig.load(dir), http, new Budget(2), gate)) {
+                var shot = conversation();
+                server.reply(400, """
+                        {"error":{"message":"Maximum context length is 8192 tokens."}}""", null);
+                var pending = client.decide(PLAYER, UUID.randomUUID(), shot);
+                assertTrue(gate.reached.await(5, TimeUnit.SECONDS));
+                assertNotNull(server.requests.poll(5, TimeUnit.SECONDS));
+                server.reply(422, """
+                        {"error":{"message":"Maximum context length is 49152 tokens."}}""", null);
+                fails(client.decide(PLAYER, UUID.randomUUID(), shot), Kind.CAPACITY, false);
+                assertEquals(49152, client.contextCapacity());
+                gate.release.countDown();
+                fails(pending, Kind.CAPACITY, false);
+                assertEquals(49152, client.contextCapacity());
+                assertEquals(2, client.used());
+            }
+        } finally {
+            gate.release.countDown();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {400, 422})
     void invalidParameterIsNotEvidenceOfContextOverflow(int status) throws Exception {
-        try (var server = new FakeEndpoint(tls); var client = local(server, 4, () -> 0)) {
+        try (var server = new FakeEndpoint(tls); var client = local(server, 5, () -> 0)) {
             var shot = conversation();
             for (String message : List.of("Maximum context length is required", "Maximum context length is invalid",
-                    "Maximum context length is a positive integer")) {
+                    "Maximum context length is a positive integer", "Maximum context length is 8192.5, expected an integer")) {
                 server.reply(status, """
                         {"error":{"code":"invalid_parameter","message":"%s"}}""".formatted(message), null);
                 fails(client.decide(PLAYER, UUID.randomUUID(), shot), Kind.RESPONSE, false);
@@ -402,14 +497,15 @@ class ModelClientTest {
                     {"error":{"message":"The input exceeds the context window."}}""", null);
             fails(client.decide(PLAYER, UUID.randomUUID(), shot), Kind.CAPACITY, false);
             assertEquals(32768, client.contextCapacity());
-            assertEquals(4, client.used());
-            assertEquals(4, server.requests.size());
+            assertEquals(5, client.used());
+            assertEquals(5, server.requests.size());
         }
     }
 
     @Test void unrelatedOversizedStalledAndCancelledErrorsCannotPoisonCapacity() throws Exception {
         var stall = new CountDownLatch(1);
-        String context = "{\"error\":{\"code\":\"context_length_exceeded\"}}";
+        String context = """
+                {"error":{"code":"context_length_exceeded","message":"Maximum context length is 8192 tokens."}}""";
         try (var server = new FakeEndpoint(tls); var client = local(server, 9, () -> 0)) {
             var shot = conversation();
             for (String body : List.of("context_length_exceeded", "{\"message\":\"context_length_exceeded\"}",

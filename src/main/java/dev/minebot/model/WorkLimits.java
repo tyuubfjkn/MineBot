@@ -51,6 +51,9 @@ public record WorkLimits(int iron, int bridge, boolean defaulted) {
             "(?:只|只要|要|就|改为|改成|最多|only|just|at most|make it)?");
     private static final Pattern SHORT_SUFFIX = Pattern.compile(
             "(?:块|塊|格|个|個|blocks?)?\\s*(?:就好|就行|吧|please)?[.!。！]?");
+    private static final Pattern TOTAL = Pattern.compile(
+            "(?:(?:总共|總共|一共) *([1-8一二两兩三四五六七八]) *[块塊格] *就[够夠]了"
+                    + "|([1-8]|one|two|three|four|five|six|seven|eight) +blocks? +total)[.!。]?");
 
     private static String normalized(String text) {
         return Normalizer.normalize(text, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT)
@@ -64,8 +67,23 @@ public record WorkLimits(int iron, int bridge, boolean defaulted) {
         return MINE.matcher(body).find() || BRIDGE.matcher(body).find();
     }
 
+    private static String totalAmount(String text) {
+        var total = TOTAL.matcher(Normalizer.normalize(text, Normalizer.Form.NFKC).strip().toLowerCase(Locale.ROOT));
+        if (!total.matches()) return null;
+        return total.group(1) == null ? total.group(2) : total.group(1);
+    }
+
+    /** Outside a question only an explicit, smaller total can amend an installed work order. */
+    public boolean lowersTotal(String text) {
+        var amount = totalAmount(text);
+        if (amount == null || iron > 0 && text.contains("格")) return false;
+        int count = quantity(amount);
+        return count > 0 && count < iron + bridge;
+    }
+
     /** A bare amount like 改成两块 narrows the existing order without sampling another target. */
     public static boolean quantityAnswer(String text) {
+        if (totalAmount(text) != null) return true;
         String body = normalized(text);
         var amount = QUANTITY.matcher(body);
         return amount.find() && SHORT_PREFIX.matcher(body.substring(0, amount.start()).strip()).matches()
@@ -80,14 +98,16 @@ public record WorkLimits(int iron, int bridge, boolean defaulted) {
 
     /** Bind a bare answer only to the original skill. An installed task may narrow but never grow. */
     public WorkLimits clarified(String goal, String answer, boolean installed) {
-        String body = normalized(answer);
+        String total = totalAmount(answer);
+        String body = total == null ? normalized(answer) : total;
         if (NEGATIVE.matcher(body).find() || negated(goal)) return NONE;
         var amount = QUANTITY.matcher(body);
         if (!amount.find()) return this;
         boolean mining = MINE.matcher(normalized(goal)).find();
-        if (mining == BRIDGE.matcher(normalized(goal)).find()) return NONE;
+        if (mining == BRIDGE.matcher(normalized(goal)).find()
+                || total != null && mining && answer.contains("格")) return NONE;
         WorkLimits next;
-        if (quantityAnswer(answer)) {
+        if (total != null || quantityAnswer(answer)) {
             next = parse((mining ? "mine " : "bridge ") + amount.group());
         } else next = parse(answer);
         int count = mining ? next.iron : next.bridge;
@@ -97,6 +117,13 @@ public record WorkLimits(int iron, int bridge, boolean defaulted) {
             count = Math.min(count, original.iron + original.bridge);
         if (installed || !defaulted && iron + bridge > 0) count = Math.min(count, iron + bridge);
         return new WorkLimits(mining ? count : 0, mining ? 0 : count, false);
+    }
+
+    private static int quantity(String token) {
+        if (token.length() != 1) return WORDS.indexOf(token);
+        if (token.equals("两") || token.equals("兩")) return 2;
+        int n = Character.digit(token.charAt(0), 10);
+        return n < 0 ? "零一二三四五六七八".indexOf(token) : n;
     }
 
     public static WorkLimits parse(String text) {
@@ -109,10 +136,7 @@ public record WorkLimits(int iron, int bridge, boolean defaulted) {
         while (match.find()) {
             if (ceiling != 0 || match.start() > 0 && "-+./".indexOf(body.charAt(match.start() - 1)) >= 0)
                 return NONE;
-            String token = match.group();
-            int n = token.length() == 1 ? Character.digit(token.charAt(0), 10) : WORDS.indexOf(token);
-            if (n < 0 && token.length() == 1) n = "零一二三四五六七八".indexOf(token);
-            if (token.equals("两") || token.equals("兩")) n = 2;
+            int n = quantity(match.group());
             String prefix = body.substring(0, match.start()).strip();
             var delimiters = CLAUSE.matcher(prefix);
             int start = 0;
